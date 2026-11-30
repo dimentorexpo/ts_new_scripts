@@ -784,6 +784,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     switch (message.action || message.message) {
         case "logRequest":
             logRequest(message.details);
+            /* Монитор ошибок (Modules/errormonitor.js) подключён не на всех страницах */
+            if (message.entry && typeof tsmOnRequestError === "function") tsmOnRequestError(message.entry);
             break;
 
         case "notify":

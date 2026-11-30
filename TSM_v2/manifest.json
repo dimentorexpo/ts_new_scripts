@@ -3,7 +3,7 @@
   "name": "Technical Support Master",
   "short_name": "TSM",
   "description": "Контекстное и вспомогательное меню с доп.функциями для ЛК пользователей. Включается дабл кликом ЛКМ или комб. клавиш ALT+0",
-  "version": "2.0.37",
+  "version": "2.2.0",
   "permissions": [
     "contextMenus",
     "clipboardWrite",
@@ -53,7 +53,8 @@
         "/Modules/revisionfix.js",
         "/Modules/lessoninfo.js",
         "/Modules/students.js",
-        "/Modules/vocabulary.js"
+        "/Modules/vocabulary.js",
+        "/Modules/errormonitor.js"
       ],
       "matches": [
         "*://vimbox.skyeng.ru/*",

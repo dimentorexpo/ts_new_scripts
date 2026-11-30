@@ -139,13 +139,83 @@ const openTab = (url) => chrome.tabs.create({ url });
 
 /* ---------- Логирование ошибочных сетевых запросов ---------- */
 
+/* ---------- Журнал ошибок для «Монитора ошибок» ----------
+   Хранится в chrome.storage.session по номеру вкладки, поэтому переживает обновление
+   страницы и «засыпание» service worker. Одинаковые ошибки (метод + адрес + код)
+   склеиваются в одну запись со счётчиком. */
+
+const ERROR_LOG_LIMIT = 300;
+const errorLogQueues = new Map();
+const errorLogKey = (tabId) => `tsmErrLog_${tabId}`;
+
+/* Запись идёт через очередь на вкладку: параллельные чтение-запись иначе теряли бы ошибки */
+function recordRequestError(tabId, details) {
+    const entry = {
+        status: details.statusCode || 0,
+        error: details.error || "",
+        method: details.method || "GET",
+        url: details.url,
+        type: details.type || "",
+        ip: details.ip || "",
+        fromCache: Boolean(details.fromCache),
+        first: details.timeStamp ? Math.round(details.timeStamp) : Date.now(),
+        last: Date.now(),
+        count: 1
+    };
+    const run = async () => {
+        const list = (await sessionGet(errorLogKey(tabId))) || [];
+        const same = list.findIndex((e) => e.method === entry.method && e.url === entry.url && e.status === entry.status && e.error === entry.error);
+        let merged = entry;
+        if (same >= 0) {
+            merged = { ...list[same], last: entry.last, count: (list[same].count || 1) + 1, ip: entry.ip || list[same].ip };
+            list[same] = merged;
+        } else {
+            list.push(entry);
+            if (list.length > ERROR_LOG_LIMIT) list.splice(0, list.length - ERROR_LOG_LIMIT);
+        }
+        await sessionSet(errorLogKey(tabId), list);
+        return merged;
+    };
+    const next = (errorLogQueues.get(tabId) || Promise.resolve()).then(run, run);
+    errorLogQueues.set(tabId, next.catch(() => {}));
+    return next;
+}
+
+function handleRequestError(details) {
+    /* FIX: раньше лог уходил в активную вкладку, а не в ту, где упал запрос */
+    if (details.tabId < 0) return;
+    recordRequestError(details.tabId, details)
+        .then((entry) => sendMessageToTab(details.tabId, { message: "logRequest", details, entry }))
+        .catch((err) => console.warn("[TSM] Не удалось записать ошибку запроса:", err));
+}
+
 chrome.webRequest.onCompleted.addListener((details) => {
     if (details.statusCode < 400 || details.statusCode > 599) return;
-    /* FIX: раньше лог уходил в активную вкладку, а не в ту, где упал запрос */
-    if (details.tabId >= 0) {
-        sendMessageToTab(details.tabId, { message: "logRequest", details });
-    }
+    handleRequestError(details);
 }, { urls: SHOW_FOR_PAGES });
+
+/* Сетевые сбои без HTTP-кода (DNS, обрыв, таймаут). Шум не пишем:
+   — ERR_ABORTED / ERR_CACHE_MISS: отмена или обращение к кэшу самим браузером;
+   — ERR_BLOCKED_BY_CLIENT / ..._LOCAL_NETWORK_ACCESS_CHECKS: блокировщик или политика браузера
+     (трекеры, Sentry), к серверам Skyeng это не относится;
+   — картинки, шрифты, стили, медиа: интересны только запросы к API и загрузка страниц. */
+const IGNORED_NET_ERRORS = new Set([
+    "net::ERR_ABORTED",
+    "net::ERR_CACHE_MISS",
+    "net::ERR_BLOCKED_BY_CLIENT",
+    "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS"
+]);
+const NET_ERROR_TYPES = new Set(["xmlhttprequest", "main_frame", "sub_frame", "websocket", "other"]);
+
+chrome.webRequest.onErrorOccurred.addListener((details) => {
+    if (!details.error || IGNORED_NET_ERRORS.has(details.error) || !NET_ERROR_TYPES.has(details.type)) return;
+    handleRequestError(details);
+}, { urls: SHOW_FOR_PAGES });
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+    errorLogQueues.delete(tabId);
+    if (chrome.storage.session) chrome.storage.session.remove(errorLogKey(tabId));
+});
 
 /* ---------- Контекстное меню: конфигурация ---------- */
 
@@ -484,6 +554,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 sendResponse({ error: err.message });
             }
         })();
+        return true;
+    }
+
+    if (request.action === "tsmGetErrorLog") {
+        const tabId = sender.tab.id;
+        (errorLogQueues.get(tabId) || Promise.resolve())
+            .then(() => sessionGet(errorLogKey(tabId)))
+            .then((list) => sendResponse({ list: list || [] }));
+        return true;
+    }
+
+    if (request.action === "tsmClearErrorLog") {
+        const tabId = sender.tab.id;
+        (errorLogQueues.get(tabId) || Promise.resolve())
+            .then(() => sessionSet(errorLogKey(tabId), []))
+            .then(() => sendResponse({ success: true }));
         return true;
     }
 

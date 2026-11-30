@@ -32,6 +32,11 @@ const win_addMenu = `
             <span class="tsm-menu-icon">${tsmIcon("book")}</span>
             <span class="tsm-menu-text">Словарь</span>
         </button>
+        <button type="button" id="ErrorMonitorMenu" class="tsm-menu-item" title="Ошибки 4xx / 5xx и сетевые сбои этой вкладки с расшифровкой">
+            <span class="tsm-menu-icon">${tsmIcon("alert")}</span>
+            <span class="tsm-menu-text">Монитор ошибок</span>
+            <span id="errMonMenuBadge" class="tsm-menu-badge tsm-hidden"></span>
+        </button>
     </div>
     <div id="exercisesmenu" class="tsm-menu tsm-hidden">
         <button type="button" id="backmainmenufromexercises" class="tsm-menu-back">${tsmIcon("arrow-left", 13)} Упражнения</button>
@@ -57,15 +62,6 @@ const win_addMenu = `
 const wintAddMenu = createTSMWindow("AFMS_addMenu", "winTopAddMenu", "winLeftAddMenu", win_addMenu);
 wintAddMenu.className = "tsm-window tsm-window-main";
 
-const MENU_EXCLUDED_TAGS = new Set([
-    "INPUT", "TEXTAREA", "SELECT", "BUTTON", "A", "LABEL", "OPTION",
-    "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "LI",
-    "P", "SPAN", "TD", "TR", "TH", "TBODY", "THEAD", "TABLE",
-    "B", "STRONG", "I", "EM", "CODE", "PRE", "MARK", "SMALL", "SVG", "IMG",
-    "PATH", "U", "S", "STRIKE", "SUB", "SUP", "TIME", "ABBR", "BLOCKQUOTE",
-    "Q", "CITE", "VIM-WORD"
-]);
-
 function showMainMenuSection(sectionId) {
     document.getElementById("mainmenu").classList.toggle("tsm-hidden", sectionId !== "mainmenu");
     document.getElementById("exercisesmenu").classList.toggle("tsm-hidden", sectionId !== "exercisesmenu");
@@ -88,19 +84,24 @@ function closeMainMenu() {
     wintAddMenu.style.display = "none";
 }
 
-document.body.addEventListener("dblclick", (event) => {
-    /* composedPath()[0] — настоящая цель внутри shadow DOM (event.target ретаргетится на хост) */
-    const target = event.composedPath()[0] || event.target;
-    if (MENU_EXCLUDED_TAGS.has(target.tagName)) return;
-    if (target.closest(".tsm-window, .tsm-dialog-overlay, [contenteditable], button, a, input, textarea, select, label")) return;
-    if (target.closest("b, strong, i, em, code, pre, mark, small, p, span, td, th, li, h1, h2, h3, h4, h5, h6, vim-word, svg, img")) return;
-    if (window.getSelection()?.toString().trim()) return;
-    openMainMenu(event.clientX, event.clientY);
-});
+/* Двойной клик открывает меню в любой точке страницы. Не срабатывает только там, где
+   двойной клик нужен самой странице: внутри окон TSM и в полях ввода.
+   Слушатели висят на window в фазе перехвата, поэтому их не глушит stopPropagation
+   страницы, а клик по пустому месту вне <body> тоже ловится. */
+const MENU_EDITABLE_SELECTOR = 'input, textarea, select, option, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
 
-document.body.addEventListener("click", (event) => {
+window.addEventListener("dblclick", (event) => {
+    const path = event.composedPath();
+    /* composedPath()[0] — настоящая цель внутри shadow DOM (event.target ретаргетится на хост) */
+    if (path.includes(tsmShadowRoot.host)) return;
+    const target = path[0];
+    if (target instanceof Element && (target.isContentEditable || target.closest(MENU_EDITABLE_SELECTOR))) return;
+    openMainMenu(event.clientX, event.clientY);
+}, true);
+
+window.addEventListener("click", (event) => {
     if (wintAddMenu.style.display !== "none" && !event.composedPath().includes(wintAddMenu)) closeMainMenu();
-});
+}, true);
 
 document.addEventListener("keydown", (event) => {
     if (event.altKey && (event.code === "Numpad0" || event.code === "Digit0")) {
@@ -128,6 +129,7 @@ document.getElementById("openchataddmenu").onclick = safeMenuCall("OpenAddChatMe
 document.getElementById("openlesinfomenu").onclick = safeMenuCall("OpenLessonInfoMenu");
 document.getElementById("openstudentsmenu").onclick = safeMenuCall("OpenStudentsMenu");
 document.getElementById("VocabularyMenu").onclick = safeMenuCall("OpenVocabularyMenu");
+document.getElementById("ErrorMonitorMenu").onclick = safeMenuCall("OpenErrorMonitor");
 document.getElementById("exercisekysmart").onclick = safeMenuCall("OpenExercisesSmartroom");
 document.getElementById("exercisesttc").onclick = safeMenuCall("OpenExercisesTTC");
 document.getElementById("exercisesComplect").onclick = safeMenuCall("OpenExercisesComplect");
