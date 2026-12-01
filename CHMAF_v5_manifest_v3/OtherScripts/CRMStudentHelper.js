@@ -129,6 +129,7 @@
 
     // ── Иконки (stroke = currentColor, цвет через --ic) ─────────────────────
     const P = {
+        crossUp: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
         info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.5"/>',
         shield: '<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3z"/><path d="M12 8v4M12 15v.5"/>',
         coin: '<circle cx="12" cy="12" r="9"/><path d="M14.8 9.2c-.5-.8-1.5-1.2-2.8-1.2-1.7 0-2.8.8-2.8 2 0 3 5.6 1.4 5.6 4.2 0 1.2-1.1 2-2.8 2-1.3 0-2.4-.5-3-1.4M12 6v2M12 16v2"/>',
@@ -491,6 +492,7 @@
     #${BLOCK_ID} .sth-hchip.bad{color:#fecaca;background:rgba(239,68,68,.3);border-color:rgba(252,165,165,.7)}
     #${BLOCK_ID} .sth-hchip.warn{color:#fde68a;background:rgba(251,191,36,.18);border-color:rgba(251,191,36,.55)}
     #${BLOCK_ID} .sth-hchip.info{color:#bae6fd;background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.5)}
+    #${BLOCK_ID} .sth-role.cross{--ic:#fcd34d;color:#fde68a;background:linear-gradient(135deg,rgba(245,158,11,.28),rgba(249,115,22,.2));border-color:rgba(251,191,36,.6);box-shadow:0 0 8px rgba(245,158,11,.25)}
     #${BLOCK_ID} .sth-hchip.ok{color:#bbf7d0;background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.4)}
     #${BLOCK_ID} .sth-tlink{color:inherit;text-decoration:none}
     #${BLOCK_ID} .sth-tlink:hover b{text-decoration:underline}
@@ -561,6 +563,14 @@
     #${BLOCK_ID}.light .sth-hchip.bad{color:#b91c1c;background:rgba(220,38,38,.12);border-color:rgba(220,38,38,.5)}
     #${BLOCK_ID}.light .sth-hchip.warn{color:#92400e;background:rgba(245,158,11,.16);border-color:rgba(217,119,6,.5)}
     #${BLOCK_ID}.light .sth-hchip.info{color:#0369a1;background:rgba(2,132,199,.1);border-color:rgba(2,132,199,.45)}
+    #${BLOCK_ID}.light .sth-role.cross{--ic:#b45309;color:#92400e;background:linear-gradient(135deg,rgba(245,158,11,.18),rgba(249,115,22,.12));border-color:rgba(217,119,6,.5);box-shadow:none}
+    #${BLOCK_ID} .sth-role.cross{position:relative;overflow:hidden;background-size:200% 200%;animation:sthCrossGlow 2.6s ease-in-out infinite}
+    #${BLOCK_ID} .sth-role.cross::after{content:'';position:absolute;top:0;left:-60%;width:40%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);transform:skewX(-20deg);animation:sthCrossShine 3.2s ease-in-out infinite;pointer-events:none}
+    #${BLOCK_ID} .sth-role.cross .sth-i{animation:sthCrossArrow 1.6s ease-in-out infinite}
+    @keyframes sthCrossGlow{0%,100%{box-shadow:0 0 4px rgba(245,158,11,.2);background-position:0% 50%}50%{box-shadow:0 0 12px rgba(249,115,22,.55);background-position:100% 50%}}
+    @keyframes sthCrossShine{0%,55%{left:-60%}100%{left:130%}}
+    @keyframes sthCrossArrow{0%,100%{transform:translate(0,0)}50%{transform:translate(1.5px,-1.5px)}}
+    @media (prefers-reduced-motion:reduce){#${BLOCK_ID} .sth-role.cross,#${BLOCK_ID} .sth-role.cross::after,#${BLOCK_ID} .sth-role.cross .sth-i{animation:none}}
     #${BLOCK_ID}.light .sth-hchip.ok{color:#15803d;background:rgba(22,163,74,.1);border-color:rgba(22,163,74,.4)}
     #${BLOCK_ID}.light .sth-apcopy{color:#6d28d9;border-color:rgba(124,58,237,.5);background:rgba(124,58,237,.08)}
     #${BLOCK_ID}.light .sth-apcopy:hover{background:rgba(124,58,237,.2)}
@@ -689,6 +699,13 @@
         // Корпоративная услуга: general.corporate не пустой ИЛИ paymentAgreement.companyContract не пустой
         // и/или договор компании в paymentAgreement (в «обычной» услуге оба поля пустые)
         const corp = !isEmpty(src.corporate) || !isEmpty(src.paymentAgreement?.companyContract) || !isEmpty(base.paymentAgreement?.companyContract);
+        // Контракт для «Кроссейла»: тип в corporate.contract.paymentType (prepay / postpay / special_offer / partial_pay / corporate_special_offer)
+        const cContract = src.corporate?.contract || src.paymentAgreement?.companyContract || null;
+        const contractType = String(cContract?.paymentType || cContract?.type || '').toLowerCase();
+        const cCompany = src.corporate || src.paymentAgreement?.company || {};
+        // название контракта и компании + id компании и контракта (Rocket Cat = договор 3817 компании 5558)
+        const contractTitle = `${cContract?.title || ''} ${cCompany.companyName || cCompany.name || ''} cid${cCompany.companyId || cCompany.id || ''} ctr${cContract?.id || ''}`;
+        const contour = CS_CONTOUR_RE.test(note);
         const hasTeacher = !isEmpty(src.teacher) || !isEmpty(src.temporaryTeacher)
             || (Array.isArray(src.teachers) && src.teachers.some((t) => t && (t.id || t.teacherId)));
 
@@ -712,6 +729,7 @@
             firstPaid: typeof src.hasFirstPayment === 'boolean' ? src.hasFirstPayment : (typeof src.isFirstPaymentReceived === 'boolean' ? src.isFirstPaymentReceived : undefined),
             balance: toNum(src.balance),
             km, kmReason, corp, hasTeacher,
+            contractType, contractTitle, companyId: String(cCompany.companyId || cCompany.id || ''), contour, readOk: gen.ok,
             teacherName: personName(src.teacher),
             tempName: personName(src.temporaryTeacher),
             replacement: src.isTeacherReplacementInProgress === true,
@@ -811,11 +829,61 @@
         }).join('');
     }
 
+    function crossChip(d) {
+        // Для проверки на ТП: localStorage.setItem('afSthCrossTest','1') и перезагрузить страницу (снять: removeItem)
+        let test = false; try { test = localStorage.getItem('afSthCrossTest') === '1'; } catch { /* ignore */ }
+        if (!d?.crosssell?.show || (shared?.kind === 'tp' && !test)) return '';
+        const c = d.crosssell;
+        return `<span class="sth-role cross" title="${esc('Можно предложить кросс-продажу. Живых услуг из охвата: ' + c.count + ' (' + c.items.join(', ') + ')')}">${ico('crossUp')}Кроссейл</span>`;
+    }
+
     function growCard(d) {
         const g = growUp(d);
         if (!g.length) return '';
         return card('warn', 'info', 'Нужно взросление', `Возраст: ${d.age}`, g.map((x) => `#${esc(x.id)} ${esc(x.key)}`).join('<br>'));
     }
+
+    // ── Кроссейл ─────────────────────────────────────────────────────────────
+    // Бейдж «Кроссейл» (только отделы не ТП): у ученика 1–2 живые услуги из охвата.
+    // Живая услуга — стадия не lost и не некорректная (остальные сюда не попадают: см. isClosed в loadAll).
+    // Охват: по ключу услуги (STK, белый список семейств + токен f2f) без «чужих» токенов; тип контракта не важен —
+    // корпоративные контракты (Corp, co-financing, International, RocketCat) тоже считаются.
+    // Не показываем: ≥3 или 0 услуг из охвата; КМ / чужой контур (Awake, сопровождение, МС, ПМ в заметке оператора);
+    // не прочитались данные по услугам.
+    const CS_BLOCK_RE = /(^|_)(f2g|webinars?|web|group|homeschooling|lc|large|classes|trki|upsale|upsell|archive|skypro|mentor|coach|screening|hybrid|trial|test|tested|spam|life|talks|selfstudy|self|recorded)(_|$)/i;
+    // Охват по ключу услуги (STK): белый список семейств (список F2F STK из DWH) минус «чужие» токены.
+    const CS_SCOPE_RE = [
+        /^(english|chinese|spanish|french|german|italian|turkish|japanese|korean|greek|portuguese)_(adult|junior|klp)_/,
+        /^english_(for_[a-z]+|skyengtest)_/,
+        /^b2g_courses_rfl_f2f/,
+        /^mini_course_kids_(english|math|physics|chemistry|social_science|russian)/,
+        /^(mathematics_kids|math_kids_premium|physics_kids_f2f|social_science_kids_f2f|russian_kids)/,
+        /_exam_(premium|f2f)$|_exam_kids_premium$/,
+        /^(mini_course_cc_.+_f2f|temp_profession_kids_.+_f2f|computer_courses_.+_kids_(f2f|premium)|(digital_literacy|python|programming|web_dev|making_games)_kids_f2f)$/,
+        /^(mini_course_)?preschool_kids_f2f/,
+        /^chess_(kids|adult)_f2f/
+    ];
+    function inScopeKey(key) {
+        const k = String(key || '').toLowerCase();
+        if (!k) return false;
+        const t = k.replace(/web_dev/g, 'webdev').replace(/test_preparation/g, 'testprep');
+        if (CS_BLOCK_RE.test(t) || /(^|_)pl$/.test(t)) return false;
+        return CS_SCOPE_RE.some((r) => r.test(k)) || /(^|_)f2f(_|$)/.test(k);
+    }
+    const CS_CONTOUR_RE = /awake|сопровожд|(?<![а-яёa-z])(?<!задач[а-яё]*\s+на\s+)(?:мс|пм)(?![а-яёa-z])(?!\s*исход)/i;
+    function crossSellOf(services, skipped) {
+        if (!Array.isArray(services) || !services.length || skipped > 0) return { show: false, why: 'нет данных по услугам' };
+        if (services.some((x) => x.readOk === false)) return { show: false, why: 'данные услуги не прочитались' };
+        if (services.some((x) => x.km || x.contour)) return { show: false, why: 'КМ / чужой контур' };
+        const live = [];
+        for (const x of services) {
+            const key = String(x.key || '').toLowerCase();
+            const inScope = inScopeKey(key) && !(x.kitCode && CS_BLOCK_RE.test(String(x.kitCode).toLowerCase()));
+            if (inScope) live.push(x);
+        }
+        return { show: live.length >= 1 && live.length <= 2, count: live.length, items: live.map((x) => `#${x.id} ${x.key}`) };
+    }
+    // ── /Кроссейл ────────────────────────────────────────────────────────────
 
     async function loadAll(id, mode = 'full') {
         const light = mode === 'tp';
@@ -834,6 +902,16 @@
         const open = all.filter((s) => !isClosed(s));
         const take = open.slice(0, MAX_SERVICES);
         const services = await Promise.all(take.map((b) => loadService(id, b, light)));
+        // Комплектации (education-service-kits): код продукта-комплектации нужен для охвата кросселла (домашний лицей, самоподготовка и т.п.)
+        try {
+            const kr = await getJson(`${BACKEND}/v1/persons/${id}/education-service-kits/`);
+            const kitOf = new Map();
+            for (const k of (Array.isArray(kr?.data) ? kr.data : [])) {
+                const code = String(k.productKit?.code || '');
+                for (const es of (k.educationServices || [])) kitOf.set(String(es.id), code);
+            }
+            for (const x of services) x.kitCode = kitOf.get(String(x.id)) || '';
+        } catch { /* не критично: охват считаем только по ключу услуги */ }
         // Уроки по ученику: история (прошедшие) и расписание (будущие). Сбой запроса = «неизвестно» (null)
         const [hr, fr] = await Promise.allSettled([getJson(SOURCES.history(id)), getJson(SOURCES.future(id))]);
         const arr = (r) => r.status === 'fulfilled' ? (Array.isArray(r.value?.data) ? r.value.data : []) : null;
@@ -871,6 +949,7 @@
             closedCount: all.length - open.length,
             skipped: open.length - take.length,
             services,
+            crosssell: crossSellOf(services, open.length - take.length),
             brand: brandOf(services.map((x) => x.key))
         };
     }
@@ -1495,6 +1574,7 @@
                 ${state.role ? `<span class="sth-role ${role.kind}">${ico(roleIco)}${esc(role.text)}</span>` : ''}
                 ${state.data?.services?.some((x) => x.corp) ? `<span class="sth-role corp" title="Есть корпоративная услуга: general.corporate или paymentAgreement.companyContract">${ico('tag')}Корпоративный</span>` : ''}
                 ${headChips(state.data)}
+                ${crossChip(state.data)}
                 <span class="sth-spacer"></span>
                 ${state.data && state.data.services?.length ? `<button class="sth-btn sth-tplbtn" type="button" title="Шаблоны для ученика (чат и почта)">${ico('tag')}Шаблоны</button>` : ''}
                 <button class="sth-btn sth-refresh" type="button" title="Обновить данные">${ico('refresh')}</button>

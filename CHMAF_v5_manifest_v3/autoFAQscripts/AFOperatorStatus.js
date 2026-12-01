@@ -14,6 +14,7 @@
     statusContainer.className = 'op-st-main-container';
 
     let opStatusInterval;
+    let opFirstRun = true;
     let lastAlertTime = 0;
     let lastSummaryGrow = { online: 0, busy: 0, pause: 0 };
 
@@ -57,15 +58,21 @@
     // === CORE LOGIC =============================================================
     async function operstatusleftbar() {
         try {
+            // При первом запуске запрос данных стартует сразу, параллельно ожиданию названия секции
+            const prefetch = opFirstRun ? afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState").catch(() => null) : null;
+            opFirstRun = false;
             const key = await waitForOpSectionNew();
             if (!key || !OP_GROUP_CONFIG[key]) {
-                if (key !== null) statusContainer.innerHTML = '';
+                if (key !== null || statusContainer.classList.contains('op-st-skel') || statusContainer.classList.contains('op-st-stale')) {
+                    statusContainer.innerHTML = '';
+                    statusContainer.classList.remove('op-st-skel', 'op-st-stale');
+                }
                 return;
             }
 
             const cfg = OP_GROUP_CONFIG[key];
             // Через общий слой: диагностика ошибок и CSRF-ретрай вместо ручного aftoken
-            const response = await afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState");
+            const response = (prefetch && await prefetch) || await afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState");
             const result = await response.json();
 
             const tpQueue = getUnassignedCount(result, OP_GROUP_CONFIG['ТП']);
@@ -166,6 +173,8 @@
             </div>
         `;
 
+            statusContainer.classList.remove('op-st-skel', 'op-st-stale');
+            try { localStorage.setItem('opStLastHtml', JSON.stringify({ key, html: statusContainer.innerHTML })); } catch (e) { }
             animateRowMoves(prevTops);
             animateSummaryBar(stats);
             attachOpHandlers();
@@ -1392,6 +1401,14 @@
                 transition-duration: 0.01ms !important;
             }
         }
+        .op-st-stale { opacity: .72; transition: opacity .3s; }
+        .op-st-skel .queue-value { opacity: .35; }
+        .op-st-skel-rows i {
+            display: block; height: 34px; margin: 7px 9px; border-radius: 10px;
+            background: linear-gradient(90deg, rgba(255,255,255,.04), rgba(255,255,255,.11), rgba(255,255,255,.04));
+            background-size: 200% 100%; animation: opSkel 1.2s linear infinite;
+        }
+        @keyframes opSkel { from { background-position: 200% 0; } to { background-position: -200% 0; } }
     `;
         document.head.appendChild(style);
     };
@@ -1427,6 +1444,28 @@
                 if (findSider()) observer.disconnect();
             });
             observer.observe(document.documentElement, { childList: true, subtree: true });
+        }
+
+        // Каркас сразу: прошлое состояние из кэша (приглушённое) или скелетон; живые данные подставятся поверх
+        try {
+            const cached = JSON.parse(localStorage.getItem('opStLastHtml') || 'null');
+            if (cached && cached.html) {
+                statusContainer.innerHTML = cached.html;
+                statusContainer.classList.add('op-st-stale');
+            }
+        } catch (e) { }
+        if (!statusContainer.innerHTML) {
+            statusContainer.classList.add('op-st-skel');
+            statusContainer.innerHTML = `
+            <div class="op-st-queue-box">
+                <div class="queue-header"><div class="queue-pill lvl-calm"><span class="queue-dot"></span><span class="queue-title">Загрузка…</span></div></div>
+                <div class="queue-stats">
+                    <div class="queue-stat-item"><span class="queue-label">·</span><span class="queue-value">–</span></div>
+                    <div class="queue-divider"></div>
+                    <div class="queue-stat-item"><span class="queue-label">·</span><span class="queue-value">–</span></div>
+                </div>
+            </div>
+            <div class="op-st-skel-rows"><i></i><i></i><i></i></div>`;
         }
 
         operstatusleftbar();

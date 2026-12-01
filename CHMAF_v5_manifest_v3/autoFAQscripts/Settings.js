@@ -30,6 +30,8 @@ async function init_settings() {
         newIconsTabs: 1,
         newIconsTestUser: 1,
         newIconsLinks: 1,
+        // Новогоднее оформление (NewYear.js): главный переключатель, «только 1 дек – 15 янв» и отдельные блоки
+        nyMaster: 1, nyAuto: 1, nyGarland: 1, nyOps: 1, nyWin: 1, nyMenu: 1, nyPanel: 1, nySet: 1, nySnow: 1, nyCount: 1, nySanta: 1, nyTab: 1,
         // Тестовые ID (блок «Тестовые ID»): без ключей в DEFAULTS поля
         // показывали строку "undefined" (Settings.get возвращал undefined)
         test_stud: '',
@@ -3187,6 +3189,27 @@ async function init_settings() {
                     </div>
                 </div>
 
+                <!-- 🎄 Новый год -->
+                <div class="set-section-title">🎄 Новый год</div>
+                <div class="set-group">
+                    <div class="set-toggles">
+                        <label class="set-toggle" title="Главный переключатель новогоднего оформления"><input type="checkbox" id="nyMaster"> Новогоднее оформление</label>
+                        <label class="set-toggle" title="Включено — оформление работает только с 1 декабря по 15 января, потом само отключается"><input type="checkbox" id="nyAuto"> Только 1 дек – 15 янв</label>
+                    </div>
+                    <div class="set-toggles" id="nyParts">
+                        <label class="set-toggle" title="Мигающая гирлянда сверху на всё окно AutoFAQ"><input type="checkbox" id="nyGarland"> Гирлянда сверху</label>
+                        <label class="set-toggle" title="Иней, мягкий снегопад и свечение у панели статусов операторов слева"><input type="checkbox" id="nyOps"> Панель операторов</label>
+                        <label class="set-toggle" title="Сугроб, снеговик с подарками, ёлка и праздничная рамка в окне шаблонов, кнопка «Send»"><input type="checkbox" id="nyWin"> Окно шаблонов</label>
+                        <label class="set-toggle" title="Шапка Деда Мороза, снежинки и ёлочки у кнопок справа"><input type="checkbox" id="nyMenu"> Меню и кнопки</label>
+                        <label class="set-toggle" title="Праздничная полоска на панели «Вспомогательная информация по У»"><input type="checkbox" id="nyPanel"> Панель по ученику</label>
+                        <label class="set-toggle" title="Снежинки у заголовков и праздничная рамка в окне настроек"><input type="checkbox" id="nySet"> Окно настроек</label>
+                        <label class="set-toggle" title="Лёгкие снежинки тянутся за курсором"><input type="checkbox" id="nySnow"> Снег за курсором</label>
+                        <label class="set-toggle" title="Чип «До Нового года» в шапке; клик — конфетти, в полночь 31 декабря — салют"><input type="checkbox" id="nyCount"> Отсчёт до Нового года</label>
+                        <label class="set-toggle" title="Раз в 10–15 минут по верху экрана пролетают сани Деда Мороза; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз на санях</label>
+                        <label class="set-toggle" title="🎄 перед названием вкладки и ёлочка вместо значка"><input type="checkbox" id="nyTab"> Заголовок и значок вкладки</label>
+                    </div>
+                </div>
+
                 <!-- 🎨 Оформление -->
                 <div class="set-section-title">🎨 Оформление</div>
                 <div class="set-group">
@@ -3447,6 +3470,14 @@ async function init_settings() {
         bindToggle('newIconsTabs', 'newIconsTabs', iconsChanged);
         bindToggle('newIconsTestUser', 'newIconsTestUser', iconsChanged);
         bindToggle('newIconsLinks', 'newIconsLinks', iconsChanged);
+
+        // Новогоднее оформление: любое изменение сразу применяется (NewYear.js слушает chmaf:ny-mode)
+        const nyChanged = () => {
+            const off = Settings.get('nyMaster') != 1;
+            document.querySelectorAll('#nyParts input, #nyAuto').forEach((el) => { el.disabled = off; });
+            window.dispatchEvent(new CustomEvent('chmaf:ny-mode'));
+        };
+        ['nyMaster', 'nyAuto', 'nyGarland', 'nyOps', 'nyWin', 'nyMenu', 'nyPanel', 'nySet', 'nySnow', 'nyCount', 'nySanta', 'nyTab'].forEach((k) => bindToggle(k, k, nyChanged));
 
         bindToggle('hidelpmwindow', 'disablelpmwindow', (v) => {
             const lpm = document.getElementById('TestUsers');
