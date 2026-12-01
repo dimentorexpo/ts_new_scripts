@@ -126,12 +126,18 @@ function cardDisplayName(card) {
     return escapeHTML(card.name) + (icon ? ` <span class="tsm-emphasis" title="${escapeHTML(card.emphasis)}">${icon}</span>` : "");
 }
 
+/* Заголовок колонки с цветной иконкой; без подписи — только иконка (с подсказкой) */
+function thHTML(icon, label, title = "") {
+    const tip = title || label;
+    return `<th title="${escapeHTML(tip)}"><span class="tsm-th">${tsmIcon(icon, 14)}${label ? `<span>${escapeHTML(label)}</span>` : ""}</span></th>`;
+}
+
 function categoryStatsHTML(block) {
     if (!block) return "";
     return `<div class="tsm-stats">
-        <div class="tsm-stat"><span class="tsm-stat-value">${escapeHTML(block.completedCardsCount ?? 0)}<span class="tsm-stat-of">/${escapeHTML(block.cardsCount ?? 0)}</span></span><span class="tsm-stat-label">карточек завершено</span></div>
-        <div class="tsm-stat"><span class="tsm-stat-value">${escapeHTML(block.completeness ?? 0)}%</span><span class="tsm-stat-label">выполнено</span></div>
-        <div class="tsm-stat"><span class="tsm-stat-value">${escapeHTML(block.score ?? "—")}</span><span class="tsm-stat-label">баллов из 100</span></div>
+        <div class="tsm-stat"><span class="tsm-stat-icon tsm-stat-icon-ok">${tsmIcon("cards-done", 20)}</span><span class="tsm-stat-text"><span class="tsm-stat-value">${escapeHTML(block.completedCardsCount ?? 0)}<span class="tsm-stat-of">/${escapeHTML(block.cardsCount ?? 0)}</span></span><span class="tsm-stat-label">карточек завершено</span></span></div>
+        <div class="tsm-stat"><span class="tsm-stat-icon tsm-stat-icon-accent">${tsmIcon("gauge", 20)}</span><span class="tsm-stat-text"><span class="tsm-stat-value">${escapeHTML(block.completeness ?? 0)}%</span><span class="tsm-stat-label">выполнено</span></span></div>
+        <div class="tsm-stat"><span class="tsm-stat-icon tsm-stat-icon-warn">${tsmIcon("trophy", 20)}</span><span class="tsm-stat-text"><span class="tsm-stat-value">${escapeHTML(block.score ?? "—")}</span><span class="tsm-stat-label">баллов из 100</span></span></div>
     </div>`;
 }
 
@@ -295,8 +301,8 @@ function smartroomCategoryHTML(title, block, subject, isHomework) {
 
     const table = `<div class="tsm-table-scroll"><table class="tsm-slide-table">
         <thead><tr class="tsm-table-header">
-            <th>#</th><th>Слайд</th><th>Балл</th><th>%</th><th>CMS</th><th>Задано</th><th>Скор обновлён</th>
-            ${isHomework ? "<th>Сброс</th>" : ""}
+            ${thHTML("hash", "", "Номер")}${thHTML("slide", "Слайд")}${thHTML("star", "Балл")}${thHTML("percent", "", "Процент выполнения")}${thHTML("link", "CMS")}${thHTML("calendar-check", "Задано")}${thHTML("clock-refresh", "Скор обновлён")}
+            ${isHomework ? thHTML("reset", "Сброс") : ""}
         </tr></thead>
         <tbody>${rows || `<tr><td colspan="8" class="tsm-table-empty">Нет карточек</td></tr>`}</tbody>
     </table></div>`;
@@ -540,7 +546,7 @@ function complectTableHTML(themes, subject, variantId) {
     });
 
     return `<div class="tsm-table-scroll"><table class="tsm-exercise-table">
-        <thead><tr class="tsm-table-header"><th>#</th><th>Слайд</th><th>Балл</th><th>%</th><th>CMS</th><th>Степ</th><th>Сброс</th></tr></thead>
+        <thead><tr class="tsm-table-header">${thHTML("hash", "", "Номер")}${thHTML("slide", "Слайд")}${thHTML("star", "Балл")}${thHTML("percent", "", "Процент выполнения")}${thHTML("link", "CMS")}${thHTML("steps", "Степ")}${thHTML("reset", "Сброс")}</tr></thead>
         <tbody>${rows || '<tr><td colspan="7" class="tsm-table-empty">Нет карточек</td></tr>'}</tbody>
     </table></div>`;
 }

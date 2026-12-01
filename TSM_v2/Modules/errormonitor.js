@@ -12,7 +12,8 @@ const ERRMON_MAX_ROWS = 200;
 /* Те же сетевые «ошибки», что фоновый скрипт не пишет: прячем и из старых записей журнала */
 const ERRMON_IGNORED_NET = new Set(["net::ERR_ABORTED", "net::ERR_CACHE_MISS", "net::ERR_BLOCKED_BY_CLIENT", "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS"]);
 const ERRMON_NET_TYPES = new Set(["xmlhttprequest", "main_frame", "sub_frame", "websocket", "other"]);
-const errmonIsNoise = (e) => !e.status && (ERRMON_IGNORED_NET.has(e.error) || (e.type && !ERRMON_NET_TYPES.has(e.type)));
+const ERRMON_IGNORED_HTTP = new Set([400, 404]);
+const errmonIsNoise = (e) => ERRMON_IGNORED_HTTP.has(e.status) || !e.status && (ERRMON_IGNORED_NET.has(e.error) || (e.type && !ERRMON_NET_TYPES.has(e.type)));
 
 const ERRMON_HTTP_HINTS = {
     400: ["Некорректный запрос", "Сервер не принял параметры или тело запроса. Проверьте ID и передаваемые данные."],
@@ -111,11 +112,16 @@ const win_ErrorMonitor = `
         <button type="button" class="tsm-btn tsm-btn-icon" id="ErrMonClear" title="Очистить журнал" aria-label="Очистить журнал">${tsmIcon("trash")}</button>
         <button type="button" class="tsm-btn tsm-btn-hide tsm-btn-icon" id="hideErrMon" title="Скрыть" aria-label="Скрыть">${tsmIcon("close")}</button>
     </div>
+    <div class="tsm-err-tip tsm-err-tip-top">${tsmIcon("info", 14)}<span><b>Как найти причину:</b> откройте DevTools (F12) → вкладка <b>Network</b>, повторите действие, найдите запрос с ошибкой (красная строка) и посмотрите вкладки <b>Preview</b> и <b>Response</b> — там видно, что ответил сервер.</span></div>
     <div class="tsm-err-filters" id="errMonFilters">
         <button type="button" class="tsm-err-chip is-active" data-filter="all">Все <b></b></button>
         <button type="button" class="tsm-err-chip tsm-err-chip-4xx" data-filter="4xx">4xx <b></b></button>
         <button type="button" class="tsm-err-chip tsm-err-chip-5xx" data-filter="5xx">5xx <b></b></button>
         <button type="button" class="tsm-err-chip tsm-err-chip-net" data-filter="net">Сеть <b></b></button>
+        <label class="tsm-err-alerts-toggle" title="Всплывающие плашки о новых ошибках 4xx и 5xx справа на экране">
+            <span class="tsm-custom-checkbox"><input type="checkbox" id="errMonAlertsToggle" checked><span class="tsm-checkmark"></span></span>
+            Плашки
+        </label>
     </div>
     <input id="errMonSearch" class="tsm-input tsm-mb-8" autocomplete="off" placeholder="Поиск по адресу, коду или описанию">
     <div id="errMonList" class="tsm-err-list"></div>
@@ -238,6 +244,7 @@ function tsmOnRequestError(entry) {
     else errmonEntries.push(entry);
     if (errmonIsOpen()) errmonScheduleRender();
     else errmonUpdateBadge();
+    errmonShowAlert(entry);
 }
 
 async function errmonLoad() {
@@ -253,6 +260,87 @@ function errmonReport() {
         return [new Date(e.last).toLocaleString("ru-RU"), e.status || e.error, e.method, e.url, e.count || 1, `${d.title}. ${d.hint}`].join("\t");
     });
     return [header, ...lines].join("\n");
+}
+
+/* ---------- Плашки о новых 4xx / 5xx ---------- */
+
+const ERRMON_ALERTS_KEY = "tsmErrAlerts";
+const ERRMON_ALERT_TTL = 12000;
+const ERRMON_ALERT_MAX = 3;
+
+const errmonAlertsEnabled = () => {
+    try { return localStorage.getItem(ERRMON_ALERTS_KEY) !== "0"; } catch { return true; }
+};
+
+const errmonAlertHost = document.createElement("div");
+errmonAlertHost.className = "tsm-err-alerts";
+errmonAlertHost.setAttribute("aria-live", "polite");
+tsmShadowRoot.append(errmonAlertHost);
+const errmonAlerts = new Map();
+
+function errmonRemoveAlert(key) {
+    const item = errmonAlerts.get(key);
+    if (!item) return;
+    clearTimeout(item.timer);
+    item.el.remove();
+    errmonAlerts.delete(key);
+}
+
+function errmonDismissAllAlerts() {
+    [...errmonAlerts.keys()].forEach(errmonRemoveAlert);
+}
+
+function errmonArmAlertTimer(key) {
+    const item = errmonAlerts.get(key);
+    if (!item) return;
+    clearTimeout(item.timer);
+    item.timer = setTimeout(() => errmonRemoveAlert(key), ERRMON_ALERT_TTL);
+}
+
+function errmonShowAlert(entry) {
+    const kind = errmonKind(entry);
+    /* Только HTTP-ошибки; пока монитор открыт, он и так обновляется на глазах */
+    if (kind === "net" || errmonIsOpen() || !errmonAlertsEnabled()) return;
+    const key = errmonKey(entry);
+    const existing = errmonAlerts.get(key);
+    if (existing) {
+        existing.el.querySelector(".tsm-err-alert-count").textContent = entry.count > 1 ? `×${entry.count}` : "";
+        errmonArmAlertTimer(key);
+        return;
+    }
+    if (errmonAlerts.size >= ERRMON_ALERT_MAX) errmonRemoveAlert(errmonAlerts.keys().next().value);
+
+    const d = errmonDescribe(entry);
+    const el = document.createElement("div");
+    el.className = `tsm-err-alert tsm-err-alert-${kind}`;
+    el.setAttribute("role", "alert");
+    el.tabIndex = 0;
+    el.title = "Нажмите, чтобы открыть монитор ошибок";
+    el.innerHTML = `<span class="tsm-err-code tsm-err-${kind}">${escapeHTML(entry.status)}</span>
+        <div class="tsm-err-alert-body">
+            <div class="tsm-err-alert-title">${escapeHTML(d.title)}</div>
+            <div class="tsm-err-alert-url">${escapeHTML(entry.method)} ${escapeHTML(errmonShortUrl(entry.url))}</div>
+        </div>
+        <span class="tsm-err-alert-count">${entry.count > 1 ? `×${entry.count}` : ""}</span>
+        <button type="button" class="tsm-err-alert-close" title="Закрыть" aria-label="Закрыть">${tsmIcon("close", 13)}</button>`;
+    el.addEventListener("click", (event) => {
+        if (event.target.closest(".tsm-err-alert-close")) {
+            errmonRemoveAlert(key);
+            return;
+        }
+        errmonShow(key);
+    });
+    el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            errmonShow(key);
+        }
+    });
+    el.addEventListener("mouseenter", () => clearTimeout(errmonAlerts.get(key)?.timer));
+    el.addEventListener("mouseleave", () => errmonArmAlertTimer(key));
+    errmonAlertHost.append(el);
+    errmonAlerts.set(key, { el, timer: null });
+    errmonArmAlertTimer(key);
 }
 
 /* ---------- Обработчики ---------- */
@@ -300,6 +388,13 @@ document.getElementById("errMonSearch").addEventListener("input", function () {
 
 document.getElementById("ErrMonReload").onclick = () => location.reload();
 
+const errmonAlertsToggle = document.getElementById("errMonAlertsToggle");
+errmonAlertsToggle.checked = errmonAlertsEnabled();
+errmonAlertsToggle.addEventListener("change", () => {
+    try { localStorage.setItem(ERRMON_ALERTS_KEY, errmonAlertsToggle.checked ? "1" : "0"); } catch { /* localStorage недоступен */ }
+    if (!errmonAlertsToggle.checked) errmonDismissAllAlerts();
+});
+
 document.getElementById("ErrMonCopy").onclick = async () => {
     if (!errmonVisibleEntries().length) {
         createNotify("В журнале нет ошибок для отчёта", "error");
@@ -322,16 +417,29 @@ document.getElementById("hideErrMon").onclick = () => {
     errmonUpdateBadge();
 };
 
-async function OpenErrorMonitor() {
-    const show = toggleTSMWindow(wintErrorMonitor);
-    errmonSetOpenFlag(show);
-    if (!show) {
-        errmonUpdateBadge();
-        return;
-    }
+/* Показывает монитор (при необходимости раскрывает конкретную запись) */
+async function errmonShow(expandKey = "") {
+    toggleTSMWindow(wintErrorMonitor, true);
+    errmonSetOpenFlag(true);
+    errmonDismissAllAlerts();
+    if (expandKey) errmonExpanded.add(expandKey);
     await errmonLoad();
     errmonWriteSeen(errmonTotal());
     errmonUpdateBadge();
+    if (expandKey) {
+        const row = [...document.querySelectorAll("#errMonList .tsm-err-row")].find((r) => r.dataset.key === expandKey);
+        row?.scrollIntoView({ block: "nearest" });
+    }
+}
+
+async function OpenErrorMonitor() {
+    if (errmonIsOpen()) {
+        wintErrorMonitor.style.display = "none";
+        errmonSetOpenFlag(false);
+        errmonUpdateBadge();
+        return;
+    }
+    await errmonShow();
 }
 
 /* После обновления страницы: подтягиваем журнал и возвращаем окно, если оно было открыто */

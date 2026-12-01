@@ -189,8 +189,13 @@ function handleRequestError(details) {
         .catch((err) => console.warn("[TSM] Не удалось записать ошибку запроса:", err));
 }
 
+/* Коды, которые не пишем: слишком шумные (400, 404). 401, 403 и все 5xx остаются.
+   Чтобы вернуть код в журнал, уберите его отсюда и из ERRMON_IGNORED_HTTP в Modules/errormonitor.js. */
+const IGNORED_HTTP_STATUSES = new Set([400, 404]);
+
 chrome.webRequest.onCompleted.addListener((details) => {
     if (details.statusCode < 400 || details.statusCode > 599) return;
+    if (IGNORED_HTTP_STATUSES.has(details.statusCode)) return;
     handleRequestError(details);
 }, { urls: SHOW_FOR_PAGES });
 
