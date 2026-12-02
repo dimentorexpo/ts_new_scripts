@@ -366,46 +366,115 @@
         if (now.getMonth() === 0 && now.getDate() <= 15) return { after: true };
         return { after: false, ms: new Date(now.getFullYear() + 1, 0, 1) - now };
     }
-    function chipText(s) {
-        if (s.after) return '🎉 С Новым годом!';
-        const sec = Math.floor(s.ms / 1000), d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600);
-        const m = Math.floor(sec % 3600 / 60), ss = sec % 60;
-        const t = d > 0 ? `${d} д ${h} ч ${m} мин` : h > 0 ? `${h} ч ${m} мин ${ss} с` : `${m} мин ${ss} с`;
-        return `🎄 До Нового года\n${t}`;
+    // ── Табло-«флип»: цифры переворачиваются как на старых часах ──────────────
+    function flipDigit(initial) {
+        const el = document.createElement('span');
+        el.className = 'nyfc';
+        el.innerHTML = '<i class="h t"><b></b></i><i class="h b"><b></b></i><i class="h lt"><b></b></i><i class="h lb"><b></b></i>';
+        const [t, b, lt, lb] = Array.from(el.querySelectorAll('b'));
+        let cur = initial, timer = 0;
+        const setAll = (v) => { t.textContent = b.textContent = lt.textContent = lb.textContent = v; };
+        setAll(initial);
+        el.set = (v) => {
+            if (v === cur) return;
+            clearTimeout(timer);
+            if (reduced) { cur = v; setAll(v); return; }
+            t.textContent = v; lb.textContent = v;
+            b.textContent = cur; lt.textContent = cur;
+            el.classList.remove('flip'); void el.offsetWidth; el.classList.add('flip');
+            cur = v;
+            timer = setTimeout(() => { setAll(v); el.classList.remove('flip'); }, 640);
+        };
+        return el;
     }
+    const FLIP_UNITS = [['d', 'дн', 'дни'], ['h', 'ч', 'часы'], ['m', 'мин', 'минуты'], ['s', 'с', 'секунды']];
+    // Часы из четырёх групп (дни, часы, минуты, секунды); big — крупные подписи под цифрами
+    function makeClock(big) {
+        const root = document.createElement('div');
+        root.className = 'nyclock' + (big ? ' big' : '');
+        const groups = {};
+        FLIP_UNITS.forEach(([key, short, long]) => {
+            const g = document.createElement('div');
+            g.className = 'nyg';
+            const cards = document.createElement('div');
+            cards.className = 'cards';
+            const lab = document.createElement('span');
+            lab.className = 'lab';
+            lab.textContent = big ? long : short;
+            g.append(cards, lab);
+            root.append(g);
+            groups[key] = { cards, digits: [] };
+        });
+        root.update = (vals) => {
+            FLIP_UNITS.forEach(([key]) => {
+                const g = groups[key];
+                const str = String(vals[key]).padStart(2, '0');
+                if (g.digits.length !== str.length) {
+                    g.cards.textContent = '';
+                    g.digits = Array.from(str, (ch) => { const d = flipDigit(ch); g.cards.append(d); return d; });
+                } else g.digits.forEach((d, n) => d.set(str[n]));
+            });
+        };
+        return root;
+    }
+    function clockVals(ms) {
+        const sec = Math.max(0, Math.floor(ms / 1000));
+        return { d: Math.floor(sec / 86400), h: Math.floor(sec % 86400 / 3600), m: Math.floor(sec % 3600 / 60), s: sec % 60 };
+    }
+
+    // ── Большое табло по клику ──────────────────────────────────────────────
+    let pop = null, popClock = null;
+    function closePop() { pop?.remove(); pop = popClock = null; document.removeEventListener('keydown', popKey, true); }
+    function popKey(e) { if (e.key === 'Escape') closePop(); }
+    function openPop() {
+        if (pop) return closePop();
+        pop = document.createElement('div');
+        pop.id = 'chmaf-ny-pop';
+        pop.innerHTML = '<div class="card"><div class="ttl">🎄 До Нового года</div><div class="hint">Клик — закрыть</div></div>';
+        popClock = makeClock(true);
+        pop.firstChild.insertBefore(popClock, pop.firstChild.lastChild);
+        pop.addEventListener('click', closePop);
+        document.addEventListener('keydown', popKey, true);
+        document.body.appendChild(pop);
+        confetti(window.innerWidth / 2, window.innerHeight / 2, 120);
+        tickChip();
+    }
+
     function tickChip() {
-        if (!active('count')) { chip?.remove(); chip = null; return; }
+        if (!active('count')) { chip?.remove(); chip = null; closePop(); return; }
+        const now = new Date(), s = nyState(now);
         if (!chip || !document.body.contains(chip)) {
             chip = document.createElement('div');
             chip.id = 'chmaf-ny-chip';
-            chip.title = 'Клик — конфетти';
-            chip.addEventListener('click', () => {
-                const r = chip.getBoundingClientRect();
-                confetti(r.left + r.width / 2, r.top + r.height, 80);
-            });
+            chip.title = 'Клик — большое табло';
+            chip.addEventListener('click', openPop);
             document.body.appendChild(chip);
         }
-        // Чип стоит в левой колонке, под панелью операторов («Сводка»)
-        const box = document.querySelector('.op-st-main-container');
-        const br = box ? box.getBoundingClientRect() : null;
-        if (br && br.height > 0) {
-            chip.style.left = Math.round(br.left) + 'px';
-            chip.style.width = Math.round(br.width) + 'px';
-            chip.style.top = Math.round(br.bottom + 10) + 'px';
-            chip.style.bottom = 'auto';
+        if (s.after) {
+            if (chip.dataset.m !== 'after') { chip.dataset.m = 'after'; chip.textContent = '🎉 С Новым годом!'; chip.className = 'after'; closePop(); }
         } else {
-            chip.style.top = 'auto'; chip.style.bottom = '190px';
+            if (chip.dataset.m !== 'clock') {
+                chip.dataset.m = 'clock'; chip.className = ''; chip.textContent = '';
+                const l = document.createElement('span'); l.className = 'l'; l.textContent = '🎄 До НГ';
+                chip.append(l, makeClock(false));
+            }
+            const v = clockVals(s.ms);
+            chip.lastChild.update(v);
+            popClock?.update(v);
         }
-        const now = new Date(), s = nyState(now);
-        const txt = chipText(s);
-        if (chip.textContent !== txt) chip.textContent = txt;
         checkCelebrate();
     }
     setInterval(tickChip, 1000);
 
     // ── Дед Мороз на санях ──────────────────────────────────────────────────
     const deer = (cx, nose) => `<g transform="translate(${cx} 0)"><path d="M-11 34q-5-1-4-5" stroke="#fde68a" stroke-width="2" fill="none" stroke-linecap="round"/><ellipse cx="0" cy="36" rx="11" ry="6" fill="#b45309"/><path d="M-6 41v9M-2 41v8M5 41v9M9 41v8" stroke="#78350f" stroke-width="2" stroke-linecap="round"/><path d="M7 32L13 24" stroke="#b45309" stroke-width="4" stroke-linecap="round"/><circle cx="15" cy="23" r="4.6" fill="#b45309"/><circle cx="19" cy="25" r="1.9" fill="${nose}"/><circle cx="16.5" cy="21.8" r=".8" fill="#1e293b"/><path d="M13 19L11 11M11 14L7 12M13.500 19L16 11M16 14L20 12" stroke="#e7c9a0" stroke-width="1.300" fill="none" stroke-linecap="round"/></g>`;
-    const SANTA_SVG = `<svg viewBox="0 0 180 60" width="180" height="60" aria-hidden="true"><g class="ny-sl"><path d="M66 33Q86 29 110 33M110 33Q130 29 150 33" stroke="#fbbf24" stroke-width="1" fill="none"/>${deer(110, '#451a03')}${deer(150, '#ef4444')}<path d="M6 30Q8 46 26 46L58 46Q68 46 68 30L62 33L14 33Z" fill="#dc2626"/><path d="M68 30q4-2 3-7" stroke="#fbbf24" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M2 52Q36 56 70 50q6-2 4-8" stroke="#fbbf24" stroke-width="2.400" fill="none" stroke-linecap="round"/><path d="M20 46v6M50 46v5" stroke="#fbbf24" stroke-width="1.600"/><path d="M10 33q-3-14 10-15q12 1 9 15z" fill="#a16207"/><path d="M16 19q4-5 8 0" fill="#ca8a04"/><path d="M34 33q0-12 9-12q9 0 9 12z" fill="#ef4444"/><circle cx="44" cy="16" r="5" fill="#fde0c8"/><path d="M39 17q5 9 10 0z" fill="#f8fafc"/><path d="M38.500 14.500q6-11 13-2z" fill="#dc2626"/><rect x="38" y="13.500" width="12" height="3" rx="1.500" fill="#f8fafc"/><circle cx="52.500" cy="10" r="2.200" fill="#f8fafc"/><path d="M50 26L66 33" stroke="#ef4444" stroke-width="3" stroke-linecap="round"/></g></svg>`;
+    const SANTA_SVG = `<svg viewBox="-220 0 400 60" width="400" height="60" aria-hidden="true"><g class="ny-sl">@@BANNER@@<path d="M66 33Q86 29 110 33M110 33Q130 29 150 33" stroke="#fbbf24" stroke-width="1" fill="none"/>${deer(110, '#451a03')}${deer(150, '#ef4444')}<path d="M6 30Q8 46 26 46L58 46Q68 46 68 30L62 33L14 33Z" fill="#dc2626"/><path d="M68 30q4-2 3-7" stroke="#fbbf24" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M2 52Q36 56 70 50q6-2 4-8" stroke="#fbbf24" stroke-width="2.400" fill="none" stroke-linecap="round"/><path d="M20 46v6M50 46v5" stroke="#fbbf24" stroke-width="1.600"/><rect x="6" y="23" width="15" height="11" rx="1" fill="#2563eb"/><rect x="12.3" y="23" width="2.4" height="11" fill="#fbbf24"/><rect x="6" y="27.62" width="15" height="2.2" fill="#fbbf24"/><rect x="20" y="26" width="13" height="8" rx="1" fill="#16a34a"/><rect x="25.3" y="26" width="2.4" height="8" fill="#f8fafc"/><rect x="20" y="29.36" width="13" height="2.2" fill="#f8fafc"/><rect x="9" y="13" width="12" height="10" rx="1" fill="#f59e0b"/><rect x="13.8" y="13" width="2.4" height="10" fill="#dc2626"/><rect x="9" y="17.2" width="12" height="2.2" fill="#dc2626"/><rect x="22" y="18" width="10" height="8" rx="1" fill="#a855f7"/><rect x="25.8" y="18" width="2.4" height="8" fill="#f8fafc"/><rect x="22" y="21.36" width="10" height="2.2" fill="#f8fafc"/><path d="M15 13q-5-6-7-2.5q1.5 3 7 2.5q5.5.5 7-2.5q-2-3.5-7 2.5z" fill="#dc2626"/><path d="M27 18q-5-6-7-2.5q1.5 3 7 2.5q5.5.5 7-2.5q-2-3.5-7 2.5z" fill="#f8fafc"/><path d="M13.5 23q-5-6-7-2.5q1.5 3 7 2.5q5.5.5 7-2.5q-2-3.5-7 2.5z" fill="#fbbf24"/><path d="M34 33q0-12 9-12q9 0 9 12z" fill="#ef4444"/><circle cx="44" cy="16" r="5" fill="#fde0c8"/><path d="M39 17q5 9 10 0z" fill="#f8fafc"/><path d="M38.500 14.500q6-11 13-2z" fill="#dc2626"/><rect x="38" y="13.500" width="12" height="3" rx="1.500" fill="#f8fafc"/><circle cx="52.500" cy="10" r="2.200" fill="#f8fafc"/><path d="M50 26L66 33" stroke="#ef4444" stroke-width="3" stroke-linecap="round"/></g></svg>`;
+    const BANNER_SVG = `<path d="M6 36L-12 26M6 40L-12 44" stroke="#fbbf24" stroke-width="1" fill="none"/><path fill="#c81e1e" stroke="#fbbf24" stroke-width="1.2" stroke-linejoin="round" d="M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z"><animate attributeName="d" dur="1.6s" repeatCount="indefinite" values="M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z;M-12 24C-45 30-75 18-110 24S-170 30-205 24L-205 46C-170 52-140 40-110 46S-45 52-12 46Z;M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z"/></path><g class="ny-bt"><text x="-108" y="39.500" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-weight="700" font-size="12.5" fill="#fff8dc" textLength="168" lengthAdjust="spacingAndGlyphs">@@TXT@@</text></g>`;
+    const santaSvg = () => {
+        const d = new Date(), y = d.getFullYear();
+        const txt = d.getMonth() === 0 ? `С Новым ${y} годом!` : `С наступающим ${y + 1} годом!`;
+        return SANTA_SVG.replace('@@BANNER@@', BANNER_SVG.replace('@@TXT@@', txt));
+    };
     let santaEl = null, santaTimer = 0;
     function santa() {
         if (santaEl || document.hidden || reduced) return;
@@ -413,7 +482,7 @@
         const el = document.createElement('div');
         el.id = 'chmaf-ny-santa';
         el.title = 'Ho-ho-ho!';
-        el.innerHTML = SANTA_SVG;
+        el.innerHTML = santaSvg();
         const right = Math.random() < 0.5;            // слева направо или справа налево
         const lo = 30, hi = Math.max(lo + 40, H - 100);
         const y0 = rnd(lo, hi);
@@ -421,11 +490,15 @@
         if (Math.random() > 0.4) {
             for (let t = 0; t < 8 && Math.abs(y1 - y0) < H * 0.25; t++) y1 = rnd(lo, hi);
         }
-        const x0 = right ? -200 : W + 20, x1 = right ? W + 20 : -200;
+        const x0 = right ? -430 : W + 20, x1 = right ? W + 20 : -430;
         const dx = Math.abs(x1 - x0), dy = y1 - y0;
         const tilt = Math.max(-25, Math.min(25, (right ? 1 : -1) * Math.atan2(dy, dx) * 57.2958));
         const svg = el.firstElementChild;
-        if (!right) svg.style.transform = 'scaleX(-1)';
+        if (!right) {
+            svg.style.transform = 'scaleX(-1)';
+            // надпись на баннере не должна читаться зеркально
+            svg.querySelector('.ny-bt')?.setAttribute('transform', 'translate(-108 0) scale(-1 1) translate(108 0)');
+        }
         el.addEventListener('click', () => {
             const r = el.getBoundingClientRect();
             confetti(r.left + r.width / 2, r.top + r.height / 2, 80);
@@ -444,6 +517,116 @@
         santaTimer = setTimeout(() => { if (active('santa')) santa(); scheduleSanta(false); }, delay);
     }
     scheduleSanta(true);
+
+    // ── Бегущий снеговик (с ёлкой или подарком) ─────────────────────────────
+    const SM_SVG = (item) => `<svg viewBox="0 0 84 94" width="84" height="94" aria-hidden="true"><ellipse class="sm-sh" cx="40" cy="90" rx="17" ry="3" fill="#000" opacity=".25"/><g class="sm-hop"><g class="sm-tail"><path d="M30 57q-10 1-15 9q-2 4 2 4q3-6 13-8z" fill="#ef4444"/></g><circle cx="38" cy="72" r="15" fill="#f8fafc" stroke="#cbd5e1" stroke-width=".8"/><circle cx="42" cy="47" r="11.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width=".8"/><rect x="34.5" y="30" width="15" height="9" rx="1" fill="#334155"/><rect x="34.5" y="35" width="15" height="2.2" fill="#ef4444"/><rect x="31.5" y="38" width="21" height="3" rx="1.5" fill="#475569"/><circle cx="46" cy="45" r="1.4" fill="#1e293b"/><path d="M52 48l11 2-11 2z" fill="#f97316"/><path d="M33 56q9 4 18 0l-1 5q-8 3-16 0z" fill="#ef4444"/><circle cx="38" cy="70" r="1.1" fill="#1e293b"/><circle cx="38" cy="75" r="1.1" fill="#1e293b"/><path d="M47 66L58 58M44 69L56 60" stroke="#92400e" stroke-width="2" stroke-linecap="round"/>@@ITEM@@</g></svg>`.replace('@@ITEM@@', item);
+    const SM_TREE = `<rect x="60" y="50" width="4" height="6" fill="#92400e"/><path d="M62 26L72 40H52Z" fill="#16a34a"/><path d="M62 34L74 48H50Z" fill="#15803d"/><path d="M62 40L76 54H48Z" fill="#166534"/><circle cx="58" cy="44" r="1.4" fill="#ef4444"/><circle cx="66" cy="38" r="1.4" fill="#fbbf24"/><circle cx="62" cy="50" r="1.4" fill="#38bdf8"/><path d="M62 18l1.6 3.4 3.7.5-2.7 2.5.7 3.7-3.3-1.8-3.3 1.8.7-3.7-2.7-2.5 3.7-.5z" fill="#fbbf24"/>`;
+    const SM_GIFT = `<rect x="50" y="38" width="26" height="20" rx="2" fill="#dc2626"/><rect x="61" y="38" width="4" height="20" fill="#fbbf24"/><rect x="50" y="46" width="26" height="4" fill="#fbbf24"/><path d="M63 38q-7-9-10-4q2 5 10 4q8 1 10-4q-3-5-10 4z" fill="#fbbf24"/>`;
+    let smEl = null, smTimer = 0;
+    function snowman(kind) {
+        if (smEl || document.hidden || reduced) return;
+        const W = window.innerWidth, H = window.innerHeight;
+        const el = document.createElement('div');
+        el.id = 'chmaf-ny-snowman';
+        el.title = 'С Новым годом!';
+        el.innerHTML = SM_SVG((kind || pick(['tree', 'gift'])) === 'tree' ? SM_TREE : SM_GIFT);
+        const right = Math.random() < 0.5;
+        const y = Math.max(40, H - rnd(110, 190));      // бежит по нижней части экрана
+        const x0 = right ? -100 : W + 20, x1 = right ? W + 20 : -100;
+        if (!right) el.firstElementChild.style.transform = 'scaleX(-1)';
+        el.addEventListener('click', () => {
+            const r = el.getBoundingClientRect();
+            confetti(r.left + r.width / 2, r.top + r.height / 2, 70);
+        });
+        document.body.appendChild(el);
+        smEl = el;
+        const anim = el.animate(
+            [{ transform: `translate(${x0}px, ${y}px)` }, { transform: `translate(${x1}px, ${y}px)` }],
+            { duration: rnd(9000, 13000), easing: 'linear', fill: 'forwards' });
+        anim.onfinish = () => { el.remove(); smEl = null; };
+    }
+    function scheduleSnowman(first) {
+        clearTimeout(smTimer);
+        const delay = first ? rnd(60000, 90000) : rnd(480000, 720000);
+        smTimer = setTimeout(() => { if (active('santa')) snowman(); scheduleSnowman(false); }, delay);
+    }
+    scheduleSnowman(true);
+
+    // ── Хаотичный снег в панели операторов ──────────────────────────────────
+    // Каждая снежинка: своя скорость, размер и качание; общий «ветер» случайно меняет направление
+    let opCv = null, opCtx = null, opRaf = 0, opLast = 0, opObs = null, opWind = 0;
+    const opFl = [];
+    function opSpawn(f, w, h, anywhere) {
+        f.r = 0.8 + Math.random() * 2.2;
+        f.vy = 0.12 + Math.random() * 0.4 + f.r * 0.06;
+        f.bx = (Math.random() - 0.5) * 0.5;
+        f.amp = 0.05 + Math.random() * 0.25;
+        f.fq = 0.0006 + Math.random() * 0.0022;
+        f.ph = Math.random() * 6.28;
+        f.a = 0.35 + Math.random() * 0.55;
+        f.x = Math.random() * w;
+        f.y = anywhere ? Math.random() * h : -4 - Math.random() * 20;
+        if (!anywhere && Math.abs(opWind) > 0.12 && Math.random() < 0.4) { // при сильном ветре часть летит сбоку
+            f.x = opWind > 0 ? -4 : w + 4; f.y = Math.random() * h * 0.7;
+        }
+        return f;
+    }
+    function opSnowStop() {
+        cancelAnimationFrame(opRaf); opRaf = 0;
+        opObs?.disconnect(); opObs = null;
+        opCv?.remove(); opCv = opCtx = null; opFl.length = 0;
+    }
+    function opTick(now) {
+        const box = document.querySelector('.op-st-main-container');
+        if (!opCv || !box || !active('ops')) { opSnowStop(); return; }
+        if (!box.contains(opCv)) box.appendChild(opCv);
+        const dt = Math.min(now - opLast, 50); opLast = now;
+        const w = box.clientWidth, h = box.clientHeight;
+        if (!w || !h) { opRaf = requestAnimationFrame(opTick); return; }
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (opCv.width !== Math.round(w * dpr) || opCv.height !== Math.round(h * dpr)) {
+            opCv.width = Math.round(w * dpr); opCv.height = Math.round(h * dpr);
+        }
+        opCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        opCtx.clearRect(0, 0, w, h);
+        const want = Math.max(14, Math.round(w * h / 1500));
+        while (opFl.length < want) opFl.push(opSpawn({}, w, h, true));
+        opFl.length = Math.min(opFl.length, want);
+        // ветер: случайное блуждание с возвратом к нулю
+        opWind += (Math.random() - 0.5) * 0.0035 * dt - opWind * 0.0004 * dt;
+        opWind = Math.max(-0.4, Math.min(0.4, opWind));
+        opCtx.shadowColor = 'rgba(186, 230, 253, .9)';
+        opCtx.shadowBlur = 4;
+        opCtx.fillStyle = '#fff';
+        for (const f of opFl) {
+            f.ph += dt * f.fq * 6.28;
+            f.bx += (Math.random() - 0.5) * 0.004 * dt;
+            f.bx = Math.max(-0.4, Math.min(0.4, f.bx));
+            const vx = f.bx + Math.sin(f.ph) * f.amp + opWind * (1.4 - f.r * 0.25);
+            f.x += vx * dt / 16; f.y += f.vy * dt / 16;
+            if (f.y > h + 6 || f.x < -8 || f.x > w + 8) { opSpawn(f, w, h, false); continue; }
+            opCtx.globalAlpha = f.a;
+            opCtx.beginPath(); opCtx.arc(f.x, f.y, f.r, 0, 6.2832); opCtx.fill();
+        }
+        opCtx.globalAlpha = 1; opCtx.shadowBlur = 0;
+        opRaf = requestAnimationFrame(opTick);
+    }
+    function opSnowEnsure() {
+        const box = document.querySelector('.op-st-main-container');
+        if (!box || !active('ops') || reduced) { if (opCv) opSnowStop(); return; }
+        if (opCv && box.contains(opCv)) return;
+        if (opCv) opSnowStop();
+        opCv = document.createElement('canvas');
+        opCv.className = 'ny-opsnow';
+        opCtx = opCv.getContext('2d');
+        box.appendChild(opCv);
+        // виджет операторов перерисовывает содержимое через innerHTML — возвращаем холст на место сразу
+        opObs = new MutationObserver(() => { if (opCv && !box.contains(opCv)) box.appendChild(opCv); });
+        opObs.observe(box, { childList: true });
+        opLast = performance.now();
+        opRaf = requestAnimationFrame(opTick);
+    }
+    setInterval(opSnowEnsure, 2000);
 
     // ── Заголовок и иконка вкладки ──────────────────────────────────────────
     const TREE = '🎄 ';
@@ -489,6 +672,7 @@
         applyGMode();
         ensureGarlandBtn();
         funRefresh();
+        opSnowEnsure();
         decorate();
         applySnow();
         window.dispatchEvent(new CustomEvent('chmaf:ny-applied'));
@@ -497,6 +681,6 @@
     // Сезон может начаться/закончиться без перезагрузки страницы
     setInterval(refresh, 30 * 60 * 1000);
 
-    window.chmafNY = { active, inSeason, refresh, santa, confetti, fireworks, celebrate };
+    window.chmafNY = { active, inSeason, refresh, santa, snowman, confetti, fireworks, celebrate };
     refresh();
 })();

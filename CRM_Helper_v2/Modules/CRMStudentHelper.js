@@ -147,6 +147,7 @@
 
     // ── Иконки (stroke = currentColor, цвет через --ic) ─────────────────────
     const P = {
+        crossUp: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
         info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.5"/>',
         shield: '<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3z"/><path d="M12 8v4M12 15v.5"/>',
         coin: '<circle cx="12" cy="12" r="9"/><path d="M14.8 9.2c-.5-.8-1.5-1.2-2.8-1.2-1.7 0-2.8.8-2.8 2 0 3 5.6 1.4 5.6 4.2 0 1.2-1.1 2-2.8 2-1.3 0-2.4-.5-3-1.4M12 6v2M12 16v2"/>',
@@ -849,7 +850,7 @@
     function crossChip(d) {
         // Для проверки на ТП: localStorage.setItem('afSthCrossTest','1') и перезагрузить страницу (снять: removeItem)
         let test = false; try { test = localStorage.getItem('afSthCrossTest') === '1'; } catch { /* ignore */ }
-        if (!d?.crosssell?.show || (shared?.kind === 'tp' && !test)) return '';
+        if (!d?.crosssell?.show) return '';
         const c = d.crosssell;
         return `<span class="sth-role cross" title="${esc('Можно предложить кросс-продажу. Живых услуг из охвата: ' + c.count + ' (' + c.items.join(', ') + ')')}">${ico('crossUp')}Кроссейл</span>`;
     }
@@ -861,7 +862,7 @@
     }
 
     // ── Кроссейл ─────────────────────────────────────────────────────────────
-    // Бейдж «Кроссейл» (только отделы не ТП): у ученика 1–2 живые услуги из охвата.
+    // Бейдж «Кроссейл» (все отделы, включая ТП): у ученика 1–2 живые услуги из охвата.
     // Живая услуга — стадия не lost и не некорректная (остальные сюда не попадают: см. isClosed в loadAll).
     // Охват: по ключу услуги (STK, белый список семейств + токен f2f) без «чужих» токенов; тип контракта не важен —
     // корпоративные контракты (Corp, co-financing, International, RocketCat) тоже считаются.

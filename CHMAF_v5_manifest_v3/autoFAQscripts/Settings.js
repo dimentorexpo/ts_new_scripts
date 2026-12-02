@@ -3205,7 +3205,7 @@ async function init_settings() {
                         <label class="set-toggle" title="Снежинки у заголовков и праздничная рамка в окне настроек"><input type="checkbox" id="nySet"> Окно настроек</label>
                         <label class="set-toggle" title="Лёгкие снежинки тянутся за курсором"><input type="checkbox" id="nySnow"> Снег за курсором</label>
                         <label class="set-toggle" title="Чип «До Нового года» в шапке; клик — конфетти, в полночь 31 декабря — салют"><input type="checkbox" id="nyCount"> Отсчёт до Нового года</label>
-                        <label class="set-toggle" title="Раз в 10–15 минут по верху экрана пролетают сани Деда Мороза; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз на санях</label>
+                        <label class="set-toggle" title="Раз в 10–15 минут пролетают сани Деда Мороза, иногда по экрану бежит снеговик с ёлкой или подарком; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз и снеговик</label>
                         <label class="set-toggle" title="🎄 перед названием вкладки и ёлочка вместо значка"><input type="checkbox" id="nyTab"> Заголовок и значок вкладки</label>
                     </div>
                 </div>
