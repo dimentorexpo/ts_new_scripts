@@ -832,7 +832,7 @@
     function crossChip(d) {
         // Для проверки на ТП: localStorage.setItem('afSthCrossTest','1') и перезагрузить страницу (снять: removeItem)
         let test = false; try { test = localStorage.getItem('afSthCrossTest') === '1'; } catch { /* ignore */ }
-        if (!d?.crosssell?.show || (shared?.kind === 'tp' && !test)) return '';
+        if (!d?.crosssell?.show) return '';
         const c = d.crosssell;
         return `<span class="sth-role cross" title="${esc('Можно предложить кросс-продажу. Живых услуг из охвата: ' + c.count + ' (' + c.items.join(', ') + ')')}">${ico('crossUp')}Кроссейл</span>`;
     }
@@ -844,7 +844,7 @@
     }
 
     // ── Кроссейл ─────────────────────────────────────────────────────────────
-    // Бейдж «Кроссейл» (только отделы не ТП): у ученика 1–2 живые услуги из охвата.
+    // Бейдж «Кроссейл» (все отделы, включая ТП): у ученика 1–2 живые услуги из охвата.
     // Живая услуга — стадия не lost и не некорректная (остальные сюда не попадают: см. isClosed в loadAll).
     // Охват: по ключу услуги (STK, белый список семейств + токен f2f) без «чужих» токенов; тип контракта не важен —
     // корпоративные контракты (Corp, co-financing, International, RocketCat) тоже считаются.
