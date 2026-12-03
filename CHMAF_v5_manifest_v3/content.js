@@ -195,15 +195,53 @@ function changeStatus(status, token = aftoken) {
         referrerPolicy: 'strict-origin-when-cross-origin',
         headers: Object.assign({ 'content-type': 'application/json' }, token ? { 'x-csrf-token': token } : {}),
         body: JSON.stringify({ command: 'DO_SET_OPERATOR_STATUS', status, source: 'Operator' })
-    }).then(() => console.log(`Status → ${status}`)).catch(console.error);
+    }).then((r) => { console.log(`[AutoStatus] POST статус ${status} → HTTP ${r.status}`); return r; }).catch((e) => { console.error('[AutoStatus] POST статус: ошибка', e); });
 }
 
+// ── «Статус при входе» ───────────────────────────────────────────────────
+// Раньше статус ставился один раз: либо сразу при загрузке (AutoFAQ мог перебить его своим «Online»),
+// либо только на странице ровно /tickets/common (у отделов с другой стартовой страницей, например Prem, не срабатывал).
+// Теперь: на любой странице AutoFAQ после появления шапки ставим статус, проверяем по currentState
+// и повторяем (3 раза за ~35 с), если AutoFAQ вернул свой. Каждый шаг пишется в консоль с префиксом [AutoStatus].
 let loginStatusApplied = false;
+const asLog = (...a) => console.log('[AutoStatus]', ...a);
+const asSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function asMyStatus(fullName) {
+    try {
+        const state = await fetchStaticData();
+        const me = (state.onOperator || []).find((o) => (o.operator?.fullName || '').trim() === fullName);
+        return me ? me.operator.status : null;
+    } catch (e) { asLog('не удалось прочитать текущий статус:', e.message); return undefined; }
+}
+async function runLoginStatus() {
+    const settingStatus = window.Settings.get('defaultStatusAfterLogin') || window.Settings.get('afterLoginFunction');
+    const desired = settingStatus || 'Online';
+    if (!settingStatus) { try { window.Settings.set('defaultStatusAfterLogin', desired); } catch { } }
+    asLog('старт: нужный статус =', desired, '| страница', location.pathname);
+    let name = '';
+    for (let i = 0; i < 100 && !name; i++) {            // ждём имя в шапке до ~30 с
+        name = (document.querySelector('.user_menu-dropdown-user_name')?.textContent || '').trim();
+        if (!name) await asSleep(300);
+    }
+    if (!name) { asLog('шапка с именем оператора не появилась за 30 с — статус не меняю'); return; }
+    asLog('оператор:', name);
+    if (name.includes('Обратная связь')) { asLog('это ТП ОС — автостатус не нужен'); return; }
+    const delays = [0, 5000, 12000, 20000];
+    for (let n = 0; n < delays.length; n++) {
+        if (delays[n]) await asSleep(delays[n]);
+        const cur = await asMyStatus(name);
+        asLog(`проверка ${n + 1}/${delays.length}: сейчас =`, cur === null ? 'нет в списке' : cur, '| нужно =', desired);
+        if (cur === desired) { asLog('статус уже нужный — готово'); return; }
+        if (cur === null && desired === 'Offline' && n > 0) { asLog('оператора нет в списке — считаем Offline, готово'); return; }
+        const r = await changeStatus(desired, aftoken);
+        if (r && !r.ok) asLog('запрос статуса отклонён, HTTP', r.status);
+    }
+    asLog('статус так и не закрепился — возможно, его вернул сам AutoFAQ');
+}
 function applyLoginStatus() {
     if (loginStatusApplied || window.location.pathname === '/login' || !aftoken) return;
-    const savedStatus = window.Settings.get('defaultStatusAfterLogin') || window.Settings.get('afterLoginFunction') || 'Online';
     loginStatusApplied = true;
-    changeStatus(savedStatus, aftoken);
+    runLoginStatus().catch((e) => console.error('[AutoStatus] ошибка:', e));
 }
 
 function resetFlags() { template_flag = 0; template_flag2 = 0; }

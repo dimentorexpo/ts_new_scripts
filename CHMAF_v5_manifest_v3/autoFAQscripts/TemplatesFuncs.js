@@ -468,44 +468,8 @@ function Lessonisnow(iframeDoc) {
 // ============================================================
 // Автостатус при входе на /tickets/common
 // ============================================================
-function autoStatusSwitch() {
-    try {
-        if (window.location.href === 'https://skyeng.autofaq.ai/login') {
-            clearInterval(statusCheckInt);
-            return;
-        }
+// Автостатус при входе перенесён в content.js (runLoginStatus): работает на любой странице, проверяет результат и повторяет
 
-        if (location.href !== 'https://skyeng.autofaq.ai/tickets/common') return;
-
-        // Ждём токен и DOM
-        if (!aftoken) return;
-
-        const userNameEl = document.querySelector('.user_menu-dropdown-user_name');
-        if (!userNameEl) return;
-
-        // Для ТП ОС статус не трогаем
-        if (userNameEl.textContent.includes('Обратная связь')) {
-            console.log('[AutoStatus] Это ТП ОС, автостатус не нужен.');
-            clearInterval(statusCheckInt);
-            return;
-        }
-
-        let savedStatus = Settings.get('defaultStatusAfterLogin');
-        if (!savedStatus) {
-            savedStatus = 'Online';
-            Settings.set('defaultStatusAfterLogin', savedStatus);
-            console.log('[AutoStatus] Настройка не найдена, установлено по умолчанию:', savedStatus);
-        }
-
-        changeStatus(savedStatus, aftoken);
-        clearInterval(statusCheckInt);
-        console.log('[AutoStatus] Статус установлен:', savedStatus);
-    } catch (error) {
-        console.error('[AutoStatus] Ошибка:', error.message);
-    }
-}
-
-const statusCheckInt = setInterval(autoStatusSwitch, 500);
 
 // ============================================================
 // startTimer — основной цикл (каждые 500 мс)
