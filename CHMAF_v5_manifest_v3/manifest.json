@@ -1,7 +1,7 @@
 {
 	"manifest_version": 3,
 	"name": "ChMAF",
-	"version": "5.0.204",
+	"version": "5.0.205",
 	"description": "Твой мультитул в работе с чатами",
 	"background": {
 		"service_worker": "bg.js"
@@ -62,6 +62,7 @@
 				"/autoFAQscripts/CRMcomments.js",
 				"/autoFAQscripts/CRMSpecial.js",
 				"/autoFAQscripts/Compensation.js",
+				"/autoFAQscripts/StatusButton.js",
 				"content.js"
 			],
 			"css": [
