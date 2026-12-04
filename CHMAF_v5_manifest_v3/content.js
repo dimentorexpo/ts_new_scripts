@@ -226,17 +226,17 @@ async function runLoginStatus() {
     if (!name) { asLog('шапка с именем оператора не появилась за 30 с — статус не меняю'); return; }
     asLog('оператор:', name);
     if (name.includes('Обратная связь')) { asLog('это ТП ОС — автостатус не нужен'); return; }
-    const delays = [0, 5000, 12000, 20000];
+    const delays = [0, 1000, 1000, 1000, 2000, 3000, 4000, 8000, 15000, 25000, 30000];   // паузы между проверками (≈ на 0,1,2,3,5,8,12,20,35,60,90 с); AutoFAQ может сам вернуть статус
     for (let n = 0; n < delays.length; n++) {
         if (delays[n]) await asSleep(delays[n]);
         const cur = await asMyStatus(name);
         asLog(`проверка ${n + 1}/${delays.length}: сейчас =`, cur === null ? 'нет в списке' : cur, '| нужно =', desired);
-        if (cur === desired) { asLog('статус уже нужный — готово'); return; }
-        if (cur === null && desired === 'Offline' && n > 0) { asLog('оператора нет в списке — считаем Offline, готово'); return; }
+        if (cur === desired) { asLog('статус нужный, продолжаю следить'); continue; }
+        if (cur === null && desired === 'Offline') { asLog('оператора нет в списке — это Offline'); continue; }
         const r = await changeStatus(desired, aftoken);
         if (r && !r.ok) asLog('запрос статуса отклонён, HTTP', r.status);
     }
-    asLog('статус так и не закрепился — возможно, его вернул сам AutoFAQ');
+    asLog('наблюдение за статусом завершено');
 }
 function applyLoginStatus() {
     if (loginStatusApplied || window.location.pathname === '/login' || !aftoken) return;

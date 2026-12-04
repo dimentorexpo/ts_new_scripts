@@ -21,14 +21,17 @@ ${sel(BTN, ':hover')}{box-shadow:0 0 14px -2px var(--stbd),inset 0 1px 0 rgba(25
 ${sel(BTN, '::before')}{content:"";width:16px;height:16px;flex:none;background:var(--st);-webkit-mask:var(--sticon) center/contain no-repeat;mask:var(--sticon) center/contain no-repeat}
 ${sel(BTN, ' *')}{color:inherit !important}
 ${sel(BTN, ' .user_menu-dropdown-icon')}{opacity:.6;font-size:10px}
-${ITEM}{font-weight:600}
+${sel(ITEM, ':not(#chmaf-x)')}{font-weight:600;border:0 !important;border-bottom:0 !important;box-shadow:none;border-radius:8px;transition:background .15s,box-shadow .15s,transform .15s}
+
 .ant-dropdown-menu-item[data-chmaf-st]{display:flex;align-items:center;gap:8px}
-${sel(ITEM, '[data-chmaf-st]::before')}{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;margin-right:8px;background:var(--c);box-shadow:0 0 8px var(--c)}
+${sel(ITEM, '[data-chmaf-st]::before')}{content:"";display:inline-block;width:16px;height:16px;flex:none;margin-right:8px;vertical-align:middle;background:var(--c);-webkit-mask:var(--sticon) center/contain no-repeat;mask:var(--sticon) center/contain no-repeat;filter:drop-shadow(0 0 4px var(--c))}
 ${sel(ITEM, '[data-chmaf-st][aria-disabled="true"],')}.ant-dropdown-menu-item-disabled[data-chmaf-st]{opacity:.6}
 `;
 	for (const [k, [c, rgb, b, dark, i]] of Object.entries(ST)) {
 		css += `${sel(BTN, `[data-chmaf-st="${k}"]`)}{--st:${c};--stbg:linear-gradient(180deg,rgba(${rgb},.38),rgba(${rgb},.20)),rgba(20,24,33,.85);--stbd:rgba(${b},.5);--sticon:${i}}
-${sel(ITEM, `[data-chmaf-st="${k}"]`)}{--c:${c}}
+${sel(ITEM, `[data-chmaf-st="${k}"]`)}{--c:${c};--sticon:${i}}
+${sel(ITEM, '[data-chmaf-st]:hover:not(.ant-dropdown-menu-item-disabled):not([aria-disabled="true"]):not([class*="ItemDisabled"])')}{background:linear-gradient(90deg,color-mix(in srgb,var(--c) 30%,transparent),color-mix(in srgb,var(--c) 8%,transparent)) !important;box-shadow:0 0 12px -4px var(--c);cursor:pointer}
+ul:has(> li[class*="operatorStatusListItem"]),.ant-dropdown-menu{overflow-x:hidden !important}
 html.ny-light ${sel(BTN, `[data-chmaf-st="${k}"]`).split(',').join(`,html.ny-light `)}{--st:${dark}}
 `;
 	}

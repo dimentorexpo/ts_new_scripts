@@ -59,7 +59,7 @@
     async function operstatusleftbar() {
         try {
             // При первом запуске запрос данных стартует сразу, параллельно ожиданию названия секции
-            const prefetch = opFirstRun ? afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState").catch(() => null) : null;
+            const prefetch = (opFirstRun && typeof afApiFetch === 'function') ? afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState").catch(() => null) : null;
             opFirstRun = false;
             const key = await waitForOpSectionNew();
             if (!key || !OP_GROUP_CONFIG[key]) {
