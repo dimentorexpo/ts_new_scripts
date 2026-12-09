@@ -100,6 +100,32 @@ chrome.runtime.onMessage.addListener(
             return true;
         }
 
+        if (request?.action === 'kbFetchDataUrl') {
+            // Картинки базы знаний: только confluence.skyeng.link, ответ — data:URL
+            let url;
+            try { url = new URL(request.fetchURL); } catch { url = null; }
+            if (sender.id !== chrome.runtime.id || !url || url.protocol !== 'https:' || url.hostname !== 'confluence.skyeng.link') {
+                sendResponse({ success: false, error: 'Запрос отклонён' });
+                return false;
+            }
+            (async () => {
+                try {
+                    const resp = await fetch(url.href, { credentials: 'include' });
+                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                    const type = resp.headers.get('content-type') || 'image/png';
+                    if (!/^image\//.test(type)) throw new Error('не картинка');
+                    const bytes = new Uint8Array(await resp.arrayBuffer());
+                    if (bytes.length > 8 * 1024 * 1024) throw new Error('слишком большая');
+                    let bin = '';
+                    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                    sendResponse({ success: true, dataUrl: `data:${type};base64,${btoa(bin)}` });
+                } catch (error) {
+                    sendResponse({ success: false, error: error.message });
+                }
+            })();
+            return true;
+        }
+
         if (request?.action === 'getFetchRequest') {
             if (sender.id !== chrome.runtime.id || !isAllowedFetchUrl(request.fetchURL)) {
                 sendResponse({
