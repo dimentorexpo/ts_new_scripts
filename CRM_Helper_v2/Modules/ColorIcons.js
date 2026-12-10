@@ -65,6 +65,9 @@
         prohibit: `<circle cx="12" cy="12" r="8.5" fill="#FFE3E6" stroke="${RED}" stroke-width="3"/><path d="M6 18L18 6" ${stroke(RED, 3)}/>`,
         grid: `<rect x="3" y="3" width="8" height="8" rx="2.2" fill="${BLUE}"/><rect x="13" y="3" width="8" height="8" rx="2.2" fill="${GREEN}"/><rect x="3" y="13" width="8" height="8" rx="2.2" fill="${AMBER}"/><rect x="13" y="13" width="8" height="8" rx="2.2" fill="${PINK}"/>`,
         trash: `<path d="M5.5 8h13l-1 11.5a2 2 0 0 1-2 1.8h-7a2 2 0 0 1-2-1.8z" fill="${RED}"/><rect x="3.5" y="5" width="17" height="2.8" rx="1.4" fill="${RED_D}"/><rect x="9.5" y="2.8" width="5" height="2.6" rx="1.2" fill="${RED_D}"/><path d="M10 11v6M14 11v6" ${stroke('#fff', 1.6)}/>`,
+        compass: `<circle cx="12" cy="12" r="9.5" fill="#fff" stroke="${BLUE}" stroke-width="2.2"/><path d="M15.8 8.2l-2 5.6-5.6 2 2-5.6z" fill="${RED}"/><path d="M8.2 15.8l2-5.6 3.6 3.6z" fill="${INK}"/><circle cx="12" cy="12" r="1.1" fill="#fff"/>`,
+        clock: `<circle cx="12" cy="12" r="9.5" fill="${BLUE}"/><circle cx="12" cy="12" r="7.3" fill="#fff"/><path d="M12 7.5V12l3 2" ${stroke(INK, 2)}/>`,
+        inbox: `<path d="M3.5 13l2.7-7a2 2 0 0 1 1.9-1.3h7.8a2 2 0 0 1 1.9 1.3l2.7 7v4.5A2.5 2.5 0 0 1 17.9 20H6.1a2.5 2.5 0 0 1-2.6-2.5z" fill="#E8F1FF" stroke="${BLUE}" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.5 13h4.3a1.5 1.5 0 0 1 1.4 1.1 3 3 0 0 0 5.6 0 1.5 1.5 0 0 1 1.4-1.1h4.3" ${stroke(BLUE, 1.8)}/>`,
         doc: `<path d="M6.5 2.5H14l5 5v11a3 3 0 0 1-3 3H6.5a3 3 0 0 1-3-3v-13a3 3 0 0 1 3-3z" fill="${BLUE}"/><path d="M14 2.5l5 5h-3a2 2 0 0 1-2-2z" fill="${BLUE_L}"/><path d="M7.5 12h8M7.5 15.5h5" ${stroke('#fff', 1.8)}/>`,
         chat: `<path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-6l-4.5 4v-4H7a3 3 0 0 1-3-3z" fill="${GREEN}"/><g fill="#fff"><circle cx="8.5" cy="9.5" r="1.3"/><circle cx="12" cy="9.5" r="1.3"/><circle cx="15.5" cy="9.5" r="1.3"/></g>`,
 
@@ -134,7 +137,7 @@
         '🗓': 'calendarAuto', '📅': 'calendar', '🧰': 'toolbox', '🎧': 'headset', '🎲': 'dice',
         '🔕': 'bellOff', '🔔': 'bell', '⚙': 'gear', '⏰': 'alarm', '👥': 'users',
         '📇': 'cardIndex', '🍀': 'clover', '🙅': 'prohibit', '🧩': 'puzzle', '🍏': 'apple', '🤖': 'robot',
-        '📝': 'memo', '★': 'star', '☆': 'star', '🗑': 'trash', '📚': 'books', '📖': 'bookOpen', '🔐': 'lockKey', '🐞': 'bug',
+        '📝': 'memo', '★': 'star', '☆': 'star', '🗑': 'trash', '📚': 'books', '🧭': 'compass', '🕘': 'clock', '📭': 'inbox', '⭐': 'star', '📄': 'doc', '📖': 'bookOpen', '🔐': 'lockKey', '🐞': 'bug',
         '⛏': 'pickaxe', '🗣': 'speak', '🚫': 'prohibit', '💸': 'moneyFly', '🌀': 'cyclone', '🛠': 'tools',
         '💳': 'card', '🧮': 'abacus', '🔁': 'repeat', '🏡': 'house', 'ℹ': 'info', '💫': 'sparkle',
         '🌐': 'globe', '📜': 'scroll', '🏷': 'tag', '📔': 'bookOrange', '📗': 'bookGreen', '📘': 'bookBlue',

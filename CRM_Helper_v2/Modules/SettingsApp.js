@@ -84,6 +84,10 @@
                 <input type="checkbox" id="tsDarkThemeCRM"><span class="crm-switch-track"></span>
                 <span id="tsDarkThemeTextCRM">TroubleShooter: тёмная тема</span>
             </label>
+            <label class="crm-switch" style="display:flex; margin-top:8px" title="Гирлянда вверху страницы и на окнах, шапка на кнопке «Меню», снежинки, ёлка и снеговик в меню">
+                <input type="checkbox" id="crmNyCRM"><span class="crm-switch-track"></span>
+                <span>Новогоднее оформление</span>
+            </label>
         </div>
 
         <div class="crm-section">
@@ -284,6 +288,13 @@
         localStorage.setItem('crmsth_enabled', e.target.checked ? '1' : '0');
     });
 
+    /* ---------- Новогоднее оформление ---------- */
+
+    function syncNewYear() {
+        $('crmNyCRM').checked = window.crmNyEnabled ? window.crmNyEnabled() : false;
+    }
+    $('crmNyCRM').addEventListener('change', (e) => { window.crmNySet?.(e.target.checked); });
+
     /* ---------- Тема TroubleShooter ---------- */
 
     // Хранится в chrome.storage.local: страница TroubleShooter — другой домен,
@@ -343,7 +354,7 @@
     // Старые ключи remindertextCRM* и т. п. оставлены: резервные копии, сделанные
     // до перехода на crm_reminders_v2, при импорте всё ещё восстанавливаются
     // (AlarmClock мигрирует их в новый формат).
-    const EXPORT_KEYS = /^(audioCRM|audioCRMvol|splinterCRM|repeatsound|sound_strCRM|skyauto_enabled|crm_department|crmsth_enabled|crmsth_theme|skyauto_ui_pos|test_studCRM|test_teachCRM|CRM_LinksCustom|customquery|bugsarray|jiraFavsV2|jiraRecentQueries|mmsRecentQueries|mms_.*|cfs_.*|crm_reminders_v2|tplWidgetCyberV3\..*|winTop.*|winLeft.*|remindertextCRM1?|setchasCRM1?|setminutaCRM1?|chronostamp1?)$/;
+    const EXPORT_KEYS = /^(audioCRM|audioCRMvol|splinterCRM|repeatsound|sound_strCRM|skyauto_enabled|crm_department|crm_ny|crmsth_enabled|crmsth_theme|skyauto_ui_pos|test_studCRM|test_teachCRM|CRM_LinksCustom|customquery|bugsarray|jiraFavsV2|jiraRecentQueries|mmsRecentQueries|mms_.*|cfs_.*|kbFavorites|kbRecent|crm_reminders_v2|tplWidgetCyberV3\..*|winTop.*|winLeft.*|remindertextCRM1?|setchasCRM1?|setminutaCRM1?|chronostamp1?)$/;
 
     $('savesettingstofileCRM').onclick = () => {
         const data = {};
@@ -479,6 +490,7 @@
         $('soundplayintervalCRM').value = localStorage.getItem('splinterCRM') || '3';
         $('skyautoEnabledCRM').checked = localStorage.getItem('skyauto_enabled') !== '0';
         $('crmSthEnabledCRM').checked = localStorage.getItem('crmsth_enabled') !== '0';
+        syncNewYear();
         $('crmSthThemeCRM').value = localStorage.getItem('crmsth_theme') === 'light' ? 'light' : 'dark';
         syncDepartment();
         $('test_stdCRM').value = localStorage.getItem('test_studCRM') || '';

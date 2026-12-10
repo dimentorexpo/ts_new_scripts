@@ -37,6 +37,35 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         return;
     }
 
+    // Картинка из Confluence → data: URL (с cookie пользователя): <img> со страницы CRM без входа не загрузится.
+    if (request.action === 'kbFetchDataUrl') {
+        if (sender.id !== chrome.runtime.id) return;
+        (async () => {
+            try {
+                const u = new URL(request.fetchURL);
+                if (u.protocol !== 'https:' || !/(^|\.)confluence\.skyeng\.(link|tech)$/i.test(u.hostname)) {
+                    throw new Error('Запрещённый адрес запроса');
+                }
+                const response = await fetch(u.href, {
+                    credentials: 'include',
+                    signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(FETCH_TIMEOUT_MS) : undefined
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const type = (response.headers.get('content-type') || '').split(';')[0].trim();
+                if (!/^image\//i.test(type)) throw new Error('Не изображение');
+                const buf = await response.arrayBuffer();
+                if (buf.byteLength > 12 * 1024 * 1024) throw new Error('Файл слишком большой');
+                let bin = '';
+                const bytes = new Uint8Array(buf);
+                for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                sendResponse({ success: true, dataUrl: `data:${type};base64,${btoa(bin)}` });
+            } catch (error) {
+                sendResponse({ success: false, error: error.message });
+            }
+        })();
+        return true;
+    }
+
     if (request.action !== 'getFetchRequest') return;
 
     // Принимаем запросы только от собственных контент-скриптов.
