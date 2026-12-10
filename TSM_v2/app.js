@@ -148,6 +148,13 @@ const ERROR_LOG_LIMIT = 300;
 const errorLogQueues = new Map();
 const errorLogKey = (tabId) => `tsmErrLog_${tabId}`;
 
+function updateErrorBadge(tabId, count) {
+    if (tabId == null || tabId < 0 || !chrome.action?.setBadgeText) return;
+    const text = count > 0 ? (count > 99 ? "99+" : String(count)) : "";
+    chrome.action.setBadgeBackgroundColor({ color: "#e53935", tabId }, () => void chrome.runtime.lastError);
+    chrome.action.setBadgeText({ text, tabId }, () => void chrome.runtime.lastError);
+}
+
 /* Запись идёт через очередь на вкладку: параллельные чтение-запись иначе теряли бы ошибки */
 function recordRequestError(tabId, details) {
     const entry = {
@@ -174,6 +181,7 @@ function recordRequestError(tabId, details) {
             if (list.length > ERROR_LOG_LIMIT) list.splice(0, list.length - ERROR_LOG_LIMIT);
         }
         await sessionSet(errorLogKey(tabId), list);
+        updateErrorBadge(tabId, list.length);
         return merged;
     };
     const next = (errorLogQueues.get(tabId) || Promise.resolve()).then(run, run);
@@ -574,7 +582,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         const tabId = sender.tab.id;
         (errorLogQueues.get(tabId) || Promise.resolve())
             .then(() => sessionSet(errorLogKey(tabId), []))
-            .then(() => sendResponse({ success: true }));
+            .then(() => {
+                updateErrorBadge(tabId, 0);
+                sendResponse({ success: true });
+            });
         return true;
     }
 
