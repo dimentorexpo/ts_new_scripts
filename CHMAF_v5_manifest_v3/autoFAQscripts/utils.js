@@ -2802,56 +2802,103 @@ function getText() {
     return getTextPromise;
 }
 
+// ---------------- Локальный кэш шаблонов ----------------
+// Шаблоны хранятся в chrome.storage.local (по адресу скрипта, т.к. у КЦ и ТП
+// они разные). Панель берёт их из кэша мгновенно и работает, даже если
+// script.google.com заблокирован; свежая версия подтягивается в фоне.
+const TPL_CACHE_PREFIX = 'chmafTplCache:';
+const TPL_SYNC_INTERVAL_MS = 30 * 60 * 1000;
+
+function tplCacheKey(address) {
+    const m = String(address || '').match(/\/s\/([^/]+)\//);
+    return TPL_CACHE_PREFIX + (m ? m[1] : 'default');
+}
+
+async function readTplCache(address) {
+    if (!globalThis.chrome?.storage?.local) return null;
+    const key = tplCacheKey(address);
+    try {
+        const data = await chrome.storage.local.get(key);
+        const entry = data?.[key];
+        return Array.isArray(entry?.rows) && entry.rows.length ? entry : null;
+    } catch (error) {
+        console.warn('[ChMAF] Не удалось прочитать кэш шаблонов:', error);
+        return null;
+    }
+}
+
+async function writeTplCache(address, rows) {
+    if (!globalThis.chrome?.storage?.local) return;
+    try {
+        await chrome.storage.local.set({
+            [tplCacheKey(address)]: { ts: Date.now(), rows }
+        });
+    } catch (error) {
+        console.warn('[ChMAF] Не удалось записать кэш шаблонов:', error);
+    }
+}
+
+function applyTemplates(rows) {
+    table = rows;
+    try {
+        window.refreshTemplates?.();
+    } catch (error) {
+        console.error('[ChMAF] Ошибка обновления интерфейса шаблонов:', error);
+    }
+}
+
 async function loadTextWithRetries() {
-    const maxRetries = 5;
+    const currentAddress = scriptAdr;
+    const cached = await readTplCache(currentAddress);
+
+    // 1) Мгновенно показываем кэш, если таблица ещё пуста
+    if (cached && (!Array.isArray(table) || !table.length)) {
+        applyTemplates(cached.rows);
+        console.log(`[ChMAF] Шаблоны из кэша: ${cached.rows.length} строк`);
+    }
+
+    // 2) Сверяемся с сервером. Есть кэш — тихо и коротко, нет — как раньше
+    const maxRetries = cached ? 2 : 5;
+    const quiet = Boolean(cached);
     let lastError = null;
 
-    for (
-        let attempt = 1;
-        attempt <= maxRetries;
-        attempt++
-    ) {
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
         if (cleanupRegistry.signal?.aborted) {
-            return;
+            return cached ? cached.rows : undefined;
         }
 
         try {
-            if (attempt > 1) {
+            if (attempt > 1 && !quiet) {
                 window.showCustomAlert?.(
                     `Повторная загрузка шаблонов: ${attempt}/${maxRetries}`,
                     'info'
                 );
             }
 
-            const currentAddress = scriptAdr;
             const json = await fetchGasJson(currentAddress);
 
-            if (!Array.isArray(json?.result)) {
-                throw new Error(
-                    'В ответе отсутствует массив result'
-                );
+            if (!Array.isArray(json?.result) || !json.result.length) {
+                throw new Error('В ответе нет непустого массива result');
             }
 
-            table = json.result;
+            const changed =
+                !cached ||
+                JSON.stringify(cached.rows) !== JSON.stringify(json.result);
 
-            console.log(
-                `[ChMAF] Шаблоны загружены: ${table.length} строк`
-            );
-
-            if (attempt > 1) {
-                window.showCustomAlert?.(
-                    'Шаблоны успешно загружены.',
-                    'success'
-                );
+            if (changed) {
+                await writeTplCache(currentAddress, json.result);
+                applyTemplates(json.result);
+                console.log(`[ChMAF] Шаблоны обновлены с сервера: ${json.result.length} строк`);
+                if (cached) {
+                    window.showCustomAlert?.('Шаблоны обновлены до свежей версии.', 'success');
+                }
+            } else {
+                await writeTplCache(currentAddress, json.result); // обновим ts
+                console.log('[ChMAF] Шаблоны актуальны (совпадают с кэшем)');
             }
 
-            try {
-                window.refreshTemplates?.();
-            } catch (error) {
-                console.error(
-                    '[ChMAF] Ошибка обновления интерфейса шаблонов:',
-                    error
-                );
+            if (attempt > 1 && !quiet) {
+                window.showCustomAlert?.('Шаблоны успешно загружены.', 'success');
             }
 
             return table;
@@ -2865,21 +2912,28 @@ async function loadTextWithRetries() {
 
             if (attempt < maxRetries) {
                 const delay = 2 ** attempt * 1000;
-
-                window.showCustomAlert?.(
-                    `Не удалось загрузить шаблоны. Повтор через ${delay / 1000} сек.`,
-                    'warning'
-                );
-
+                if (!quiet) {
+                    window.showCustomAlert?.(
+                        `Не удалось загрузить шаблоны. Повтор через ${delay / 1000} сек.`,
+                        'warning'
+                    );
+                }
                 await delayMs(delay);
             }
         }
     }
 
-    console.error(
-        '[ChMAF] Шаблоны не загружены:',
-        lastError
-    );
+    console.error('[ChMAF] Шаблоны не загружены с сервера:', lastError);
+
+    if (cached) {
+        // Сервер недоступен (блокировка и т.п.) — работаем по локальной копии
+        const days = Math.floor((Date.now() - (cached.ts || 0)) / 86400000);
+        window.showCustomAlert?.(
+            `Сервер шаблонов недоступен — используется сохранённая копия${days > 0 ? ` (${days} дн. назад)` : ''}.`,
+            'warning'
+        );
+        return cached.rows;
+    }
 
     window.showCustomAlert?.(
         'Не удалось загрузить шаблоны после пяти попыток. Проверьте соединение.',
@@ -2887,6 +2941,23 @@ async function loadTextWithRetries() {
     );
 
     return null;
+}
+
+// Периодическая сверка с сервером, пока вкладка открыта
+if (!window.__chmafTplSyncTimer) {
+    window.__chmafTplSyncTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+            getText().catch(() => { });
+        }
+    }, TPL_SYNC_INTERVAL_MS);
+    cleanupRegistry.signal?.addEventListener(
+        'abort',
+        () => {
+            clearInterval(window.__chmafTplSyncTimer);
+            window.__chmafTplSyncTimer = null;
+        },
+        { once: true }
+    );
 }
 
 window.getText = getText;

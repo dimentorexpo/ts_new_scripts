@@ -16,6 +16,39 @@ const failedUserRequests = new Map();
 const FAILED_RETRY_MS = 30000;
 
 const ID_RE = /^\d+$/;
+
+// Inter лежит в расширении (Fonts/*.woff2, OFL): шрифт не зависит от того,
+// установлен ли он в системе и доступен ли Google Fonts. @font-face обязан быть
+// в документе страницы — внутри shadow DOM он не работает, зато объявленный
+// здесь шрифт доступен и окну диагностики (оно лежит в shadow).
+const INTER_STYLE_ID = 'chmaf-ts-inter-font';
+
+function ensureInterFont() {
+  if (document.getElementById(INTER_STYLE_ID)) return;
+  let fontUrl;
+  try {
+    fontUrl = (file) => chrome.runtime.getURL(`Fonts/${file}`);
+    fontUrl('Inter-latin.woff2');
+  } catch (e) {
+    return; // контекст расширения недоступен — остаются системные шрифты
+  }
+  const style = document.createElement('style');
+  style.id = INTER_STYLE_ID;
+  style.textContent = `
+    @font-face {
+      font-family: 'Inter'; font-style: normal; font-weight: 100 900; font-display: swap;
+      src: url('${fontUrl('Inter-cyrillic.woff2')}') format('woff2');
+      unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+    }
+    @font-face {
+      font-family: 'Inter'; font-style: normal; font-weight: 100 900; font-display: swap;
+      src: url('${fontUrl('Inter-latin.woff2')}') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+  `;
+  (document.head || document.documentElement).appendChild(style);
+}
+ensureInterFont();
 const BADGE_CLASS = 'chmaf-usertype-badge';
 
 const USER_FIELD_SOURCES = [
@@ -52,7 +85,7 @@ function ensureInputBadgeStyle() {
       white-space: nowrap;
       padding: 0 8px;
       border-radius: 999px;
-      font: 600 10.5px/1.7 -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      font: 600 10.5px/1.7 "Inter", -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
       letter-spacing: .02em;
       color: var(--chmaf-badge-color, #8a94a6);
       background: #ffffff;
@@ -120,7 +153,7 @@ function tagBrowserBars() {
       bar.classList.add('chmaf-browser-safari');
     } else if (text.includes('chrome')) {
       bar.classList.add('chmaf-browser-chrome');
-    } else if (text.includes('yandex') || text.includes('ya')) {
+    } else if (/yandex|\bya\b/.test(text)) {
       bar.classList.add('chmaf-browser-yandex');
     } else if (text.includes('firefox')) {
       bar.classList.add('chmaf-browser-firefox');
@@ -793,14 +826,41 @@ const TS_STATS = (() => {
     });
 
     const map = new Map();
+    let start = null; // самое раннее событие урока — нужно, чтобы объяснить отсутствие замеров
     for (const hit of result?.hits?.hits || []) {
       const source = hit._source || {};
+      const t = Date.parse(source['@timestamp']);
+      if (!Number.isNaN(t) && (start == null || t < start)) start = t;
       if (source.userId == null || source.sessionId == null) continue;
       const user = String(source.userId);
       if (!map.has(user)) map.set(user, new Set());
       map.get(user).add(String(source.sessionId));
     }
-    return map;
+    return { map, start };
+  }
+
+  // Замеры качества (type 32) сервер хранит недолго, а журнал подключений — дольше.
+  // Самую раннюю сохранившуюся запись узнаём одним лёгким запросом и кэшируем на 10 минут.
+  const RETENTION_CACHE_MS = 10 * 60 * 1000;
+  let oldestStatPromise = null;
+  let oldestStatAt = 0;
+
+  function loadOldestStat() {
+    if (oldestStatPromise && Date.now() - oldestStatAt < RETENTION_CACHE_MS) return oldestStatPromise;
+    oldestStatAt = Date.now();
+    oldestStatPromise = es({
+      index: 'logs_janus_events*',
+      from: 0,
+      size: 1,
+      body: {
+        query: { bool: { filter: [{ match: { type: 32 } }, { match: { subtype: 3 } }] } },
+        sort: [{ '@timestamp': { order: 'asc', unmapped_type: 'boolean' } }]
+      }
+    }).then(result => {
+      const source = result?.hits?.hits?.[0]?._source;
+      return source ? timeOf(source) : null;
+    }).catch(() => null);
+    return oldestStatPromise;
   }
 
   async function loadStats(sessionIds) {
@@ -837,11 +897,11 @@ const TS_STATS = (() => {
 
     cacheKey = key;
     cachePromise = (async () => {
-      const users = await loadUserSessions(params);
+      const { map: users, start } = await loadUserSessions(params);
       const all = [...new Set([...users.values()].flatMap(set => [...set]))];
       const samples = await loadStats(all);
       failedAt = 0;
-      return { users, samples };
+      return { users, samples, start };
     })();
     cachePromise.catch(() => { failedAt = Date.now(); cacheKey = ''; cachePromise = null; });
     return cachePromise;
@@ -863,24 +923,60 @@ const TS_STATS = (() => {
 
   const percentile = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(p / 100 * sorted.length) - 1)] : null;
 
+  // Чем меньше значение, тем лучше (RTT, джиттер); для «качества» в % — наоборот
+  const lowerBetter = (meta) => meta.lowerIsBetter !== false && meta.unit !== '%';
+
+  // Прореживание ряда для графика: сохраняем «худшие» значения, а не усредняем их
+  function downsample(points, from, to, pick, maxPoints = 120) {
+    if (points.length <= maxPoints) return points;
+    const span = Math.max(1, to - from);
+    const buckets = Array.from({ length: maxPoints }, () => []);
+    for (const point of points) {
+      buckets[Math.min(maxPoints - 1, Math.floor((point[0] - from) / span * maxPoints))].push(point);
+    }
+    return buckets.filter(bucket => bucket.length).map(bucket => {
+      const values = bucket.map(point => point[1]);
+      const value = pick === 'max' ? Math.max(...values)
+        : pick === 'min' ? Math.min(...values)
+        : values.reduce((sum, v) => sum + v, 0) / values.length;
+      return [bucket[Math.floor(bucket.length / 2)][0], value];
+    });
+  }
+
+  // Приросты счётчика по времени: столбики по корзинам
+  function bucketSum(points, from, to, maxBuckets = 60) {
+    const count = Math.max(1, Math.min(maxBuckets, points.length));
+    const span = Math.max(1, to - from);
+    const sums = new Array(count).fill(0);
+    for (const [t, v] of points) sums[Math.min(count - 1, Math.floor((t - from) / span * count))] += v;
+    return sums;
+  }
+
   function analyse(samples, field, mediaKey) {
     const meta = FIELDS[field] || { title: field, unit: '', kind: 'gauge' };
     const scale = meta.scale || 1;
 
+    const ofMedia = samples.filter(s => s.event && s.event.media === mediaKey);
+
     // Сессии считаем по всем замерам (в т. ч. нулевым), чтобы число переподключений
     // не зависело от выбранной метрики
-    const sessionCount = new Set(samples
-      .filter(s => s.event && s.event.media === mediaKey)
-      .map(s => String(s.session_id))).size;
+    const firstSeen = new Map();
+    for (const s of ofMedia) {
+      const id = String(s.session_id);
+      const t = timeOf(s);
+      if (!firstSeen.has(id) || t < firstSeen.get(id)) firstSeen.set(id, t);
+    }
+    const sessionCount = firstSeen.size;
+    // Момент переподключения = первый замер каждой следующей сессии
+    const reconnects = [...firstSeen.values()].sort((a, b) => a - b).slice(1);
 
-    const rows = samples
-      .filter(s => s.event && s.event.media === mediaKey && typeof s.event[field] === 'number')
+    const rows = ofMedia
+      .filter(s => typeof s.event[field] === 'number')
       .filter(s => !(meta.skipZero && s.event[field] === 0))
       .map(s => ({ t: timeOf(s), v: s.event[field], stream: `${s.session_id}|${s.handle_id}`, ev: s.event }))
       .sort((a, b) => a.t - b.t);
 
     if (!rows.length) return null;
-
 
     // Разрывы: пауза между соседними замерами заметно больше обычного шага
     const steps = [];
@@ -888,14 +984,20 @@ const TS_STATS = (() => {
     const sortedSteps = [...steps].sort((a, b) => a - b);
     const typicalStep = median(sortedSteps) || 0;
     const gapLimit = Math.max(10000, typicalStep * 3);
-    const gaps = steps.filter(step => step > gapLimit);
+    const gapList = [];
+    steps.forEach((step, i) => {
+      if (step > gapLimit) gapList.push({ from: rows[i].t, to: rows[i + 1].t });
+    });
 
     const base = {
       meta,
       samples: rows.length,
       sessions: sessionCount,
-      gaps: gaps.length,
-      gapTime: gaps.reduce((sum, g) => sum + g, 0),
+      reconnects,
+      gaps: gapList.length,
+      gapList,
+      gapLimit,
+      gapTime: gapList.reduce((sum, g) => sum + (g.to - g.from), 0),
       from: rows[0].t,
       to: rows[rows.length - 1].t
     };
@@ -904,12 +1006,14 @@ const TS_STATS = (() => {
       // Накопительный счётчик: считаем прирост внутри каждого потока, сбросы — новый отсчёт
       const last = new Map();
       const lastTotal = new Map();
+      const deltas = [];
       let total = 0, episodes = 0, burst = 0, denominator = 0;
 
       for (const r of rows) {
         const prev = last.get(r.stream);
         const delta = prev == null ? 0 : (r.v >= prev ? r.v - prev : r.v);
         last.set(r.stream, r.v);
+        deltas.push([r.t, delta * scale]);
         if (delta > 0) { total += delta; episodes++; burst = Math.max(burst, delta); }
 
         if (meta.total && typeof r.ev[meta.total] === 'number') {
@@ -925,7 +1029,8 @@ const TS_STATS = (() => {
         total: total * scale,
         episodes,
         burst: burst * scale,
-        share: meta.total && denominator + total > 0 ? total / (denominator + total) * 100 : null
+        share: meta.total && denominator + total > 0 ? total / (denominator + total) * 100 : null,
+        series: bucketSum(deltas, base.from, base.to)
       };
     }
 
@@ -937,14 +1042,18 @@ const TS_STATS = (() => {
       badShare = badCount / values.length * 100;
     }
 
+    const pick = meta.good == null ? 'avg' : lowerBetter(meta) ? 'max' : 'min';
+
     return {
       ...base,
       min: values[0],
       max: values[values.length - 1],
       avg,
       median: median(values),
-      p95: percentile(values, 95),
-      badShare
+      // «95% замеров не хуже»: для RTT это верхний хвост, для качества канала (больше — лучше) — нижний
+      p95: lowerBetter(meta) ? percentile(values, 95) : percentile(values, 5),
+      badShare,
+      series: downsample(rows.map(r => [r.t, r.v * scale]), base.from, base.to, pick)
     };
   }
 
@@ -959,11 +1068,33 @@ const TS_STATS = (() => {
     return sec % 60 ? `${min} мин ${sec % 60} с` : `${min} мин`;
   };
 
+  const fmtClock = (t) => new Date(t).toLocaleTimeString('ru-RU');
+
   function tone(meta, value) {
     if (meta.good == null || value == null) return '';
-    const lowerBetter = meta.lowerIsBetter !== false && meta.unit !== '%';
-    if (lowerBetter) return value < meta.good ? 'good' : value < meta.bad ? 'warn' : 'bad';
+    if (lowerBetter(meta)) return value < meta.good ? 'good' : value < meta.bad ? 'warn' : 'bad';
     return value >= meta.good ? 'good' : value >= meta.bad ? 'warn' : 'bad';
+  }
+
+  // Итоговый тон по одному потоку: для счётчиков — доля потерь, для метрик — 95-й перцентиль
+  function resultTone(result) {
+    if (!result) return '';
+    const { meta } = result;
+    if (meta.kind === 'counter') {
+      if (!meta.lossy) return '';
+      return result.total === 0 ? 'good' : result.share == null ? 'warn'
+        : result.share < 1 ? 'good' : result.share < 3 ? 'warn' : 'bad';
+    }
+    return tone(meta, result.p95);
+  }
+
+  const VERDICT_TEXT = { good: 'в норме', warn: 'есть просадки', bad: 'проблемы' };
+
+  function overallVerdict(results) {
+    const tones = results.map(resultTone).filter(Boolean);
+    if (!tones.length) return null;
+    const worst = tones.includes('bad') ? 'bad' : tones.includes('warn') ? 'warn' : 'good';
+    return { tone: worst, text: VERDICT_TEXT[worst] };
   }
 
   const node = (tag, cls, text) => {
@@ -980,6 +1111,279 @@ const TS_STATS = (() => {
     return box;
   }
 
+  // ---------- график ----------
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  let sparkSeq = 0;
+
+  const svgEl = (tag, attrs = {}) => {
+    const n = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attrs)) n.setAttribute(name, String(value));
+    return n;
+  };
+
+  // Цвета светлой темы страницы: в тёмной они инвертируются вместе с ней
+  const SPARK = { line: '#2f56b5', good: '#157347', warn: '#d97706', bad: '#c02646', grid: '#d9e1ee' };
+
+  // «Красивые» деления оси: 0, 50, 100… вместо 0, 37, 74…
+  function niceTicks(lo, hi, count = 4) {
+    const range = hi - lo;
+    if (!(range > 0)) return { ticks: [lo], step: 1 };
+    const raw = range / count;
+    const pow = 10 ** Math.floor(Math.log10(raw));
+    const f = raw / pow;
+    const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * pow;
+    const ticks = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) ticks.push(Number(v.toFixed(10)));
+    return { ticks, step };
+  }
+
+  const fmtAxisClock = (t, spanMs) => new Date(t).toLocaleTimeString('ru-RU',
+    spanMs < 10 * 60 * 1000 ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+
+  const el = (tag, cls, style) => {
+    const n = node(tag, cls);
+    if (style) Object.assign(n.style, style);
+    return n;
+  };
+
+  function spark(result) {
+    const { meta, series, from, to } = result;
+    const isCounter = meta.kind === 'counter';
+    if (!series || series.length < (isCounter ? 1 : 2)) return null;
+
+    const W = 300, H = 96, PX = 3, PY = 8;
+    const span = Math.max(1, to - from);
+    const x = (t) => PX + (t - from) / span * (W - 2 * PX);
+    const xPct = (t) => x(t) / W * 100;
+    const unit = meta.unit || '';
+
+    // ---- шкала Y ----
+    let lo = 0, hi;
+    if (isCounter) {
+      hi = Math.max(...series, 0) || 1;
+    } else {
+      const values = series.map(point => point[1]);
+      lo = Math.min(...values); hi = Math.max(...values);
+      if (meta.unit === '%') { lo = Math.min(lo, meta.bad ?? lo) - 5; hi = Math.max(hi, 100); }
+      else { lo = 0; hi = Math.max(hi, (meta.bad ?? 0) * 1.15); }
+      if (hi <= lo) hi = lo + 1;
+    }
+    const { ticks, step } = niceTicks(lo, hi);
+    const y = (v) => H - PY - (v - lo) / (hi - lo) * (H - 2 * PY);
+    const yPct = (v) => y(v) / H * 100;
+    const tickDigits = step < 1 ? 1 : 0;
+
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', class: 'ts-an-spark', role: 'img', 'aria-label': `График: ${meta.title}` });
+    const stroke = (extra) => ({ 'vector-effect': 'non-scaling-stroke', fill: 'none', ...extra });
+
+    // Сетка: горизонтали по делениям Y, вертикали по делениям времени
+    const xTicks = Array.from({ length: 5 }, (_, i) => from + span * i / 4);
+    for (const v of ticks) svg.append(svgEl('line', stroke({ x1: PX, x2: W - PX, y1: y(v), y2: y(v), stroke: '#e3e9f3', 'stroke-width': 1 })));
+    for (const t of xTicks.slice(1, -1)) svg.append(svgEl('line', stroke({ x1: x(t), x2: x(t), y1: PY / 2, y2: H - PY, stroke: '#eef2f8', 'stroke-width': 1 })));
+
+    // Разрывы данных — янтарные полосы
+    for (const gap of result.gapList) {
+      svg.append(svgEl('rect', { x: x(gap.from), y: 0, width: Math.max(1.5, x(gap.to) - x(gap.from)), height: H, fill: '#f59e0b', 'fill-opacity': 0.2 }));
+    }
+
+    if (isCounter) {
+      const slot = (W - 2 * PX) / series.length;
+      series.forEach((value, i) => {
+        if (value <= 0) return;
+        const h = Math.max(2, (value - lo) / (hi - lo) * (H - 2 * PY));
+        svg.append(svgEl('rect', {
+          x: PX + i * slot + slot * 0.15, y: H - PY - h, width: Math.max(1, slot * 0.7), height: h, rx: 1,
+          fill: meta.lossy ? SPARK.bad : SPARK.line, 'fill-opacity': 0.85
+        }));
+      });
+    } else {
+      let lineColor = SPARK.line;
+      if (meta.good != null) {
+        const gradId = `ts-an-grad-${++sparkSeq}`;
+        const grad = svgEl('linearGradient', { id: gradId, gradientUnits: 'userSpaceOnUse', x1: 0, x2: 0, y1: y(hi), y2: y(lo) });
+        const off = (v) => Math.min(1, Math.max(0, (y(v) - y(hi)) / (y(lo) - y(hi))));
+        const lowGood = lowerBetter(meta);
+        const top = lowGood ? SPARK.bad : SPARK.good;
+        const bottom = lowGood ? SPARK.good : SPARK.bad;
+        const o1 = off(lowGood ? meta.bad : meta.good);
+        const o2 = off(lowGood ? meta.good : meta.bad);
+        for (const [offset, color] of [[0, top], [o1, top], [o1, SPARK.warn], [o2, SPARK.warn], [o2, bottom], [1, bottom]]) {
+          grad.append(svgEl('stop', { offset, 'stop-color': color }));
+        }
+        const defs = svgEl('defs');
+        defs.append(grad);
+        svg.append(defs);
+        lineColor = `url(#${gradId})`;
+
+        for (const [value, color] of [[meta.good, SPARK.good], [meta.bad, SPARK.bad]]) {
+          if (value > lo && value < hi) {
+            svg.append(svgEl('line', stroke({ x1: PX, x2: W - PX, y1: y(value), y2: y(value), stroke: color, 'stroke-opacity': 0.6, 'stroke-width': 1, 'stroke-dasharray': '3 3' })));
+          }
+        }
+      }
+
+      // На разрыве данных линия прерывается, а не тянется наклонным отрезком
+      const breakAfter = Math.max(result.gapLimit, span / series.length * 2.5);
+      const segments = [[]];
+      series.forEach((point, i) => {
+        if (i && point[0] - series[i - 1][0] > breakAfter) segments.push([]);
+        segments[segments.length - 1].push(point);
+      });
+      const pathOf = (points) => points.map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)} ${y(v).toFixed(1)}`).join(' ');
+      const line = segments.map(pathOf).join(' ');
+      const area = segments.filter(points => points.length > 1)
+        .map(points => `${pathOf(points)} L${x(points[points.length - 1][0]).toFixed(1)} ${H - PY} L${x(points[0][0]).toFixed(1)} ${H - PY} Z`)
+        .join(' ');
+      svg.append(
+        svgEl('path', { d: area, fill: lineColor, 'fill-opacity': 0.1, stroke: 'none' }),
+        svgEl('path', stroke({ d: line, stroke: lineColor, 'stroke-width': 1.6, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
+      );
+    }
+
+    svg.append(svgEl('line', stroke({ x1: PX, x2: W - PX, y1: y(lo), y2: y(lo), stroke: SPARK.grid, 'stroke-width': 1 })));
+    for (const t of result.reconnects) {
+      svg.append(svgEl('line', stroke({ x1: x(t), x2: x(t), y1: 0, y2: H, stroke: SPARK.line, 'stroke-width': 1, 'stroke-dasharray': '2 3' })));
+    }
+
+    // ---- HTML-слой: подписи не искажаются растяжением SVG ----
+    const plot = el('div', 'ts-an-plot');
+    plot.append(svg);
+
+    if (!isCounter && meta.good != null) {
+      for (const [value, label, cls] of [[meta.good, 'норма', 'good'], [meta.bad, 'плохо', 'bad']]) {
+        if (value > lo && value < hi) {
+          const tag = el('span', `ts-an-thr ${cls}`, { top: `${yPct(value)}%` });
+          tag.textContent = `${label} ${lowerBetter(meta) ? '<' : '≥'} ${fmt(value)}`;
+          if (cls === 'bad') tag.textContent = `${label} ${lowerBetter(meta) ? '≥' : '<'} ${fmt(value)}`;
+          plot.append(tag);
+        }
+      }
+    }
+
+    const cursor = el('div', 'ts-an-cursor');
+    const dot = el('div', 'ts-an-dot');
+    const tip = el('div', 'ts-an-tip');
+    cursor.hidden = dot.hidden = tip.hidden = true;
+    plot.append(cursor, dot, tip);
+
+    const yAxis = el('div', 'ts-an-yaxis');
+    ticks.forEach((v, i) => {
+      const label = el('span', '', { top: `${yPct(v)}%` });
+      label.textContent = fmt(v, tickDigits) + (i === ticks.length - 1 && unit ? ` ${unit}` : '');
+      yAxis.append(label);
+    });
+
+    const xAxis = el('div', 'ts-an-xaxis');
+    xTicks.forEach((t, i) => {
+      const label = el('span', i === 0 ? 'is-first' : i === xTicks.length - 1 ? 'is-last' : '', { left: `${xPct(t)}%` });
+      label.textContent = fmtAxisClock(t, span);
+      xAxis.append(label);
+    });
+
+    // Легенда: только то, что есть на графике
+    const legend = el('div', 'ts-an-legend');
+    const add = (swatch, text) => { const item = el('span'); item.append(el('i', swatch), document.createTextNode(text)); legend.append(item); };
+    if (isCounter) {
+      add(meta.lossy ? 'sw-bar-bad' : 'sw-bar', `${meta.lossy ? 'потери' : 'прирост'} за интервал ≈ ${fmtDuration(span / series.length)}`);
+    } else {
+      add('sw-line', 'значение');
+      if (meta.good != null) { add('sw-good', 'норма'); add('sw-bad', 'плохо'); }
+    }
+    if (result.gapList.length) add('sw-gap', 'разрыв данных');
+    if (result.reconnects.length) add('sw-recon', 'переподключение');
+
+    const chart = el('div', 'ts-an-chart');
+    chart.append(yAxis, plot, el('div'), xAxis, legend);
+
+    // ---- подсказка при наведении ----
+    const tipDigits = meta.unit === 'МБ' ? 1 : 0;
+    plot.addEventListener('mousemove', (event) => {
+      const rect = plot.getBoundingClientRect();
+      if (!rect.width) return;
+      const fx = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+      const t = from + Math.min(1, Math.max(0, (fx * W - PX) / (W - 2 * PX))) * span;
+      const nearRecon = result.reconnects.find(r => Math.abs(xPct(r) - fx * 100) < 1.2);
+      const inGap = result.gapList.find(g => t >= g.from && t <= g.to);
+
+      let text, point = null;
+      if (nearRecon != null) {
+        text = `Переподключение · ${fmtClock(nearRecon)}`;
+      } else if (inGap) {
+        text = `Разрыв данных · ${fmtClock(inGap.from)} → ${fmtClock(inGap.to)} (${fmtDuration(inGap.to - inGap.from)})`;
+      } else if (isCounter) {
+        const n = series.length;
+        const i = Math.min(n - 1, Math.floor((t - from) / span * n));
+        const width = span / n;
+        text = `${fmtClock(from + i * width)} – ${fmtClock(from + (i + 1) * width)} · +${fmt(series[i], tipDigits)} ${unit}`;
+      } else {
+        point = series.reduce((best, p) => Math.abs(p[0] - t) < Math.abs(best[0] - t) ? p : best, series[0]);
+        const level = tone(meta, point[1]);
+        text = `${fmtClock(point[0])} · ${fmt(point[1], tipDigits)} ${unit}${level ? ` · ${VERDICT_TEXT[level]}` : ''}`;
+      }
+
+      tip.textContent = text;
+      tip.style.left = `${fx * 100}%`;
+      tip.style.transform = fx > 0.7 ? 'translateX(-100%)' : fx < 0.3 ? 'translateX(0)' : 'translateX(-50%)';
+      cursor.style.left = `${fx * 100}%`;
+      cursor.hidden = tip.hidden = false;
+      if (point) {
+        dot.style.left = `${xPct(point[0])}%`;
+        dot.style.top = `${yPct(point[1])}%`;
+        dot.hidden = false;
+      } else {
+        dot.hidden = true;
+      }
+    });
+    plot.addEventListener('mouseleave', () => { cursor.hidden = dot.hidden = tip.hidden = true; });
+
+    return chart;
+  }
+
+  // «Как читать»: раскрывающаяся справка под панелью. Состояние помним между перерисовками.
+  let helpOpen = false;
+
+  function helpBlock(field, meta) {
+    const details = node('details', 'ts-an-help');
+    details.open = helpOpen;
+    details.addEventListener('toggle', () => { helpOpen = details.open; });
+    details.append(node('summary', '', 'Как читать эту статистику'));
+
+    const list = node('ul');
+    const item = (term, text) => { const li = node('li'); li.append(node('b', '', `${term} `), document.createTextNode(text)); list.append(li); };
+
+    if (meta.kind === 'counter') {
+      if (field === 'lost') item('Что это.', 'Пакеты, которые не дошли от пользователя до сервера. Если их много, у собеседника рвётся картинка или звук этого человека.');
+      else if (field === 'lost-by-remote') item('Что это.', 'Пакеты, которые сервер отправил пользователю, но тот не подтвердил получение. Если их много, рвётся то, что человек видит и слышит сам.');
+      item('Всего за урок.', 'На сколько вырос счётчик за период.');
+      item('Эпизодов.', 'Сколько раз значение увеличивалось, то есть сколько было отдельных всплесков.');
+      item('Макс. за раз.', 'Самый крупный всплеск между двумя соседними замерами.');
+      if (meta.lossy) item('Доля потерь.', 'Потерянные / (принятые или отправленные + потерянные). До 1 % — норма, 1–3 % — заметно, больше 3 % — качество страдает.');
+      item('Столбики.', 'Прирост за интервал, высота — относительно самого крупного всплеска. Ось Y — пакеты за интервал.');
+    } else {
+      item('Медиана.', 'Типичное значение: половина замеров лучше, половина хуже. Устойчива к редким выбросам.');
+      item('Среднее.', 'Чувствительно к выбросам: одна яркая «вспышка» заметно его сдвигает.');
+      item('95%.', lowerBetter(meta)
+        ? '95 % замеров не хуже этого значения, то есть почти «худший случай» без единичных выбросов.'
+        : '95 % замеров не опускались ниже этого значения. Для качества канала это нижняя граница.');
+      item('Линия.', 'Зелёная — норма, оранжевая — внимание, красная — плохо. Пунктиры — пороги.');
+      if (field === 'rtt') item('Пустоты в RTT.', 'Задержка без трафика не считается, поэтому значения есть, только когда сервер отправляет данные пользователю.');
+    }
+    item('Янтарная полоса.', 'Разрыв: между замерами пауза заметно больше обычной (от 10 секунд). Связь пропадала, вкладка «засыпала» или сеть отваливалась.');
+    item('Пунктирная вертикаль.', 'Переподключение: началась новая сессия Janus.');
+    item('Курсор.', 'Наведите мышь на график: покажет точное время и значение, а над разрывом и переподключением — их время.');
+    item('Вердикт.', meta.kind === 'counter' ? 'Считается по доле потерь.' : 'Считается по значению 95%.');
+    details.append(list);
+    return details;
+  }
+
+  // Строка «подпись + чипы» (разрывы, переподключения)
+  function chipRow(caption, chips) {
+    const row = node('div', 'ts-an-chiprow');
+    row.append(node('span', 'ts-an-caption', caption));
+    for (const chip of chips) row.append(chip);
+    return row;
+  }
+
   function renderMedia(column, label, result) {
     column.append(node('div', 'ts-an-media', label));
     if (!result) {
@@ -994,9 +1398,7 @@ const TS_STATS = (() => {
 
     if (meta.kind === 'counter') {
       grid.append(
-        stat('всего за урок', fmt(result.total, digits) + unit,
-          !meta.lossy ? '' : result.total === 0 ? 'good' : result.share == null ? 'warn'
-            : result.share < 1 ? 'good' : result.share < 3 ? 'warn' : 'bad'),
+        stat('всего за урок', fmt(result.total, digits) + unit, `${meta.lossy ? resultTone(result) : ''} is-key`),
         stat('эпизодов', fmt(result.episodes), '', 'Сколько раз значение увеличивалось'),
         stat('макс. за раз', fmt(result.burst, digits) + unit)
       );
@@ -1007,14 +1409,17 @@ const TS_STATS = (() => {
       }
     } else {
       grid.append(
-        stat('мин', fmt(result.min) + unit, tone(meta, result.min)),
+        stat('медиана', fmt(result.median) + unit, `${tone(meta, result.median)} is-key`, 'Типичное значение: половина замеров не хуже'),
         stat('среднее', fmt(result.avg) + unit, tone(meta, result.avg)),
-        stat('медиана', fmt(result.median) + unit, tone(meta, result.median)),
-        stat('95%', fmt(result.p95) + unit, tone(meta, result.p95), '95% замеров не хуже этого значения'),
+        stat('95%', fmt(result.p95) + unit, `${tone(meta, result.p95)} is-key`, '95% замеров не хуже этого значения'),
+        stat('мин', fmt(result.min) + unit, tone(meta, result.min)),
         stat('макс', fmt(result.max) + unit, tone(meta, result.max))
       );
     }
     column.append(grid);
+
+    const chart = spark(result);
+    if (chart) column.append(chart);
 
     const facts = node('div', 'ts-an-facts');
     facts.append(node('span', '', `замеров: ${fmt(result.samples)}`));
@@ -1026,6 +1431,19 @@ const TS_STATS = (() => {
         `плохих значений: ${fmt(result.badShare, 1)} %`));
     }
     column.append(facts);
+
+    // Когда именно: самые долгие разрывы и моменты переподключений
+    if (result.gapList.length) {
+      const longest = [...result.gapList].sort((a, b) => (b.to - b.from) - (a.to - a.from)).slice(0, 3).sort((a, b) => a.from - b.from);
+      const chips = longest.map(gap => node('span', 'is-warn', `${fmtClock(gap.from)} → ${fmtClock(gap.to)} · ${fmtDuration(gap.to - gap.from)}`));
+      if (result.gapList.length > longest.length) chips.push(node('span', 'is-more', `и ещё ${result.gapList.length - longest.length}`));
+      column.append(chipRow('Разрывы', chips));
+    }
+    if (result.reconnects.length) {
+      const shown = result.reconnects.slice(0, 4).map(t => node('span', 'is-info', fmtClock(t)));
+      if (result.reconnects.length > shown.length) shown.push(node('span', 'is-more', `и ещё ${result.reconnects.length - shown.length}`));
+      column.append(chipRow('Переподключения', shown));
+    }
   }
 
   async function update(chart) {
@@ -1049,15 +1467,41 @@ const TS_STATS = (() => {
     panel.replaceChildren(node('div', 'ts-an-loading', 'Считаю аналитику…'));
 
     try {
-      const { users, samples } = await loadAll();
+      const { users, samples, start } = await loadAll();
       if (panel.dataset.state !== state) return; // пока грузили, выбрали другое
 
       const sessions = users.get(userId);
       const own = sessions ? samples.filter(s => sessions.has(String(s.session_id))) : [];
+
+      // Замеров нет — объясняем почему, а не просто «нет данных»
+      let emptyNote = null;
+      if (!own.length) {
+        emptyNote = { text: sessions ? 'Для этого пользователя замеров нет.' : 'Не нашёл сессий этого пользователя в уроке.', tone: '' };
+        if (sessions) {
+          const oldest = await loadOldestStat();
+          if (panel.dataset.state !== state) return;
+          const when = (t) => new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+          if (oldest && start && start < oldest) {
+            const days = Math.round((Date.now() - oldest) / 86400000);
+            emptyNote = {
+              tone: 'expired',
+              text: `Замеры качества по этому уроку уже удалены: сервер хранит их около ${days} дн. (самая старая запись — ${when(oldest)}), а урок начался ${when(start)}. RTT и потери по нему больше недоступны. Журнал подключений при этом сохранён — вкладки «Логи» и «Ошибки» работают.`
+            };
+          } else if (!samples.length) {
+            emptyNote = { tone: 'expired', text: 'В журнале Janus нет замеров качества ни по одной сессии этого урока (их могли не записывать).' };
+          } else {
+            emptyNote.text = 'Для этого пользователя замеров нет, хотя у других участников урока они есть.';
+          }
+        }
+      }
       const meta = FIELDS[field] || { title: field, unit: '', kind: 'gauge' };
 
+      const results = own.length ? MEDIA.map(media => analyse(own, field, media.key)) : [];
+      const verdict = overallVerdict(results);
+
       const head = node('div', 'ts-an-head');
-      head.append(node('span', 'ts-an-title', `📊 ${meta.title}`));
+      head.append(node('span', 'ts-an-title', meta.title));
+      if (verdict) head.append(node('span', `ts-an-verdict ${verdict.tone}`, verdict.text));
       if (meta.good != null) {
         const hint = meta.lowerIsBetter === false || meta.unit === '%'
           ? `норма ≥ ${meta.good}${meta.unit === '%' ? '%' : ''}`
@@ -1067,15 +1511,15 @@ const TS_STATS = (() => {
 
       const body = node('div', 'ts-an-body');
       if (!own.length) {
-        body.append(node('div', 'ts-an-empty', sessions ? 'Для этого пользователя замеров нет.' : 'Не нашёл сессий этого пользователя в уроке.'));
+        body.append(node('div', `ts-an-empty ${emptyNote.tone}`.trim(), emptyNote.text));
       } else {
-        for (const media of MEDIA) {
+        MEDIA.forEach((media, index) => {
           const col = node('div', `ts-an-col ts-an-${media.key}`);
-          renderMedia(col, media.label, analyse(own, field, media.key));
+          renderMedia(col, media.label, results[index]);
           body.append(col);
-        }
+        });
       }
-      panel.replaceChildren(head, body);
+      panel.replaceChildren(head, body, helpBlock(field, meta));
     } catch (error) {
       panel.replaceChildren(node('div', 'ts-an-error', `Аналитика недоступна: ${error.message}`));
       panel.dataset.state = '';
@@ -1089,7 +1533,7 @@ const TS_STATS = (() => {
     // Светлые цвета страницы: в тёмной теме инвертируются вместе с ней
     style.textContent = `
       .ts-an { margin: 6px 0 14px; padding: 12px 14px; background: #ffffff; border: 1px solid #d9e1ee;
-        border-radius: 12px; box-shadow: 0 1px 3px rgba(15, 23, 42, .06); font: 13px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #0f172a; }
+        border-radius: 12px; box-shadow: 0 1px 3px rgba(15, 23, 42, .06); font: 13px/1.45 "Inter", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #0f172a; }
       .ts-an[hidden], .ts-field-hint[hidden] { display: none; }
       .ts-an-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
       .ts-an-title { font-weight: 700; font-size: 14px; color: #0f172a; }
@@ -1112,6 +1556,51 @@ const TS_STATS = (() => {
       .ts-an-facts .is-info { background: #e8efff; color: #2f56b5; }
       .ts-an-empty, .ts-an-loading { color: #334155; font-size: 13px; font-weight: 500; }
       .ts-an-error { color: #c02646; font-size: 12.5px; }
+
+      .ts-an-empty.expired { grid-column: 1 / -1; padding: 10px 12px; background: #fff4e0; border: 1px solid #f1d6a0; border-radius: 10px; color: #7a4a05; font-weight: 500; line-height: 1.5; }
+      .ts-an-verdict { padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+      .ts-an-verdict.good { background: #e8f7ee; color: #157347; }
+      .ts-an-verdict.warn { background: #fff4e0; color: #b45309; }
+      .ts-an-verdict.bad { background: #fdecef; color: #c02646; }
+      .ts-an-stat.is-key { box-shadow: inset 0 0 0 1px rgba(47, 86, 181, .28); }
+      .ts-an-chart { display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 6px; margin-top: 10px; }
+      .ts-an-plot { position: relative; height: 96px; border-radius: 8px; background: #f6f8fc; cursor: crosshair; }
+      .ts-an-spark { display: block; width: 100%; height: 100%; overflow: hidden; border-radius: 8px; }
+      .ts-an-yaxis { position: relative; height: 96px; }
+      .ts-an-yaxis span { position: absolute; right: 0; transform: translateY(-50%); color: #475569; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .ts-an-xaxis { position: relative; height: 16px; margin-top: 3px; }
+      .ts-an-xaxis span { position: absolute; transform: translateX(-50%); color: #475569; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .ts-an-xaxis span.is-first { transform: none; }
+      .ts-an-xaxis span.is-last { transform: translateX(-100%); }
+      .ts-an-thr { position: absolute; right: 4px; transform: translateY(-100%); padding: 0 5px; border-radius: 4px; background: rgba(255, 255, 255, .85); font-size: 10.5px; font-weight: 700; pointer-events: none; }
+      .ts-an-thr.good { color: #157347; }
+      .ts-an-thr.bad { color: #c02646; }
+      .ts-an-cursor { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid rgba(15, 23, 42, .35); pointer-events: none; }
+      .ts-an-dot { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: #fff; border: 2px solid #2f56b5; pointer-events: none; }
+      .ts-an-tip { position: absolute; top: 4px; z-index: 2; max-width: 92%; padding: 4px 8px; border-radius: 8px; background: #fff; border: 1px solid #cdd6e6; box-shadow: 0 4px 14px rgba(15, 23, 42, .18); color: #0f172a; font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+      .ts-an-cursor[hidden], .ts-an-dot[hidden], .ts-an-tip[hidden] { display: none; }
+      .ts-an-legend { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; color: #475569; font-size: 11px; font-weight: 500; }
+      .ts-an-legend span { display: inline-flex; align-items: center; gap: 5px; }
+      .ts-an-legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid #2f56b5; }
+      .ts-an-legend i.sw-line { border-top: 2px solid #157347; }
+      .ts-an-legend i.sw-good { border-top: 1px dashed #157347; }
+      .ts-an-legend i.sw-bad { border-top: 1px dashed #c02646; }
+      .ts-an-legend i.sw-recon { border-top: 1px dotted #2f56b5; }
+      .ts-an-legend i.sw-gap, .ts-an-legend i.sw-bar, .ts-an-legend i.sw-bar-bad { width: 10px; height: 9px; border: 0; border-radius: 2px; }
+      .ts-an-legend i.sw-gap { background: rgba(245, 158, 11, .35); }
+      .ts-an-legend i.sw-bar { background: #2f56b5; }
+      .ts-an-legend i.sw-bar-bad { background: #c02646; }
+      .ts-an-help { margin-top: 12px; padding: 8px 12px; border: 1px solid #e5eaf2; border-radius: 10px; background: #fbfcfe; color: #1e293b; font-size: 12.5px; }
+      .ts-an-help summary { cursor: pointer; font-weight: 700; color: #2f56b5; }
+      .ts-an-help ul { margin: 8px 0 2px; padding-left: 18px; line-height: 1.5; }
+      .ts-an-help li + li { margin-top: 3px; }
+      .ts-an-axis { display: flex; justify-content: space-between; margin-top: 3px; color: #475569; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+      .ts-an-chiprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+      .ts-an-caption { color: #475569; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+      .ts-an-chiprow span:not(.ts-an-caption) { padding: 2px 8px; background: #eef2f8; border-radius: 999px; color: #1e293b; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+      .ts-an-chiprow .is-warn { background: #fff4e0; color: #b45309; }
+      .ts-an-chiprow .is-info { background: #e8efff; color: #2f56b5; }
+      .ts-an-chiprow .is-more { background: transparent; color: #475569; padding-left: 0; }
 
       /* Описание метрики рядом с полями: было тонким серым текстом (font-weight 300) */
       .ts-field-hint { display: block; position: relative; flex: 1 1 360px; min-width: 0; align-self: flex-start;
@@ -1178,46 +1667,72 @@ if (window.location.href.includes('video-trouble-shooter.skyeng.ru')) {
 // ==========================================
 
 if (window.location.href.includes('video-trouble-shooter.skyeng.ru')) {
-  const diagBtn = document.createElement('button');
-  diagBtn.type = 'button';
-  diagBtn.id = 'webrtc-diag-floating-btn';
-  diagBtn.textContent = '🔍';
-  diagBtn.title = 'Диагностика WebRTC';
-  diagBtn.setAttribute('aria-label', 'Открыть диагностику WebRTC');
-  diagBtn.style.cssText = `
+  // Стили кнопки живут в <style>, а не в inline: hover/focus/active — чистым CSS
+  if (!document.getElementById('chmaf-ts-fab-style')) {
+    const fabStyle = document.createElement('style');
+    fabStyle.id = 'chmaf-ts-fab-style';
+    fabStyle.textContent = `
+      #webrtc-diag-floating-btn {
+        all: initial;
         position: fixed;
-        bottom: 30px;
-        right: 30px;
-        width: 60px;
-        height: 60px;
-        padding: 0;
-        border-radius: 50%;
-        background-color: #1b283c;
-        color: #ffffff;
-        font-size: 26px;
+        right: 28px;
+        bottom: 28px;
+        z-index: 999999;
+        box-sizing: border-box;
+        width: 56px;
+        height: 56px;
         display: flex;
         align-items: center;
         justify-content: center;
-        cursor: pointer;
-        box-shadow: 0 10px 28px rgba(3, 9, 22, 0.45);
-        z-index: 999999;
-        transition: background-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+        color: #dbe7ff;
+        background: radial-gradient(circle at 30% 22%, #3a5788 0%, #1b283c 68%);
         border: 1px solid #3c4d68;
+        border-radius: 50%;
+        box-shadow: 0 10px 28px rgba(3, 9, 22, .45), inset 0 1px rgba(255, 255, 255, .12);
+        cursor: pointer;
         user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        animation: chmaf-ts-fab-in .35s cubic-bezier(.2, .8, .2, 1) backwards;
+        transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease, color .2s ease;
+      }
+      #webrtc-diag-floating-btn:hover,
+      #webrtc-diag-floating-btn:focus-visible {
+        color: #fff;
+        border-color: #7799e2;
+        transform: translateY(-2px) scale(1.05);
+        box-shadow: 0 14px 34px rgba(3, 9, 22, .55), 0 0 0 6px rgba(119, 153, 226, .14), inset 0 1px rgba(255, 255, 255, .16);
+      }
+      #webrtc-diag-floating-btn:focus-visible { outline: 2px solid #9ab5ff; outline-offset: 3px; }
+      #webrtc-diag-floating-btn:active { transform: scale(.96); }
+      #webrtc-diag-floating-btn svg { width: 26px; height: 26px; pointer-events: none; }
+      @keyframes chmaf-ts-fab-in { from { opacity: 0; transform: translateY(14px) scale(.85); } }
+      @media (prefers-reduced-motion: reduce) {
+        #webrtc-diag-floating-btn { animation: none; transition: none; }
+      }
     `;
+    (document.head || document.documentElement).appendChild(fabStyle);
+  }
 
-  const setHover = (on) => {
-    diagBtn.style.transform = on ? 'scale(1.05)' : 'scale(1)';
-    diagBtn.style.backgroundColor = on ? '#293b56' : '#1b283c';
-    diagBtn.style.borderColor = on ? '#7799e2' : '#3c4d68';
-    diagBtn.style.boxShadow = on
-      ? '0 12px 32px rgba(3, 9, 22, 0.55)'
-      : '0 10px 28px rgba(3, 9, 22, 0.45)';
-  };
-  diagBtn.addEventListener('mouseenter', () => setHover(true));
-  diagBtn.addEventListener('mouseleave', () => setHover(false));
-  diagBtn.addEventListener('focus', () => setHover(true));
-  diagBtn.addEventListener('blur', () => setHover(false));
+  const diagBtn = document.createElement('button');
+  diagBtn.type = 'button';
+  diagBtn.id = 'webrtc-diag-floating-btn';
+  diagBtn.title = 'Диагностика WebRTC';
+  diagBtn.setAttribute('aria-label', 'Открыть диагностику WebRTC');
+  {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'M3 12h4l3-8 4 16 3-8h4'); // «пульс» вместо эмодзи 🔍
+    svg.appendChild(path);
+    diagBtn.appendChild(svg);
+  }
 
   diagBtn.addEventListener('click', () => {
     runDiagnostics().catch((error) => console.error('[ChMAF:TS] Диагностика:', error));
@@ -1232,6 +1747,9 @@ async function runDiagnostics() {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   window[KEY]?.destroy();
+
+  // Откуда открыли окно (кнопка 🔍): после закрытия возвращаем туда фокус
+  const opener = document.activeElement;
 
   const controller = new AbortController();
   const { signal } = controller;
@@ -1298,6 +1816,7 @@ async function runDiagnostics() {
     controller.abort();
     activeHistory?.remove();
     host?.remove();
+    if (opener?.isConnected) opener.focus?.({ preventScroll: true });
 
     if (window[KEY]?.destroy === destroy) {
       delete window[KEY];
@@ -2265,6 +2784,55 @@ async function runDiagnostics() {
   // Интерфейс
   // ─────────────────────────────────────────────
 
+  // Единый набор контурных иконок вместо эмодзи (❌ ♻️ 🔍)
+  const UI_ICONS = {
+    close: ["M6 6l12 12", "M18 6L6 18"],
+    refresh: ["M20 11a8 8 0 0 0-14.9-3", "M4 4v4h4", "M4 13a8 8 0 0 0 14.9 3", "M20 20v-4h-4"],
+    copy: ["M9 9h11v11H9z", "M5 15V5h10"],
+    check: ["M5 12.5l4.5 4.5L19 7.5"],
+    pulse: ["M3 12h4l3-8 4 16 3-8h4"],
+    alert: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 7.5v5", "M12 16h.01"],
+    warn: ["M10.3 4.3L2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0z", "M12 9.5v4", "M12 17h.01"],
+    switch: ["M17 3l4 4-4 4", "M3 7h18", "M7 21l-4-4 4-4", "M21 17H3"],
+    repeat: ["M17 2l4 4-4 4", "M3 11V9a4 4 0 0 1 4-4h14", "M7 22l-4-4 4-4", "M21 13v2a4 4 0 0 1-4 4H3"],
+    "check-circle": ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M8.5 12.5l2.5 2.5 4.5-5"],
+    microphone: ["M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z", "M19 11a7 7 0 0 1-14 0", "M12 18v3", "M8.5 21h7"],
+    "microphone-off": ["M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z", "M19 11a7 7 0 0 1-14 0", "M12 18v3", "M8.5 21h7", "M3 3l18 18"],
+    camera: ["M4 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z", "M16 10.5l5-3v9l-5-3"],
+    "camera-off": ["M4 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z", "M16 10.5l5-3v9l-5-3", "M3 3l18 18"],
+    codecs: ["M4 6h9", "M17 6h3", "M15 4v4", "M4 12h3", "M11 12h9", "M9 10v4", "M4 18h11", "M19 18h1", "M17 16v4"],
+    smartphone: ["M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z", "M11 18h2"],
+    monitor: ["M4 5h16v11H4z", "M2 20h20"],
+    pause: ["M8 5v14", "M16 5v14"]
+  };
+
+  function svgIcon(name, size = 16) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    for (const d of UI_ICONS[name] || []) {
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  // Иконка + подпись одним элементом
+  function iconLabel(icon, text, className = "", size = 14) {
+    const node = el("span", className);
+    node.append(svgIcon(icon, size), document.createTextNode(text));
+    return node;
+  }
+
   host = el("div");
   host.classList.add("chmaf-ts-keep"); // тёмная тема страницы не должна перекрашивать окно диагностики
   host.id =
@@ -2288,7 +2856,7 @@ async function runDiagnostics() {
     /* Оформление «corporate graphite» — как окна ChMAF (AF_helper, Userinfo, ChatHistory) */
     :host {
       color-scheme: dark;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
         Roboto, "Helvetica Neue", Arial, sans-serif;
       font-size: 13.5px;
       color: #e2e8f0;
@@ -3009,6 +3577,93 @@ async function runDiagnostics() {
     }
   `;
 
+  // Премиум-слой: появление окна, иконки, состояния загрузки, акценты карточек
+  style.textContent += `
+    @keyframes ts-fade { from { opacity: 0; } }
+    @keyframes ts-panel-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 12px)) scale(.985); } }
+    @keyframes ts-card-in { from { opacity: 0; transform: translateY(10px); } }
+    @keyframes ts-spin { to { transform: rotate(360deg); } }
+    @keyframes ts-shimmer { from { background-position: 100% 50%; } to { background-position: 0 50%; } }
+
+    .backdrop { animation: ts-fade .2s ease backwards; }
+    .panel { animation: ts-panel-in .26s cubic-bezier(.2, .8, .2, 1) backwards; }
+    .panel:focus { outline: none; }
+
+    h1 { display: flex; align-items: center; gap: 9px; }
+    h1 svg { flex: none; color: #9ab5ff; }
+    .subtitle { margin: 3px 0 0; color: #7d8ca6; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+    .btn svg { flex: none; }
+    .btn-close { color: #ffb0be; }
+    .btn-copy:disabled { cursor: not-allowed; }
+    .btn.is-loading svg { animation: ts-spin .9s linear infinite; }
+    .btn.is-done { color: #86efac; background: rgba(69, 199, 52, .12); border-color: rgba(69, 199, 52, .45); }
+    .history-close { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+
+    /* Карточки: цветная кромка по тяжести, подъём при наведении */
+    .card {
+      --sev: transparent;
+      position: relative;
+      transition: border-color .18s ease, box-shadow .18s ease;
+    }
+    /* Кромка — псевдоэлемент поверх шапки карточки (inset-тень шапка бы перекрыла) */
+    .card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: var(--sev);
+      pointer-events: none;
+      z-index: 1;
+    }
+    .card.sev-bad { --sev: linear-gradient(90deg, #f87171, rgba(248, 113, 113, .15)); }
+    .card.sev-warn { --sev: linear-gradient(90deg, #fbbf24, rgba(251, 191, 36, .15)); }
+    .card.sev-ok { --sev: linear-gradient(90deg, #4ade80, rgba(74, 222, 128, .15)); }
+    .card:hover { border-color: #4a5d7c; box-shadow: 0 12px 30px rgba(3, 9, 22, .38); }
+
+    .grid.enter > .card { animation: ts-card-in .32s cubic-bezier(.2, .8, .2, 1) backwards; }
+    .grid.enter > .card:nth-child(2) { animation-delay: .05s; }
+    .grid.enter > .card:nth-child(3) { animation-delay: .1s; }
+    .grid.enter > .card:nth-child(4) { animation-delay: .15s; }
+    .grid.enter > .card:nth-child(n+5) { animation-delay: .2s; }
+
+    .metric.bad { background: rgba(220, 20, 60, .08); border-color: rgba(220, 20, 60, .35); }
+    .metric.bad strong { color: #fca5a5; }
+    .metric.warn { background: rgba(255, 140, 0, .08); border-color: rgba(255, 140, 0, .38); }
+    .metric.warn strong { color: #fdba74; }
+
+    /* Чипы итога и иконки вместо эмодзи */
+    .verdict-chip { display: inline-flex; align-items: center; gap: 6px; }
+    .verdict-chip svg { flex: none; }
+    .hw-chip .hw-icon { display: inline-flex; flex: none; color: #94a3b8; }
+    .hw-chip.good .hw-icon { color: #86efac; }
+    .hw-chip.bad .hw-icon { color: #fca5a5; }
+    .hw-chip.warn .hw-icon { color: #fdba74; }
+    .session-device { display: inline-flex; align-items: center; gap: 7px; }
+    .session-device svg { flex: none; color: #a9c0ff; }
+    .session-gap { display: flex; align-items: center; gap: 6px; }
+    .session-gap svg { flex: none; }
+    .webrtc-line-label { display: inline-flex; align-items: center; gap: 6px; }
+    .webrtc-line.has .webrtc-line-label svg { color: #fdba74; }
+
+    /* Скелетон на время первого чтения журнала */
+    .skeleton { padding: 16px; pointer-events: none; }
+    .sk {
+      border-radius: 8px;
+      background: linear-gradient(90deg, rgba(148, 163, 184, .08) 25%, rgba(148, 163, 184, .18) 37%, rgba(148, 163, 184, .08) 63%);
+      background-size: 400% 100%;
+      animation: ts-shimmer 1.4s ease infinite;
+    }
+    .sk-title { width: 42%; height: 22px; margin-bottom: 14px; border-radius: 999px; }
+    .sk-line { height: 12px; margin-bottom: 10px; }
+    .sk-line.short { width: 60%; }
+    .sk-block { height: 64px; margin-top: 14px; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; }
+    }
+  `;
+
   const backdrop = el("div", "backdrop");
   const panel = el("section", "panel");
 
@@ -3021,7 +3676,10 @@ async function runDiagnostics() {
   const heading = el("div");
 
   heading.className = "heading";
-  heading.append(el("h1", "", "🔍 Диагностика WebRTC"));
+  const title = el("h1");
+  title.append(svgIcon("pulse", 18), document.createTextNode("Диагностика WebRTC"));
+  const subtitle = el("p", "subtitle", "Читаю журнал…");
+  heading.append(title, subtitle);
 
   const actions = el("div", "actions");
   const refreshButton = el("button", "btn");
@@ -3029,14 +3687,22 @@ async function runDiagnostics() {
   refreshButton.type = "button";
   refreshButton.title = "Обновить данные";
   refreshButton.setAttribute("aria-label", "Обновить данные");
-  refreshButton.append("♻️ ", el("span", "btn-label", "Обновить"));
+  refreshButton.append(svgIcon("refresh"), el("span", "btn-label", "Обновить"));
 
-  const closeButton = el("button", "btn btn-close", "❌");
+  const closeButton = el("button", "btn btn-close");
+  closeButton.append(svgIcon("close"));
   closeButton.type = "button";
   closeButton.title = "Закрыть";
   closeButton.setAttribute("aria-label", "Закрыть");
 
-  actions.append(refreshButton);
+  const copyButton = el("button", "btn btn-copy");
+  copyButton.type = "button";
+  copyButton.title = "Скопировать краткий отчёт по участникам (для чата или Jira)";
+  copyButton.setAttribute("aria-label", "Скопировать отчёт");
+  copyButton.append(svgIcon("copy"), el("span", "btn-label", "Копировать"));
+  copyButton.disabled = true;
+
+  actions.append(copyButton, refreshButton);
   topline.append(closeButton, heading, actions);
   header.append(topline);
 
@@ -3064,6 +3730,8 @@ async function runDiagnostics() {
   panel.append(header, content);
   shadow.append(style, backdrop, panel);
   document.body.append(host);
+  panel.tabIndex = -1;
+  panel.focus({ preventScroll: true }); // клавиатура сразу работает внутри окна
 
   const expandedHardware = new Set();
 
@@ -3092,7 +3760,7 @@ async function runDiagnostics() {
     const deviceName =
       hasDevice
         ? mic
-        : "🎤 Микрофон";
+        : "Микрофон";
     const description =
       micStatus === "on"
         ? `${deviceName} · включён`
@@ -3100,7 +3768,7 @@ async function runDiagnostics() {
           ? `${deviceName} · отключён`
           : hasDevice
             ? `${mic} · статус неизвестен`
-            : "🎤 Микрофон: не определён";
+            : "не определён";
 
     line.append(microphoneIcon(micStatus), el("span", "", description));
     value.append(line);
@@ -3121,7 +3789,7 @@ async function runDiagnostics() {
     const { camera, cameraStatus } = user.devices;
     if (unknown(camera)) {
       return {
-        text: "📷 Камера: не определена",
+        text: "не определена",
         tone: "missing"
       };
     }
@@ -3169,31 +3837,31 @@ async function runDiagnostics() {
     const sessions = user.sessions || [];
     const { mic, micStatus, camera, cameraStatus } = user.devices;
 
-    if (errors) items.push({ tone: "bad", text: `❗ ${errors} ${plural(errors, "событие", "события", "событий")} подключения` });
-    if (webrtc) items.push({ tone: "warn", text: `⚠️ ${webrtc} ${plural(webrtc, "сбой", "сбоя", "сбоев")} WebRTC` });
+    if (errors) items.push({ tone: "bad", icon: "alert", text: `${errors} ${plural(errors, "событие", "события", "событий")} подключения` });
+    if (webrtc) items.push({ tone: "warn", icon: "warn", text: `${webrtc} ${plural(webrtc, "сбой", "сбоя", "сбоев")} WebRTC` });
 
     if (sessions.length > 1) {
       const devices = new Set(sessions.map(item => `${item.browser}|${item.os}`.toLowerCase()));
       items.push(devices.size > 1
-        ? { tone: "info", text: `🔀 сменил устройство (${sessions.map(shortBrowser).join(" → ")})` }
-        : { tone: "info", text: `🔁 переподключался ${sessions.length - 1} ${plural(sessions.length - 1, "раз", "раза", "раз")}` });
+        ? { tone: "info", icon: "switch", text: `сменил устройство (${sessions.map(shortBrowser).join(" → ")})` }
+        : { tone: "info", icon: "repeat", text: `переподключался ${sessions.length - 1} ${plural(sessions.length - 1, "раз", "раза", "раз")}` });
     }
 
-    if (!unknown(mic) && /стерео|stereo|mixer|микшер/i.test(mic)) items.push({ tone: "bad", text: "🎤 стереомикшер вместо микрофона" });
-    else if (micStatus === "off") items.push({ tone: "bad", text: "🎤 микрофон отключён" });
-    else if (unknown(mic)) items.push({ tone: "warn", text: "🎤 микрофон не определён" });
+    if (!unknown(mic) && /стерео|stereo|mixer|микшер/i.test(mic)) items.push({ tone: "bad", icon: "microphone", text: "стереомикшер вместо микрофона" });
+    else if (micStatus === "off") items.push({ tone: "bad", icon: "microphone-off", text: "микрофон отключён" });
+    else if (unknown(mic)) items.push({ tone: "warn", icon: "microphone", text: "микрофон не определён" });
 
-    if (unknown(camera)) items.push({ tone: "warn", text: "📷 камера не определена" });
-    else if (cameraStatus === "off") items.push({ tone: "muted", text: "📷 камера выключена" });
+    if (unknown(camera)) items.push({ tone: "warn", icon: "camera", text: "камера не определена" });
+    else if (cameraStatus === "off") items.push({ tone: "muted", icon: "camera-off", text: "камера выключена" });
 
     if (!items.some(item => item.tone === "bad" || item.tone === "warn")) {
-      items.unshift({ tone: "ok", text: "✅ Проблем не найдено" });
+      items.unshift({ tone: "ok", icon: "check-circle", text: "Проблем не найдено" });
     }
     return items;
   }
 
   function deviceIcon(session) {
-    return /android|ios|iphone|ipad/i.test(`${session.os} ${session.browser}`) ? "📱" : "💻";
+    return /android|ios|iphone|ipad/i.test(`${session.os} ${session.browser}`) ? "smartphone" : "monitor";
   }
 
   function addSessionsSection(card, user) {
@@ -3219,14 +3887,16 @@ async function runDiagnostics() {
           if (Number.isFinite(gap) && gap > 0) parts.push(`перерыв ${gap} мин`);
           if (Number.isFinite(gap) && gap <= 0) parts.push("переподключение без перерыва");
           if (changed) parts.push("смена устройства/браузера");
-          list.append(el("li", "session-gap", `⏸ ${parts.join(" · ")}`));
+          const gapItem = el("li", "session-gap");
+          gapItem.append(svgIcon("pause", 13), document.createTextNode(parts.join(" · ")));
+          list.append(gapItem);
         }
       }
 
       const item = el("li", "session");
       const head = el("div", "session-head");
       head.append(
-        el("span", "session-device", `${deviceIcon(session)} ${session.browser}`),
+        iconLabel(deviceIcon(session), session.browser, "session-device", 15),
         el("span", "session-time", `${session.start || "?"} → ${session.end || "?"}`)
       );
       item.append(head);
@@ -3262,7 +3932,7 @@ async function runDiagnostics() {
       if (count) {
         const line = el("div", "webrtc-line has");
         line.append(
-          el("span", "webrtc-line-label", "⚠️ Проблемы WebRTC:"),
+          iconLabel("warn", "Проблемы WebRTC:", "webrtc-line-label", 14),
           el("strong", "webrtc-line-count", String(count))
         );
         if (range) line.append(el("span", "webrtc-line-range", `· ${range}`));
@@ -3334,7 +4004,8 @@ async function runDiagnostics() {
     const historyHeading = el("div");
     historyHeading.append(el("h2", "history-title", titleText), el("p", "history-subtitle", `${ROLE_NAME[user.role]} · ID: ${user.id}`));
 
-    const close = el("button", "history-close", "❌");
+    const close = el("button", "history-close");
+    close.append(svgIcon("close"));
     close.type = "button";
     close.title = "Закрыть историю";
     close.setAttribute("aria-label", "Закрыть историю");
@@ -3441,13 +4112,18 @@ async function runDiagnostics() {
   function hardwareChip(icon, name, status, tone, title) {
     const chip = el("span", `hw-chip ${tone}`.trim());
     chip.title = title;
-    chip.append(el("span", "hw-icon", icon), el("span", "hw-name", name));
+    const iconBox = el("span", "hw-icon");
+    iconBox.append(UI_ICONS[icon] ? svgIcon(icon, 15) : document.createTextNode(icon));
+    chip.append(iconBox, el("span", "hw-name", name));
     if (status) chip.append(el("span", "hw-status", status));
     return chip;
   }
 
   function renderCard(user) {
-    const card = el("article", "card");
+    const items = verdictItems(user);
+    const severity = items.some(item => item.tone === "bad") ? "bad"
+      : items.some(item => item.tone === "warn") ? "warn" : "ok";
+    const card = el("article", `card sev-${severity}`);
 
     // Шапка: роль + ID слева, истории иконками справа (п. 6)
     const cardHead = el("div", "card-head");
@@ -3464,7 +4140,7 @@ async function runDiagnostics() {
 
     // Итог одной строкой (п. 1)
     const verdict = el("div", "verdict");
-    for (const item of verdictItems(user)) verdict.append(el("span", `verdict-chip ${item.tone}`, item.text));
+    for (const item of items) verdict.append(iconLabel(item.icon, item.text, `verdict-chip ${item.tone}`, 14));
     card.append(verdict);
 
     addSessionsSection(card, user);
@@ -3496,9 +4172,9 @@ async function runDiagnostics() {
 
     const hwRow = el("div", "hw-row");
     hwRow.append(
-      hardwareChip("🎥", cameraName, cameraStatus, unknown(user.devices.camera) ? "warn" : user.devices.cameraStatus === "on" ? "good" : "", camera.text),
-      hardwareChip("🎤", micName, micState, micTone, micName),
-      hardwareChip("🎛", audio === "—" && video === "—" ? "кодеки не определены" : `${audio} / ${video}`, "", "",
+      hardwareChip(user.devices.cameraStatus === "off" ? "camera-off" : "camera", cameraName, cameraStatus, unknown(user.devices.camera) ? "warn" : user.devices.cameraStatus === "on" ? "good" : "", camera.text),
+      hardwareChip(micStatus === "off" ? "microphone-off" : "microphone", micName, micState, micTone, micName),
+      hardwareChip("codecs", audio === "—" && video === "—" ? "кодеки не определены" : `${audio} / ${video}`, "", "",
         `Последние кодеки — аудио: ${audio}, видео: ${video}`)
     );
     hw.append(hwRow);
@@ -3589,8 +4265,8 @@ async function runDiagnostics() {
     grid.replaceChildren(...visible.map(renderCard));
   }
 
-  function metric(label, value, title = "") {
-    const result = el("div", "metric");
+  function metric(label, value, title = "", tone = "") {
+    const result = el("div", `metric ${tone}`.trim());
     if (title) result.title = title;
     result.append(el("strong", "", String(value)), document.createTextNode(label));
     return result;
@@ -3612,9 +4288,9 @@ async function runDiagnostics() {
 
     summary.replaceChildren(
       metric(plural(users.length, "участник", "участника", "участников"), users.length),
-      ...(events ? [metric(plural(events, "событие", "события", "событий"), events)] : []),
+      ...(events ? [metric(plural(events, "событие", "события", "событий"), events, "", "bad")] : []),
       ...(webrtc ? [metric(`${plural(webrtc, "сбой", "сбоя", "сбоев")} WebRTC`, webrtc,
-        "Записей «Зафиксированы проблемы WebRTC» у всех участников")] : []),
+        "Записей «Зафиксированы проблемы WebRTC» у всех участников", "warn")] : []),
       ...(platforms ? [metric(plural(platforms, "запись о платформе", "записи о платформе", "записей о платформе"), platforms)] : []),
       search
     );
@@ -3622,9 +4298,93 @@ async function runDiagnostics() {
     notice.textContent = "История показывает записи журнала, а не причину изменения состояния устройства.";
   }
 
+  function skeletonCards(count = 2) {
+    return Array.from({ length: count }, () => {
+      const card = el("div", "card skeleton");
+      card.setAttribute("aria-hidden", "true");
+      card.append(el("div", "sk sk-title"), el("div", "sk sk-line"), el("div", "sk sk-line short"), el("div", "sk sk-block"));
+      return card;
+    });
+  }
+
+  // Краткий текстовый отчёт: удобно вставить в чат или Jira
+  function reportText() {
+    const bare = text => clean(String(text ?? "").replace(/^[^\p{L}\p{N}]+/u, ""));
+    const cut = (text, max = 220) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+    const state = { on: "включена", off: "выключена" };
+    const lines = [`Диагностика WebRTC · ${new Date().toLocaleString("ru-RU")}`];
+
+    for (const user of users) {
+      const { mic, micStatus, camera, cameraStatus } = user.devices;
+      lines.push("", `${ROLE_NAME[user.role]} · ID ${user.id}`);
+      lines.push(`  Итог: ${verdictItems(user).map(item => bare(item.text)).join("; ")}`);
+
+      for (const session of user.sessions || []) {
+        lines.push(`  Подключение: ${session.browser || "браузер"}${session.os ? ` (${session.os})` : ""} · ${session.start || "?"} → ${session.end || "?"}`);
+      }
+
+      lines.push(`  Камера: ${unknown(camera) ? "не определена" : `${shortDevice(camera)} · ${state[cameraStatus] || "статус неизвестен"}`}`);
+      lines.push(`  Микрофон: ${unknown(mic) ? "не определён" : `${shortDevice(mic)} · ${micStatus === "on" ? "включён" : micStatus === "off" ? "отключён" : "статус неизвестен"}`}`);
+      lines.push(`  Кодеки: аудио ${unknown(user.codecs.audio) ? "—" : user.codecs.audio}, видео ${unknown(user.codecs.video) ? "—" : user.codecs.video}`);
+
+      const problems = webrtcProblemsSummary(user);
+      if (problems.count) lines.push(`  Проблемы WebRTC: ${problems.count}${problems.range ? ` (${problems.range})` : ""}`);
+
+      if (user.errors.length) {
+        lines.push(`  События подключения (${user.errors.length}):`);
+        const sorted = [...user.errors].sort((a, b) => compareByTime(a, b, false));
+        for (const entry of sorted.slice(0, 15)) lines.push(`    • ${cut(clean(entry.text))}`);
+        if (sorted.length > 15) lines.push(`    … и ещё ${sorted.length - 15}`);
+      }
+
+      for (const entry of user.bannedServers || []) {
+        lines.push(`  Заблокированные серверы (${entry.time}): ${entry.servers.join(", ")}`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+      document.body.append(area);
+      area.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch { /* буфер недоступен */ }
+      area.remove();
+      return ok;
+    }
+  }
+
+  let copyTimer = 0;
+  copyButton.addEventListener("click", async () => {
+    if (!users.length) return;
+    const ok = await copyText(reportText());
+    if (signal.aborted) return;
+    const label = copyButton.querySelector(".btn-label");
+    copyButton.replaceChildren(svgIcon(ok ? "check" : "copy"), label);
+    label.textContent = ok ? "Скопировано" : "Не удалось";
+    copyButton.classList.toggle("is-done", ok);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      label.textContent = "Копировать";
+      copyButton.replaceChildren(svgIcon("copy"), label);
+      copyButton.classList.remove("is-done");
+    }, 1800);
+  }, { signal });
+  signal.addEventListener("abort", () => clearTimeout(copyTimer));
+
   async function refresh() {
     refreshButton.disabled = true;
+    refreshButton.classList.add("is-loading");
     notice.textContent = "Считываем журнал…";
+    // Пока данных нет вообще — вместо пустоты показываем скелетон карточек
+    if (!users.length) grid.replaceChildren(...skeletonCards());
     try {
       const result = await collect();
       if (signal.aborted) return;
@@ -3632,13 +4392,23 @@ async function runDiagnostics() {
       activeHistory?.remove();
       activeHistory = null;
       render();
+      copyButton.disabled = !users.length;
+      subtitle.textContent = `Обновлено в ${new Date().toLocaleTimeString("ru-RU")}`;
+      // Анимация появления — только при чтении журнала, не при поиске и сортировке
+      grid.classList.add("enter");
+      setTimeout(() => grid.classList.remove("enter"), 700);
     } catch (error) {
       if (!signal.aborted) {
         notice.textContent = `Не удалось прочитать журнал: ${error.message}`;
+        subtitle.textContent = "Не удалось прочитать журнал";
+        if (!users.length) renderGrid();
         console.error("Диагностика WebRTC:", error);
       }
     } finally {
-      if (!signal.aborted) refreshButton.disabled = false;
+      if (!signal.aborted) {
+        refreshButton.disabled = false;
+        refreshButton.classList.remove("is-loading");
+      }
     }
   }
 
@@ -3684,6 +4454,30 @@ async function runDiagnostics() {
       activeHistory = null;
     } else {
       destroy();
+    }
+  }, { signal });
+
+  // Tab/Shift+Tab ходят по кругу внутри окна (или окна истории поверх него)
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Tab") return;
+    const scope = activeHistory || panel;
+    const focusable = [...scope.querySelectorAll("button, input")]
+      .filter(node => !node.disabled && !node.hidden && node.getClientRects().length);
+    if (!focusable.length) return;
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const current = shadow.activeElement;
+
+    if (!current || !scope.contains(current) || current === panel) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    } else if (event.shiftKey && current === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && current === last) {
+      event.preventDefault();
+      first.focus();
     }
   }, { signal });
 
