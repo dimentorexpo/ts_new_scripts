@@ -523,6 +523,13 @@ function hydratePriorityImages(rootEl) {
     });
 }
 
+// Экранирование для вставки в innerHTML (раньше использовалась addsEsc из Addstat.js, которой в этом контексте нет)
+function jiraEsc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[ch]);
+}
+
 function formatIssue(item, currentNumber, issueKey, searchText, currentpic, currentIds) {
     const processedItem = replaceItem(item);
     // highlightSearchText экранирует сам, но при пустом searchText возвращает
@@ -537,14 +544,14 @@ function formatIssue(item, currentNumber, issueKey, searchText, currentpic, curr
     const heartTitle = isAlreadyFav ? "Удалить из избранного" : "В избранное";
 
     return `
-        <div class="jiras-glass-issue-row" data-id="${addsEsc(currentIds)}" data-issue-key="${addsEsc(issueKey)}">
-            <span class="newcount" title="Репорты">${addsEsc(currentNumber || 0)}</span>
-            <img class="jiras-priority-img" data-src="${addsEsc(currentpic)}" title="Приоритет">
+        <div class="jiras-glass-issue-row" data-id="${jiraEsc(currentIds)}" data-issue-key="${jiraEsc(issueKey)}">
+            <span class="newcount" title="Репорты">${jiraEsc(currentNumber || 0)}</span>
+            <img class="jiras-priority-img" data-src="${jiraEsc(currentpic)}" title="Приоритет">
             <span class="jiraissues jiras-glass-icon-btn jiras-btn-chat" title="Отправить в чат">${jIco('chat')}</span>
             <span class="refreshissues jiras-glass-icon-btn jiras-btn-plus" title="Увеличить Support Tab">+1</span>
             <span name="addtofavourites" class="jiras-glass-icon-btn jiras-btn-heart${isAlreadyFav ? ' is-fav' : ''}" title="${heartTitle}">${jIco('heart')}</span>
-            <a name="buglinks" href="https://jira.skyeng.link/browse/${addsEsc(issueKey)}" target="_blank">${temporarka}</a>
-            <span name="issueIds" style="display:none">${addsEsc(currentIds)}</span>
+            <a name="buglinks" href="https://jira.skyeng.link/browse/${jiraEsc(issueKey)}" target="_blank">${temporarka}</a>
+            <span name="issueIds" style="display:none">${jiraEsc(currentIds)}</span>
         </div>
     `;
 }
@@ -607,9 +614,9 @@ function renderFavorites() {
         } catch { /* битый href — остаётся заглушка */ }
 
         return `
-        <div class="jiras-glass-issue-row" data-id="${addsEsc(fav.id)}">
-            <span class="newcount" title="Репорты">${addsEsc(fav.num)}</span>
-            <a href="${addsEsc(safeHref)}" target="_blank">${sanitizeHTML(fav.html)}</a>
+        <div class="jiras-glass-issue-row" data-id="${jiraEsc(fav.id)}">
+            <span class="newcount" title="Репорты">${jiraEsc(fav.num)}</span>
+            <a href="${jiraEsc(safeHref)}" target="_blank">${sanitizeHTML(fav.html)}</a>
             <div class="jiras-row-actions">
                 <span name="addtonotesbug" class="jiras-glass-icon-btn jiras-btn-chat" title="В чат">${jIco('chat')}</span>
                 <span name="increasecount" class="jiras-glass-icon-btn jiras-btn-plus" title="Увеличить Tab">+1</span>
