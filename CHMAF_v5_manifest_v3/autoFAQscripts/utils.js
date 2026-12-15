@@ -2672,7 +2672,9 @@ async function fetchGasJson(url, timeoutMs = 15_000) {
         } catch (error) {
             directError = error;
 
-            if (controller.signal.aborted) {
+            // Прямой запрос мог зависнуть (GAS режется сетью/прокси) — это не конец:
+            // background-запрос идёт другим путём. Выходим только при глобальной отмене.
+            if (globalSignal?.aborted) {
                 throw new Error(
                     'Таймаут загрузки шаблонов'
                 );

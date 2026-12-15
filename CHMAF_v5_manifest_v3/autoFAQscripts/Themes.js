@@ -599,18 +599,40 @@ document.getElementById('backtomenu').addEventListener('click', e => {
     e.target.style.display = 'none';
 });
 
+const THEMES_CACHE_KEY = 'chmafThemesCache:';
+
 async function getTextThemes(appThemes) {
+    const cacheKey = THEMES_CACHE_KEY + appThemes;
+    let cached = null;
     try {
-        const rth = await fetchGasJson(appThemes);
-        if (!rth || !Array.isArray(rth.result)) throw new Error('В ответе GAS нет массива result — проверь адрес деплоя: ' + appThemes);
-        tableth = rth.result;
-        console.log(`[ChMAF] Темы загружены: ${tableth.length} строк`);
+        cached = (await chrome.storage.local.get(cacheKey))?.[cacheKey]?.rows || null;
+    } catch { /* нет доступа к storage — работаем без кэша */ }
+
+    // Есть кэш — показываем сразу, свежие данные подтягиваем в фоне
+    if (Array.isArray(cached) && cached.length) {
+        tableth = cached;
         refreshThemesBtns();
-        return true;
-    } catch (e) {
-        console.error('[ChMAF] Failed to fetch themes:', e);
-        return false;
     }
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+            const rth = await fetchGasJson(appThemes, 20_000);
+            if (!rth || !Array.isArray(rth.result) || !rth.result.length) throw new Error('В ответе GAS нет массива result — проверь адрес деплоя: ' + appThemes);
+            const changed = JSON.stringify(rth.result) !== JSON.stringify(cached);
+            tableth = rth.result;
+            console.log(`[ChMAF] Темы загружены: ${tableth.length} строк`);
+            if (changed) {
+                refreshThemesBtns();
+                try { await chrome.storage.local.set({ [cacheKey]: { ts: Date.now(), rows: tableth } }); } catch { /* ignore */ }
+            }
+            return true;
+        } catch (e) {
+            console.warn(`[ChMAF] Темы: попытка ${attempt}/3 не удалась:`, e);
+            if (attempt < 3) await new Promise(r => setTimeout(r, 1500 * attempt));
+        }
+    }
+    console.error('[ChMAF] Failed to fetch themes' + (cached ? ' — используется кэш' : ''));
+    return !!cached;
 }
 
 function refreshThemesBtns() {
