@@ -389,6 +389,28 @@ var win_UsersInfo = `
 // Кнопка «Взять запрос» и индикатор урока
 // ============================================================
 
+/** Внедряет в документ (iframe AutoFAQ) CSS анимированной кнопки «Взять запрос». */
+function ensureTakeRequestStyle(doc) {
+    if (!doc || !doc.head || doc.getElementById('chmaf-take-style')) return;
+    const B = 'button[class*="Operator_TakeRequestButton"].chmaf-take-hot';
+    const style = doc.createElement('style');
+    style.id = 'chmaf-take-style';
+    style.textContent = `
+@keyframes chmafFlow{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+@keyframes chmafGlow{0%,100%{box-shadow:0 0 0 0 rgba(243,71,35,.55),0 4px 14px rgba(243,71,35,.35)}50%{box-shadow:0 0 0 7px rgba(243,71,35,0),0 6px 22px rgba(221,36,118,.55)}}
+@keyframes chmafSweep{0%{left:-70%}60%,100%{left:140%}}
+@keyframes chmafDot{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.6);opacity:.5}}
+${B}{position:relative;overflow:hidden;border:0 !important;color:#fff !important;font-weight:700;letter-spacing:.2px;opacity:1 !important;
+background:linear-gradient(115deg,#ff512f,#f34723 30%,#dd2476 60%,#ff8a00 90%) !important;background-size:300% 100% !important;
+animation:chmafFlow 4s ease infinite,chmafGlow 1.7s ease-in-out infinite;transition:transform .15s ease,filter .2s ease;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+${B}::before{content:"";position:absolute;top:0;left:-70%;width:45%;height:100%;pointer-events:none;background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);transform:skewX(-20deg);animation:chmafSweep 2.6s ease-in-out infinite}
+${B}::after{content:"";display:inline-block;width:8px;height:8px;margin-left:8px;border-radius:50%;background:#fff;vertical-align:middle;animation:chmafDot 1.2s ease-in-out infinite}
+${B}:hover{transform:translateY(-1px) scale(1.03);filter:brightness(1.12)}
+${B}:active{transform:scale(.98)}
+@media (prefers-reduced-motion:reduce){${B},${B}::before,${B}::after{animation:none}}`;
+    doc.head.appendChild(style);
+}
+
 /** Красит кнопку взятия запроса при наличии входящих. */
 function requestsRed(taketaskElement) {
     if (!taketaskElement) return;
@@ -400,10 +422,15 @@ function requestsRed(taketaskElement) {
     const doc = taketaskElement.ownerDocument;
     const isDark = !!(doc.getElementById('chmaf-bg-iframe') || document.getElementById('chmaf-bg-main'));
 
+    ensureTakeRequestStyle(doc);
+
     if (hasRequests) {
-        taketaskElement.style.setProperty('background', '#F34723', 'important');
-        taketaskElement.style.setProperty('color', '#ffffff', 'important');
+        // Анимированный градиент вместо плоской красной заливки (стили — ensureTakeRequestStyle)
+        taketaskElement.style.removeProperty('background');
+        taketaskElement.style.removeProperty('color');
+        taketaskElement.classList.add('chmaf-take-hot');
     } else {
+        taketaskElement.classList.remove('chmaf-take-hot');
         taketaskElement.style.removeProperty('background');
         taketaskElement.style.removeProperty('color');
 
