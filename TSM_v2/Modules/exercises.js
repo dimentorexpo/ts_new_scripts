@@ -7,19 +7,34 @@ const EMPHASIS_ICONS = { writing: tsmIcon("pencil", 12), pronunciation: tsmIcon(
 /* ---------- Разметка окон ---------- */
 
 const identityStripHTML = (suffix) => `
-<div class="tsm-info-panel">
-    <div class="tsm-info-row">
-        <span class="tsm-chip tsm-chip-person" id="studname${suffix}"></span>
-        <select class="tsm-select tsm-select-student tsm-hidden" id="studselect${suffix}" title="Выбор ученика"></select>
-        <span class="tsm-chip" id="studserviceid${suffix}" title="ID услуги"></span>
-        <span class="tsm-chip" id="studid${suffix}" title="ID ученика"></span>
-        ${suffix ? `<span class="tsm-chip" id="groupid${suffix}" title="ID группы"></span>` : ""}
-        <span class="tsm-info-divider" aria-hidden="true"></span>
-        <span class="tsm-chip tsm-chip-person tsm-chip-teacher" id="teachname${suffix}"></span>
-        <span class="tsm-chip" id="teachdid${suffix}" title="ID преподавателя"></span>
-        ${suffix ? `<span class="tsm-chip tsm-chip-status" id="RoomStatus"></span>
-        <span class="tsm-chip tsm-chip-violet tsm-hidden" id="variantIdComplectChip">variantId <span id="variantIdValue"></span></span>` : ""}
+<div class="tsm-id-panel">
+    <div class="tsm-id-grid">
+        <section class="tsm-id-card" aria-label="Ученик">
+            <div class="tsm-id-top">
+                <span class="tsm-ident-badge tsm-ident-badge-student">${tsmIcon("grad", 15)}Ученик</span>
+                <span class="tsm-id-name" id="studname${suffix}"></span>
+                <select class="tsm-select tsm-select-student tsm-hidden" id="studselect${suffix}" title="Выбор ученика"></select>
+            </div>
+            <div class="tsm-id-fields">
+                <span class="tsm-id-field" id="studserviceid${suffix}" data-icon="package" title="ID услуги"></span>
+                <span class="tsm-id-field" id="studid${suffix}" data-icon="hash" title="ID ученика"></span>
+                ${suffix ? `<span class="tsm-id-field" id="groupid${suffix}" data-icon="users" title="ID группы"></span>` : ""}
+            </div>
+        </section>
+        <section class="tsm-id-card tsm-id-card-teacher" aria-label="Преподаватель">
+            <div class="tsm-id-top">
+                <span class="tsm-ident-badge tsm-ident-badge-teacher">${tsmIcon("monitor", 15)}Преподаватель</span>
+                <span class="tsm-id-name" id="teachname${suffix}"></span>
+            </div>
+            <div class="tsm-id-fields">
+                <span class="tsm-id-field" id="teachdid${suffix}" data-icon="hash" title="ID преподавателя"></span>
+            </div>
+        </section>
     </div>
+    ${suffix ? `<div class="tsm-id-meta">
+        <span class="tsm-id-status" id="RoomStatus"></span>
+        <span class="tsm-id-variant tsm-hidden" id="variantIdComplectChip" title="variantId комплекта">${tsmIcon("layers", 14)}<span class="tsm-chip-label">variantId</span><span id="variantIdValue"></span></span>
+    </div>` : ""}
 </div>`;
 
 const win_kidsExercises = `
@@ -183,7 +198,8 @@ function setChip(elementId, label, value, copyable = true) {
         return;
     }
     el.classList.remove("tsm-hidden");
-    el.innerHTML = `<span class="tsm-chip-label">${escapeHTML(label)}</span>${escapeHTML(value)}`;
+    const icon = el.dataset.icon ? tsmIcon(el.dataset.icon, 14) : "";
+    el.innerHTML = `${icon}<span class="tsm-chip-label">${escapeHTML(label)}</span>${escapeHTML(value)}`;
     if (copyable) markCopyable(el, String(value));
 }
 
