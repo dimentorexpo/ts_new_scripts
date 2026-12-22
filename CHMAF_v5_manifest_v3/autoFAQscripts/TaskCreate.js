@@ -185,6 +185,39 @@ const glassStylesTask = `
 </style>
 `;
 
+// Иконки окна задачи (stroke = currentColor)
+const TASK_ICON = Object.fromEntries(Object.entries({
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    task: '<rect x="5" y="4" width="14" height="17" rx="2.5"/><path d="M9 4.500V3h6v1.500M9 11l2 2 4-4M9 17h6"/>',
+    refresh: '<path d="M20 11a8 8 0 00-14.900-3M4 4v4h4M4 13a8 8 0 0014.900 3M20 20v-4h-4"/>',
+    broom: '<path d="M7 21h10M5.500 13.500l7-7a2 2 0 012.800 0l3.200 3.200a2 2 0 010 2.800L11 20H8l-2.500-2.500a2 2 0 010-4zM9 11l5 5"/>',
+    chat: '<path d="M4 5h16v11H11l-4.500 4V16H4z"/>',
+    team: '<circle cx="9" cy="8" r="3.500"/><path d="M2.500 20a6.500 6.500 0 0113 0M16 4.800a3.500 3.500 0 010 6.400M18 14a6.500 6.500 0 013.500 6"/>',
+    ticket: '<path d="M4 7h16v3.500a1.500 1.500 0 000 3V17H4v-3.500a1.500 1.500 0 000-3zM14 7v10"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4.500 21a7.500 7.500 0 0115 0"/>',
+    search: '<circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.200-4.200"/>',
+    send: '<path d="M21 3L10.500 13.500M21 3l-6.500 18-4-7.500L3 9.500z"/>',
+    loader: '<path d="M12 3a9 9 0 109 9"/>',
+    teacher: '<path d="M12 2.500c-5 0-8.300 3.400-8.300 7.800 0 4.700 3.900 9.600 8.300 11.200 4.400-1.600 8.300-6.500 8.300-11.200 0-4.400-3.300-7.800-8.300-7.800z"/><path fill="currentColor" stroke-width="1.200" d="M6.600 10.300c2.300-.2 4.100 1.300 4.100 3.700-2.300.3-4.200-1.200-4.100-3.700zM17.400 10.300c-2.300-.2-4.100 1.300-4.100 3.700 2.300.3 4.200-1.200 4.100-3.700z"/><path d="M10.700 17.700h2.600"/>',
+    student: '<path fill="currentColor" fill-opacity=".28" d="M12 1.800L2.500 5.800 12 9.800l9.500-4z"/><path d="M7 8v3.200a5 5 0 0010 0V8M4 6.600v5.200M3 22c.5-3.600 3-5.300 5.600-5.600L12 19l3.400-2.600c2.600.3 5.100 2 5.600 5.600"/>',
+    arrow: '<path d="M4 12h15M13 6l6 6-6 6"/>',
+    silent: '<path d="M4 5h16v11H11l-4.500 4V16H4zM9.500 8l5 5M14.500 8l-5 5"/>',
+    callOut: '<path d="M5 4h4l2 5-2.500 1.500a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2zM15 9l6-6M16 3h5v5"/>',
+    calendar: '<rect x="3.500" y="5" width="17" height="15.500" rx="2.500"/><path d="M3.500 10h17M8 3v4M16 3v4M8 14h3M8 17h6"/>',
+    crisis: '<path d="M12 3.500L22 20.500H2zM12 10v5M12 17.800h.01"/>',
+    bug: '<rect x="7.500" y="8" width="9" height="12" rx="4.500"/><path d="M9 8a3 3 0 016 0M12 12v8M3.500 9.500l4 2M20.500 9.500l-4 2M3 15h4.500M21 15h-4.500M4 20.500l4-2.500M20 20.500l-4-2.500"/>',
+    low: '<path d="M6 9l6 6 6-6"/>',
+    high: '<path d="M6 15l6-6 6 6"/>',
+    highest: '<path d="M6 12l6-6 6 6M6 19l6-6 6 6"/>',
+    take: '<path d="M4 12h12M11 7l5 5-5 5M20 5v14"/>',
+    check: '<path d="M5 12.500l4.500 4.500L19 7"/>',
+    box: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/>',
+    phone: '<path d="M5 4h4l2 5-2.500 1.500a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2z"/>',
+    phoneOff: '<path d="M5 4h4l2 5-2.500 1.500a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2zM15 4l5 5M20 4l-5 5"/>'
+}).map(([name, body]) => [name, `<svg class="task-i" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`]));
+// Кто обратился и кому звонить: преподаватель — фиолетовый инопланетянин, ученик — зелёный в шапочке — одинаково во всём окне
+const TASK_WHO = { t: `<i class="who-t">${TASK_ICON.teacher}</i>`, s: `<i class="who-s">${TASK_ICON.student}</i>`, to: `<i class="who-to">${TASK_ICON.arrow}</i>`, no: `<i class="who-no">${TASK_ICON.silent}</i>` };
+
 var win_taskform = `
     ${glassStylesTask}
     <style>
@@ -317,99 +350,198 @@ var win_taskform = `
         #AF_Createtask .srv-card .movetoservid-btn:hover { opacity: 1; transform: scale(1.1); }
         #AF_Createtask .srv-card-body { line-height: 1.55; color: var(--text-secondary); }
         #AF_Createtask .srv-card-body b { color: #fff; font-family: 'JetBrains Mono', ui-monospace, monospace; }
+        /* ===== Компоновка ===== */
+        .task-layout { position: relative; width: 440px; }
+        .glass-panel-task { font-family: Inter, "Segoe UI", Roboto, Arial, sans-serif; }
+        #AF_Createtask .task-i { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+        #AF_Createtask .task-main { position: relative; z-index: 2; width: 100%; max-height: calc(100dvh - 16px); overflow: auto; }
+        #AF_Createtask [hidden] { display: none !important; }
+        #AF_Createtask .task-title { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+        #AF_Createtask .task-title .task-i { color: #a9c0ff; }
+        #AF_Createtask #refreshhashcreateform { color: #34d399; }
+        #AF_Createtask #clearcreateform { color: #fb923c; }
+        #AF_Createtask #clearcreateform.is-armed { width: auto; padding: 0 10px !important; color: #ffc6d0; background: rgba(255, 116, 140, .16); border-color: rgba(255, 116, 140, .55); font-size: 12.5px; }
+        #AF_Createtask .status-badge-task { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+        #AF_Createtask .status-badge-task[data-state="on"] { color: #fca5a5; background: rgba(220, 20, 60, .15); border-color: rgba(220, 20, 60, .45); }
+        #AF_Createtask .status-badge-task[data-state="off"] { color: #86efac; background: rgba(69, 199, 52, .12); border-color: rgba(69, 199, 52, .35); }
+
+        #AF_Createtask .task-banner { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 8px 8px 8px 12px; color: #fde08a; background: rgba(245, 158, 11, .12); border: 1px solid rgba(245, 158, 11, .34); border-radius: 10px; font-size: 13px; line-height: 1.4; }
+        #AF_Createtask .task-banner .glass-btn-task { flex: none; margin-left: auto; min-height: 30px; }
+
+        /* ===== Пресеты: цвет — приоритет ===== */
+        #AF_Createtask .task-presets { display: grid; grid-template-columns: repeat(12, 1fr); gap: 7px; margin-bottom: 14px; }
+        #AF_Createtask .task-presets .glass-btn-task { --p: 146, 175, 255; grid-column: span 3; min-width: 0; padding: 0 6px; color: rgb(var(--p)); background: rgba(var(--p), .1); border: 1px solid rgba(var(--p), .3); font-size: 13px; }
+        #AF_Createtask .task-presets .is-wide { grid-column: span 6; }
+        #AF_Createtask .task-presets .is-third { grid-column: span 4; }
+        #AF_Createtask .task-presets .preset-btn-critical { --p: 252, 165, 165; min-height: 40px; font-size: 14px; font-weight: 700; }
+        #AF_Createtask .task-presets .preset-btn-low { --p: 134, 239, 172; }
+        #AF_Createtask .task-presets .glass-btn-task:hover { background: rgba(var(--p), .2); border-color: rgba(var(--p), .6); }
+        #AF_Createtask .task-presets .glass-btn-task.is-active { color: #fff; background: rgba(var(--p), .34); border-color: rgb(var(--p)); }
+
+        #AF_Createtask .task-presets .preset-btn-critical { flex-direction: column; gap: 3px; min-height: 56px; line-height: 1.15; }
+        #AF_Createtask .who { display: inline-flex; align-items: center; gap: 4px; }
+        #AF_Createtask .who i { display: flex; font-style: normal; }
+        #AF_Createtask .who .task-i { width: 23px; height: 23px; }
+        #AF_Createtask #highteachertc .task-i { width: 19px; height: 19px; color: #a78bfa; }
+        #AF_Createtask .who-t { color: #a78bfa; }
+        #AF_Createtask .who-s { color: #34d399; }
+        #AF_Createtask .who-no { color: #fb7185; }
+        #AF_Createtask .who-to { color: #a6b4cb; }
+        #AF_Createtask .who .who-to .task-i { width: 14px; height: 14px; stroke-width: 2.2; }
+        #AF_Createtask .task-presets :is(.is-wide, .is-third) .task-i { width: 16px; height: 16px; }
+        #AF_Createtask .task-prio button { display: flex; align-items: center; justify-content: center; gap: 5px; }
+        #AF_Createtask .task-prio .task-i { width: 15px; height: 15px; color: rgb(var(--p)); stroke-width: 2.4; }
+        #AF_Createtask .task-prio [aria-pressed="true"] .task-i { color: #fff; }
+        #AF_Createtask .srv-actions .task-i { width: 15px; height: 15px; }
+
+        /* ===== Поля ===== */
+        #AF_Createtask .task-form { display: flex; flex-direction: column; gap: 8px; }
+        #AF_Createtask .task-field { position: relative; display: block; flex: 1; min-width: 0; }
+        #AF_Createtask .task-field > .task-i { position: absolute; left: 11px; top: 50%; color: #7d8ca6; transform: translateY(-50%); pointer-events: none; }
+        #AF_Createtask .task-field > :is(input, select) { padding-left: 36px; text-overflow: ellipsis; }
+        #AF_Createtask .task-ids { display: flex; gap: 8px; }
+        #AF_Createtask #chathashlnk { height: 30px; color: #a6b4cb; background: transparent; border-color: transparent; font-size: 12.5px; }
+        #AF_Createtask .task-field:has(#chathashlnk) { margin: -6px 0 -4px; }
+        #AF_Createtask .is-missing { border-color: #fb7185 !important; background: rgba(251, 113, 133, .09) !important; }
+
+        #AF_Createtask .task-prio { display: flex; gap: 4px; padding: 4px; background: #0d1625; border: 1px solid #3a4961; border-radius: 10px; }
+        #AF_Createtask .task-prio button { flex: 1; height: 28px; padding: 0; color: #a6b4cb; background: transparent; border: 1px solid transparent; border-radius: 7px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color .16s, color .16s; }
+        #AF_Createtask .task-prio button:hover { color: #fff; background: #1b283c; }
+        #AF_Createtask .task-prio button[aria-pressed="true"] { color: #fff; background: rgba(var(--p), .32); border-color: rgba(var(--p), .7); }
+        #AF_Createtask .task-prio [data-prio="low"] { --p: 74, 222, 128; }
+        #AF_Createtask .task-prio [data-prio="high"] { --p: 130, 159, 255; }
+        #AF_Createtask .task-prio [data-prio="highest"] { --p: 248, 113, 113; }
+
+        #AF_Createtask .glass-textarea-task { min-height: 104px; font-size: 14px; }
+        #AF_Createtask .task-status { padding: 9px 12px; color: #fecaca; background: rgba(220, 20, 60, .12); border: 1px solid rgba(248, 113, 113, .4); border-radius: 10px; font-size: 13px; line-height: 1.5; }
+        #AF_Createtask .submit-btn { gap: 9px; margin-top: 0 !important; }
+        #AF_Createtask .submit-btn:disabled { opacity: .65; cursor: wait; }
+        #AF_Createtask .is-busy .task-i, #AF_Createtask .task-spin { animation: taskSpin 1s linear infinite; }
+        @keyframes taskSpin { to { transform: rotate(360deg); } }
+
+        #AF_Createtask .task-notes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-top: 4px; padding-top: 10px; border-top: 1px solid #263349; }
+        #AF_Createtask .task-notes > span { grid-column: 1 / -1; color: #94a3b8; font-size: 12.5px; }
+        #AF_Createtask .task-notes .glass-btn-task { min-width: 0; min-height: 32px; padding: 0 6px; }
+
+        /* ===== Услуги ===== */
+        #AF_Createtask #servicehelper { position: absolute; top: 0; left: -330px; z-index: 1; display: flex; flex-direction: column; gap: 10px; width: 320px; max-height: min(640px, calc(100dvh - 24px)); overflow-y: auto; padding: 14px; }
+        #AF_Createtask .task-layout.is-right #servicehelper { left: auto; right: -330px; }
+        #AF_Createtask .task-call { display: flex; align-items: center; gap: 9px; padding: 9px 12px; color: #a6b4cb; background: rgba(148, 163, 184, .08); border: 1px solid #344258; border-radius: 10px; font-size: 13.5px; font-weight: 500; }
+        #AF_Createtask .task-call > span:first-child { display: flex; }
+        #AF_Createtask .task-call[data-state="no"] { color: #ffb4bf; background: rgba(239, 68, 68, .16); border-color: rgba(248, 113, 113, .6); font-weight: 700; }
+        #AF_Createtask .task-call[data-state="yes"] { color: #a7f3c9; background: rgba(34, 197, 94, .12); border-color: rgba(74, 222, 128, .36); font-weight: 600; }
+        #AF_Createtask .task-call[data-state="error"] { color: #fde08a; background: rgba(245, 158, 11, .12); border-color: rgba(245, 158, 11, .36); }
+        #AF_Createtask .task-services { display: flex; flex-direction: column; gap: 8px; }
+        #AF_Createtask .task-services:empty, #AF_Createtask #serviceComplinf:empty { display: none; }
+        #AF_Createtask .srv-card { padding: 11px 12px !important; border-left-width: 1px !important; transition: border-color .16s, background-color .16s; }
+        #AF_Createtask .srv-card.is-picked { background: rgba(66, 104, 201, .26); border-color: #829fff !important; }
+        #AF_Createtask .srv-card-head { gap: 7px; font-size: 12.5px; }
+        #AF_Createtask .srv-card-head::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--srv-tone); }
+        #AF_Createtask .srv-card-head .srv-balance { font-size: 12.5px; }
+        #AF_Createtask .srv-name { margin-bottom: 6px; color: #edf2fb; font-size: 14px; font-weight: 600; line-height: 1.35; }
+        #AF_Createtask .srv-person { display: flex; gap: 6px; color: #a6b4cb; font-size: 13px; line-height: 1.5; }
+        #AF_Createtask .srv-person { align-items: center; gap: 8px; }
+        #AF_Createtask .srv-person b { display: flex; flex: none; }
+        #AF_Createtask .srv-person b.who-s { color: #34d399; }
+        #AF_Createtask .srv-person b.who-t { color: #a78bfa; }
+        #AF_Createtask .srv-actions { display: flex; gap: 7px; margin-top: 9px; }
+        #AF_Createtask .srv-actions .glass-btn-task { min-height: 30px; padding: 0 10px; font-size: 12.5px; }
+        #AF_Createtask .srv-actions .movetoservid-btn { flex: 1; opacity: 1 !important; transform: none !important; }
+        #AF_Createtask .srv-actions .specomment-btn { opacity: 1 !important; transform: none !important; }
+        #AF_Createtask .srv-actions .specomment-btn.is-warn { color: #fde08a; border-color: rgba(245, 158, 11, .5); }
+        #AF_Createtask .srv-card.is-picked .movetoservid-btn { color: #fff; background: #4268c9; border-color: #7293ed; }
+        #AF_Createtask .srv-hidden-note, #AF_Createtask .srv-empty { font-size: 13px; }
+        @media (prefers-reduced-motion: reduce) { #AF_Createtask * { animation: none !important; transition: none !important; } }
     </style>
-    <div style="display: flex; width: 440px; position: relative;">
-        <div class="glass-panel-task chmaf-drag-handle" style="width: 100%; position: relative; z-index: 2;">
+    <div class="task-layout">
+        <div class="glass-panel-task chmaf-drag-handle task-main">
             <div id="create_form_header" class="chmaf-drag-handle">
-                <button class="glass-btn-task task-header-btn" title="Скрыть окно" id="hideMeCreateForm">❌</button>
-                <span class="task-title">📝 Задача</span>
-                <div style="margin-left: auto; display: flex; align-items: center; gap: 8px;">
-                    <span class="task-status-label">Урок</span>
-                    <span id="statusuroka" class="status-badge-task">Загрузка…</span>
-                    <button class="glass-btn-task task-header-btn" title="Обновить хеш чата" id="refreshhashcreateform">♻️</button>
-                    <button class="glass-btn-task task-header-btn" title="Очистить форму" id="clearcreateform">🧹</button>
-                </div>
+                <button class="glass-btn-task task-header-btn" title="Скрыть окно" id="hideMeCreateForm" type="button">${TASK_ICON.close}</button>
+                <span class="task-title">${TASK_ICON.task}Задача</span>
+                <span id="statusuroka" class="status-badge-task" title="Урок по данным открытого чата">Урок: нет данных</span>
+                <button class="glass-btn-task task-header-btn" title="Взять чат, который открыт сейчас" id="refreshhashcreateform" type="button">${TASK_ICON.refresh}</button>
+                <button class="glass-btn-task task-header-btn" title="Очистить форму" id="clearcreateform" type="button">${TASK_ICON.broom}</button>
             </div>
 
-            <div id="addcreateformbtns" style="margin-bottom: 20px;">
-                <div class="btn-row-task">
-                    <button class="glass-btn-task preset-btn-critical" id="critteachertostudent" title="Критический: Преподаватель → Ученик">🔴 П → У</button>
-                    <button class="glass-btn-task preset-btn-critical" id="critstudenttoteacher" title="Критический: Ученик → Преподаватель">🔴 У → П</button>
-                </div>
-                <div class="btn-row-task">
-                    <button class="glass-btn-task preset-btn-critical" id="critteacherno" title="Критический: Преподаватель Н.О.">🔴 П Н.О.</button>
-                    <button class="glass-btn-task preset-btn-critical" id="critstudentno" title="Критический: Ученик Н.О.">🔴 У Н.О.</button>
-                </div>
-                <div class="btn-row-task">
-                    <button class="glass-btn-task preset-btn-high" id="highteachersc" title="Исходящие звонки КЦ ученикам">КЦ Исход</button>
-                    <button class="glass-btn-task preset-btn-high" id="highteachertc" title="Teachers Care">Teachers Care</button>
-                </div>
-                <div class="btn-row-task">
-                    <button class="glass-btn-task preset-btn-high" id="highsecondline" title="Календарь У/П">Календарь</button>
-                    <button class="glass-btn-task preset-btn-low" id="lowkm" title="Кризис менеджеры">Кризис-мен.</button>
-                    <button class="glass-btn-task preset-btn-low" id="low2lvimbug" title="2Л vim баг">2ЛТП</button>
-                </div>
+            <div id="taskOtherChat" class="task-banner" hidden>
+                <span>Открыт другой чат, а задача заполняется для прежнего.</span>
+                <button class="glass-btn-task" id="taskSwitchChat" type="button">Перейти</button>
             </div>
 
-            <div id="create_form_menu" style="display: flex; flex-direction: column; gap: 6px;">
-                <input class="glass-input-task" disabled id="chathashlnk" placeholder="💬 Хэш чата" autocomplete="off" style="text-align: center; font-weight: 500;">
-                <select class="glass-select-task" id="priority" style="text-align: center; font-weight: 500;">
-                    <option disabled selected value="">⚡ Укажите Приоритет</option>
-                    <option value="low">🟢 Низкий</option>
-                    <option value="high">🟣 Высокий</option>
-                    <option value="highest">🔴 Критический</option>
-                </select>
-                <select class="glass-select-task" id="customerservice" style="text-align: center; font-weight: 500;">
-                    <option disabled selected value="">🏢 Укажите Отдел</option>
-                    <option value="tech_support_outgoing_crm2">🛠️ Техподдержка 1Л CRM (исход)</option>
-                    <option value="teachers_care_crm">👽 Teachers Care</option>
-                    <option value="content_management">📄 Контент</option>
-                    <option value="outgoing_calls_crm2">📞 Исходящие звонки (КЦ исход)</option>
-                    <option value="tech_support_second_line_crm2">🥈 Техподдержка 2Л CRM</option>
-                    <option value="crisis_manager">🤬 Кризис менеджеры</option>
-                </select>
-                <input class="glass-input-task" id="taskserviceid" placeholder="🎫 ID услуги">
-                <div style="display: flex; gap: 8px;">
-                    <input class="glass-input-task" id="taskuserid" placeholder="👤 ID пользователя">
-                    <button class="glass-btn-task search-btn" id="searchuserservices" title="Найти услуги">🔍</button>
+            <div id="addcreateformbtns" class="task-presets">
+                <button class="glass-btn-task preset-btn-critical" id="critteachertostudent" type="button" title="Критический: обратился П, связаться с У"><span class="who">${TASK_WHO.t}${TASK_WHO.to}${TASK_WHO.s}</span><span>П → У</span></button>
+                <button class="glass-btn-task preset-btn-critical" id="critstudenttoteacher" type="button" title="Критический: обратился У, связаться с П"><span class="who">${TASK_WHO.s}${TASK_WHO.to}${TASK_WHO.t}</span><span>У → П</span></button>
+                <button class="glass-btn-task preset-btn-critical" id="critteacherno" type="button" title="Критический: преподаватель не отвечает"><span class="who">${TASK_WHO.t}${TASK_WHO.no}</span><span>П Н.О.</span></button>
+                <button class="glass-btn-task preset-btn-critical" id="critstudentno" type="button" title="Критический: ученик не отвечает"><span class="who">${TASK_WHO.s}${TASK_WHO.no}</span><span>У Н.О.</span></button>
+                <button class="glass-btn-task preset-btn-high is-wide" id="highteachersc" type="button" title="Высокий: исходящие звонки КЦ ученикам">${TASK_ICON.callOut}КЦ Исход</button>
+                <button class="glass-btn-task preset-btn-high is-wide" id="highteachertc" type="button" title="Высокий: Teachers Care">${TASK_ICON.teacher}Teachers Care</button>
+                <button class="glass-btn-task preset-btn-high is-third" id="highsecondline" type="button" title="Высокий: 2Л, календарь У/П">${TASK_ICON.calendar}Календарь</button>
+                <button class="glass-btn-task preset-btn-low is-third" id="lowkm" type="button" title="Низкий: кризис-менеджеры">${TASK_ICON.crisis}Кризис-мен.</button>
+                <button class="glass-btn-task preset-btn-low is-third" id="low2lvimbug" type="button" title="Низкий: баг Vimbox на 2Л">${TASK_ICON.bug}2ЛТП</button>
+            </div>
+
+            <div id="create_form_menu" class="task-form">
+                <label class="task-field">${TASK_ICON.chat}<input class="glass-input-task" disabled id="chathashlnk" placeholder="Чат не выбран" title="Чат, для которого создаётся задача" autocomplete="off"></label>
+
+                <div class="task-prio" id="taskPrio" role="group" aria-label="Приоритет">
+                    <button type="button" data-prio="low">${TASK_ICON.low}Низкий</button>
+                    <button type="button" data-prio="high">${TASK_ICON.high}Высокий</button>
+                    <button type="button" data-prio="highest">${TASK_ICON.highest}Критический</button>
                 </div>
+                <select id="priority" hidden aria-hidden="true">
+                    <option disabled selected value="">Приоритет</option>
+                    <option value="low">Низкий</option>
+                    <option value="high">Высокий</option>
+                    <option value="highest">Критический</option>
+                </select>
+
+                <label class="task-field">${TASK_ICON.team}<select class="glass-select-task" id="customerservice" aria-label="Отдел">
+                    <option disabled selected value="">Выберите отдел</option>
+                    <option value="tech_support_outgoing_crm2">Техподдержка 1Л CRM (исход)</option>
+                    <option value="teachers_care_crm">Teachers Care</option>
+                    <option value="content_management">Контент</option>
+                    <option value="outgoing_calls_crm2">Исходящие звонки (КЦ исход)</option>
+                    <option value="tech_support_second_line_crm2">Техподдержка 2Л CRM</option>
+                    <option value="crisis_manager">Кризис менеджеры</option>
+                </select></label>
+
+                <div class="task-ids">
+                    <label class="task-field">${TASK_ICON.ticket}<input class="glass-input-task" id="taskserviceid" inputmode="numeric" autocomplete="off" placeholder="ID услуги"></label>
+                    <label class="task-field">${TASK_ICON.user}<input class="glass-input-task" id="taskuserid" inputmode="numeric" autocomplete="off" placeholder="ID пользователя"></label>
+                    <button class="glass-btn-task search-btn" id="searchuserservices" type="button" title="Найти услуги этого пользователя">${TASK_ICON.search}</button>
+                </div>
+
                 <div id="NoteNoticeWrap" class="note-notice" style="display: none;">
-                    <span class="note-notice-label">Будет добавлена заметка:</span>
-                    <span id="NoteNoticeText" class="note-notice-text" title="Нажми для отмены"></span>
+                    <span class="note-notice-label">Вместе с задачей уйдёт заметка:</span>
+                    <span id="NoteNoticeText" class="note-notice-text" title="Нажмите, чтобы не отправлять заметку"></span>
                 </div>
                 <button class="glass-btn-task preset-btn-high" style="display:none;" id="taskcreate2linecrm">Создать задачу на 2ЛТП по календарю</button>
-                <textarea class="glass-textarea-task" id="taskcomment" placeholder="📝 Комментарий к задаче" autocomplete="off"></textarea>
-                <div class="btn-row-task" style="margin-top: 4px;">
-                    <button class="glass-btn-task" id="studcontact" title="Обратился П → У">👽 → 👨‍🎓</button>
-                    <button class="glass-btn-task" id="teachcontact" title="Обратился У → П">👨‍🎓 → 👽</button>
-                    <button class="glass-btn-task" id="nrteacher" title="Критический П Н.О">👽 Н.О</button>
-                    <button class="glass-btn-task" id="nrstudent" title="Критический У Н.О">👨‍🎓 Н.О</button>
+                <textarea class="glass-textarea-task" id="taskcomment" placeholder="Комментарий к задаче" aria-label="Комментарий к задаче" autocomplete="off"></textarea>
+
+                <div id="taskSubmitStatus" class="task-status" role="alert" style="display: none;"></div>
+                <button class="glass-btn-task submit-btn" id="createtask" type="button">${TASK_ICON.send}<span>Отправить задачу</span></button>
+
+                <div class="task-notes">
+                    <span>Сразу отправить заметку в чат</span>
+                    <button class="glass-btn-task" id="studcontact" type="button" title="Заметка: обратился П, связаться с У"><span class="who">${TASK_WHO.t}${TASK_WHO.to}${TASK_WHO.s}</span></button>
+                    <button class="glass-btn-task" id="teachcontact" type="button" title="Заметка: обратился У, связаться с П"><span class="who">${TASK_WHO.s}${TASK_WHO.to}${TASK_WHO.t}</span></button>
+                    <button class="glass-btn-task" id="nrteacher" type="button" title="Заметка: крит, П не отвечает"><span class="who">${TASK_WHO.t}</span>Н.О.</button>
+                    <button class="glass-btn-task" id="nrstudent" type="button" title="Заметка: крит, У не отвечает"><span class="who">${TASK_WHO.s}</span>Н.О.</button>
                 </div>
-                <div id="taskSubmitStatus" style="display: none; margin-top: 8px; padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.5; background: rgba(220, 20, 60, 0.1); border: 1px solid rgba(220, 20, 60, 0.35); border-left: 3px solid #fca5a5; color: #fca5a5;"></div>
-                <button class="glass-btn-task submit-btn" id="createtask">🚀 Отправить задачу</button>
             </div>
         </div>
 
-        <div id="servicehelper" class="glass-panel-task srvhhelpnomove" style="position: absolute; top: 0; left: -330px; width: 320px; max-height: 520px; overflow-y: auto; z-index: 1;">
-            <div style="display: flex; gap: 8px; margin-bottom: 12px;">
-                <input class="glass-input-task" id="useriddata" placeholder="ID студента (услуги)">
-                <button class="glass-btn-task search-btn" id="getuserservices">🔍</button>
+        <div id="servicehelper" class="glass-panel-task srvhhelpnomove">
+            <div class="task-ids">
+                <label class="task-field">${TASK_ICON.user}<input class="glass-input-task" id="useriddata" inputmode="numeric" autocomplete="off" placeholder="ID ученика"></label>
+                <button class="glass-btn-task search-btn" id="getuserservices" type="button" title="Найти услуги">${TASK_ICON.search}</button>
             </div>
-                        <!-- Чекбокс "Не звонить ученику" -->
-
-            <div id="noCallWrap" style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--glass-border); border-left-width: 3px; background: rgba(0,0,0,0.2); transition: background-color .2s ease, border-color .2s ease; margin-bottom: 12px;">
-                <div id="noCallIndicator" style="width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--glass-border); display: flex; align-items: center; justify-content: center; transition: background-color .2s ease, border-color .2s ease; flex-shrink: 0; background: rgba(0,0,0,0.2);">
-                    <span id="noCallIcon" style="font-size: 13px; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);">✓</span>
-                </div>
-                <label id="noCallLabel" style="font-size: 13px; font-weight: 500; color: var(--text-secondary); cursor: default; user-select: none; transition: all 0.3s ease;">
-                    Не звонить ученику?
-                </label>
+            <div id="noCallWrap" class="task-call" data-state="idle">
+                <span id="noCallIcon"></span>
+                <span id="noCallLabel"></span>
             </div>
-
-
-
-            <div id="serviceinf" style="display: flex; flex-direction: column; gap: 10px;"></div>
-            <div id="serviceComplinf" style="margin-top: 12px;"></div>
+            <div id="serviceinf" class="task-services"></div>
+            <div id="serviceComplinf"></div>
         </div>
     </div>`;
 
@@ -444,8 +576,8 @@ var win_speccommwindow = `
     </style>
     <div class="glass-panel-task" style="width: 360px;">
         <div class="spec-comm-header chmaf-drag-handle">
-            <button title="Скрыть окно" id="hideMeSpecComm" class="glass-btn-task spec-comm-close">❌</button>
-            <span class="spec-comm-title">💭 Спец. комментарий</span>
+            <button title="Скрыть окно" id="hideMeSpecComm" class="glass-btn-task spec-comm-close">✕</button>
+            <span class="spec-comm-title">Спец. комментарий</span>
         </div>
         <div id="speccommtext" class="spec-comm-content"></div>
     </div>`;
@@ -477,46 +609,6 @@ function handleSpecCommentClick(text) {
     box.style.whiteSpace = 'pre-wrap';
     box.innerHTML = text;
     document.getElementById('AF_SpecCommWindow').style.display = '';
-}
-
-// Функция установки состояния
-function setNoCallState(isForbidden) {
-    const wrap = document.getElementById('noCallWrap');
-    const indicator = document.getElementById('noCallIndicator');
-    const icon = document.getElementById('noCallIcon');
-    const label = document.getElementById('noCallLabel');
-
-    if (isForbidden) {
-        // ЗАПРЕТ — красный
-        wrap.style.borderColor = 'rgba(220, 20, 60, 0.4)';
-        wrap.style.borderLeftColor = '#fca5a5';
-        wrap.style.background = 'rgba(220, 20, 60, 0.1)';
-        wrap.style.boxShadow = 'none';
-
-        indicator.style.borderColor = 'rgba(252, 165, 165, 0.6)';
-        indicator.style.background = 'rgba(220, 20, 60, 0.2)';
-
-        icon.innerText = '✓';
-
-        label.innerText = 'Не звонить ученику';
-        label.style.color = 'var(--accent-rose)';
-        label.style.fontWeight = '600';
-    } else {
-        // РАЗРЕШЕНО — зелёный
-        wrap.style.borderColor = 'rgba(69, 199, 52, 0.35)';
-        wrap.style.borderLeftColor = '#86efac';
-        wrap.style.background = 'rgba(69, 199, 52, 0.08)';
-        wrap.style.boxShadow = 'none';
-
-        indicator.style.borderColor = 'rgba(134, 239, 172, 0.6)';
-        indicator.style.background = 'rgba(69, 199, 52, 0.18)';
-
-        icon.innerText = '🟢';
-
-        label.innerText = 'Можно звонить ученику';
-        label.style.color = 'var(--accent-emerald)';
-        label.style.fontWeight = '600';
-    }
 }
 
 // Защита от ввода не-цифр (твоя функция onlyNumber)
@@ -617,8 +709,6 @@ function restoreTaskDraft(conversid) {
         if (el && v != null && v !== '') el.value = v;
     };
     setVal('priority', draft.priority);
-    const prioEl = document.getElementById('priority');
-    if (draft.priority && prioEl) prioEl.style.color = prioEl.options[prioEl.selectedIndex]?.style.color || '#fff';
     setVal('customerservice', draft.cs);
     setVal('taskserviceid', draft.serviceId);
     setVal('taskuserid', draft.userId);
@@ -697,14 +787,14 @@ function extractServerError(body) {
 
 /** Понятное оператору описание того, почему задача не ушла */
 function describeSubmitError(result) {
-    if (result.error === 'csrf') return 'CSRF-токен не найден — обнови страницу (F5), поля сохранены';
-    if (result.error === 'timeout') return `Таймаут отправки (${TASK_SUBMIT_TIMEOUT_MS / 1000} сек) — черновик сохранён, попробуй ещё раз`;
-    if (result.error === 'no-conversation') return 'Не указан хеш чата — обнови хеш кнопкой ↻';
-    if (result.status === 401 || result.status === 403) return `Сессия устарела (${result.status}) — обнови страницу (F5), поля сохранены`;
-    if (result.status === 429) return 'Слишком много запросов (429) — подожди немного и повтори, черновик сохранён';
-    if (result.status >= 500) return `AutoFAQ недоступен (${result.status}) — черновик сохранён, повтори попытку позже`;
-    if (result.status) return `Сервер отклонил форму (${result.status})${result.serverError ? ': ' + result.serverError : ''} — поля сохранены, исправь и повтори`;
-    return 'Ошибка сети при отправке — черновик сохранён, попробуй ещё раз';
+    if (result.error === 'csrf') return 'Нет токена AutoFAQ. Обновите страницу (F5), поля сохранятся';
+    if (result.error === 'timeout') return `AutoFAQ не ответил за ${TASK_SUBMIT_TIMEOUT_MS / 1000} секунд. Задача могла создаться: проверьте в чате, прежде чем повторять, чтобы не было дубля`;
+    if (result.error === 'no-conversation') return 'Не выбран чат. Откройте чат и нажмите «Обновить» в шапке формы';
+    if (result.status === 401 || result.status === 403) return `Сессия устарела (${result.status}). Обновите страницу (F5), поля сохранятся`;
+    if (result.status === 429) return 'Слишком много запросов (429). Подождите немного и повторите, поля сохранены';
+    if (result.status >= 500) return `AutoFAQ недоступен (${result.status}). Повторите позже, поля сохранены`;
+    if (result.status) return `Сервер отклонил форму (${result.status})${result.serverError ? ': ' + result.serverError : ''}`+'. Поля сохранены, исправьте и повторите';
+    return 'Нет связи с AutoFAQ. Поля сохранены, попробуйте ещё раз';
 }
 
 // === НАБЛЮДАТЕЛЬ: полностью скрываем нативное окно "Создать задачу" внутри iframe ===
@@ -913,560 +1003,675 @@ if (typeof window.cleanupRegistry?.registerInterval === 'function') {
     window.cleanupRegistry.registerInterval(nativeModalWatchdogId);
 }
 
-// ГЛАВНАЯ ФУНКЦИЯ
-async function gettaskButButtonPress() {
-    document.getElementById('serviceinf').innerHTML = '';
+// ============================================================
+// ФОРМА ЗАДАЧИ
+// Обработчики вешаются один раз при загрузке, а не при каждом открытии окна:
+// раньше до ответа backend.skyeng.ru (до 20 секунд) кнопки формы не работали.
+// ============================================================
+(() => {
+    const $ = (id) => document.getElementById(id);
+    const FIELDS = ['priority', 'customerservice', 'taskserviceid', 'taskuserid', 'taskcomment', 'useriddata'];
+    const el = {
+        win: $('AF_Createtask'), layout: $('AF_Createtask').querySelector('.task-layout'),
+        hash: $('chathashlnk'), prio: $('priority'), dept: $('customerservice'), service: $('taskserviceid'),
+        user: $('taskuserid'), comment: $('taskcomment'), status: $('taskSubmitStatus'), submit: $('createtask'),
+        find: $('useriddata'), list: $('serviceinf'), kits: $('serviceComplinf'), lesson: $('statusuroka'), banner: $('taskOtherChat')
+    };
 
-    if (document.getElementById('AF_Createtask').style.display === 'none') {
-        document.getElementById('AF_Createtask').style.display = '';
-        if (typeof taskBut !== 'undefined') taskBut.classList.add('active');
+    const form = {
+        nativeChat: '',     // чат, для которого в AutoFAQ открыта форма задачи
+        hasUserType: null,  // есть ли в чате поле userType; запоминаем, пока чат открыт
+        sending: false,
+        search: 0,          // номер последнего поиска услуг: опоздавшие ответы не показываем
+        preset: '',
+        config: null
+    };
 
-        // Запрашиваем конфигурацию (Один раз при открытии)
-        if (!srvcont) {
-            try {
-                srvcont = await sendBgRequest(`https://backend.skyeng.ru/api/products/configurations/`);
-            } catch (e) {
-                console.error("Ошибка загрузки конфигураций:", e);
-            }
+    const toast = (text, type = 'message') => typeof createAndShowButton === 'function' && createAndShowButton(text, type);
+    const isOpen = () => el.win.style.display !== 'none';
+    const hasContent = () => FIELDS.some((id) => $(id).value.trim()) || NoteFlag === 1;
+
+    // ---------- Пресеты ----------
+    // student: откуда брать ID ученика ('nextClass-studentId' — обратился П, 'id' — обратился сам У)
+    const PRESETS = {
+        critteachertostudent: { prio: 'highest', dept: 'tech_support_outgoing_crm2', note: 'Обратился П. Связаться с У.', text: '✅ Проверил связь с П, все ок, свяжитесь с У! КРИТ', service: true, student: 'nextClass-studentId', check: true },
+        critstudenttoteacher: { prio: 'highest', dept: 'tech_support_outgoing_crm2', note: 'Обратился У. Связаться с П.', text: '✅Проверил связь с У, все ок, свяжитесь с П! КРИТ', service: true, student: 'id', check: true },
+        critteacherno: { prio: 'highest', dept: 'tech_support_outgoing_crm2', note: '🔴 Крит Н.О. П', text: '⚠️ Неполадка со стороны П. в чате н.о. Пожалуйста, свяжитесь с П КРИТ', service: true, student: 'nextClass-studentId', check: true },
+        critstudentno: { prio: 'highest', dept: 'tech_support_outgoing_crm2', note: '🔴 Крит Н.О. У', text: '⚠️ Неполадка со стороны У. в чате н.о. Пожалуйста, свяжитесь с У КРИТ', service: true, student: 'id', check: true },
+        highsecondline: { prio: 'high', dept: 'tech_support_second_line_crm2', text: 'Дата и время календаря:\nПриоритетный способ связи:\nОписание неполадки:\nЧто было сделано:', student: 'id' },
+        highteachertc: { prio: 'high', dept: 'teachers_care_crm', student: 'id' },
+        highteachersc: { prio: 'high', dept: 'outgoing_calls_crm2', student: 'id' },
+        lowkm: { prio: 'low', dept: 'crisis_manager', service: true, student: 'id' },
+        low2lvimbug: { prio: 'low', dept: 'tech_support_second_line_crm2', text: 'Краткое описание:\nШаги воспроизведения:\nОП:\nФП:\nСсылки на скриншоты:\nНужна ли ОС:', student: 'id' }
+    };
+
+    /** Текст пресета в комментарии: нетронутый текст прежнего пресета заменяем, набранное оператором не трогаем. */
+    function presetComment(current, text) {
+        let value = current;
+        for (const { text: old } of Object.values(PRESETS)) {
+            if (old && old !== text && value.includes(old)) value = value.replace(old, '').replace(/\n{2,}/g, '\n').trim();
+        }
+        if (!text || value.includes(text.split('\n')[0])) return value;
+        return value ? `${value}\n${text}` : text;
+    }
+
+    function applyPreset(key) {
+        if (form.sending) return;
+
+        // ID берутся из открытого чата — значит, и задача должна быть для него
+        const current = getChatId();
+        if (current && current !== el.hash.value) {
+            const had = Boolean(el.hash.value) && hasContent();
+            switchChat(current);
+            if (had) toast('Форма переключена на открытый чат. Прежняя сохранена в черновике того чата');
         }
 
-        // Кнопка поиска услуг (Лупа)
-        document.getElementById('getuserservices').onclick = async () => {
-            const idshka = document.getElementById('useriddata').value.trim();
-            if (!idshka) return;
+        const preset = PRESETS[key];
+        el.prio.value = preset.prio;
+        el.dept.value = preset.dept;
+        el.user.value = SearchinAFnewUI(preset.student) || '';
+        el.service.value = preset.service ? SearchinAFnewUI('nextClass-educationServiceId') || '' : '';
+        el.comment.value = presetComment(el.comment.value, preset.text);
+        form.preset = key;
 
-            document.getElementById('serviceinf').innerHTML = '<div style="text-align:center;">⏳ Загрузка...</div>';
-            document.getElementById('serviceComplinf').innerHTML = "";
-            // Контейнер cmplData живёт в окне AF_Complectations (создаёт Userinfo.js) —
-            // таблицы комплектаций рендерятся туда
-            const complectationServInfo = document.getElementById('cmplData');
-            if (complectationServInfo) complectationServInfo.innerHTML = "";
+        if (preset.note) setNote(preset.note);
+        else clearNote();
 
-            try {
-                const checkForbiddenCall = await sendBgRequest(`https://backend.skyeng.ru/api/persons/${idshka}`)
+        clearErrors();
+        saveTaskDraft();
+        syncForm();
 
-                if (checkForbiddenCall?.data?.isForbiddenToCall) {
-                    setNoCallState(true);
-                } else {
-                    setNoCallState(false);
-                }
-
-                const [otvetEdServ, chechkComplectations] = await Promise.all([
-                    sendBgRequest(`https://backend.skyeng.ru/api/persons/${idshka}/education-services/`),
-                    sendBgRequest(`https://backend.skyeng.ru/api/v1/students/${idshka}/education-service-kits/`)
-                ]);
-
-                document.getElementById('serviceinf').innerHTML = ''; // Очистка после загрузки
-
-                // Рендер регулярных услуг.
-                // Потерянные услуги (stage === 'lost') не показываем: задачи ставим только по живым.
-                let hiddenLost = 0;
-                let shownServices = 0;
-
-                if (otvetEdServ?.data && srvcont?.data) {
-                    otvetEdServ.data.forEach(srv => {
-                        if (srv.incorrectnessReason != null) return;
-                        if (srv.stage === 'lost') { hiddenLost++; return; }
-
-                        const config = srvcont.data.find(c => c.serviceTypeKey === srv.serviceTypeKey);
-                        if (config) srv.serviceTypeKey = config.shortTitle;
-
-                        const balance = srv.balance ?? '0';
-                        const studentInfo = `${srv.student?.general?.id ?? ''} ${srv.student?.general?.name || ''} ${srv.student?.general?.surname || ''}`;
-                        const teacherInfo = srv.teacher ? `${srv.teacher.general?.id ?? ''} ${srv.teacher.general?.name || ''} ${srv.teacher.general?.surname || ''}` : '—';
-
-                        const isVU = ["after_trial", "before_call"].includes(srv.stage);
-                        const stage = isVU
-                            ? { tone: '#fdba74', title: 'Этап ВУ' }
-                            : { tone: '#86efac', title: 'Регулярные занятия' };
-
-                        const html = `
-                            <div class="glass-panel-task srvhhelpnomove outservfield-item srv-card" data-id="${srv.id}" style="--srv-tone: ${stage.tone};">
-                                <div class="srv-card-head">
-                                    ${stage.title}
-                                    <span class="specomment-btn" data-id="${srv.id}" title="Спец. комментарий">💭</span>
-                                    <span class="srv-balance">💰 ${taskEsc(balance)}</span>
-                                </div>
-                                <div class="srv-card-body">
-                                    🆔 <b>${srv.id}</b> — ${taskEsc(srv.serviceTypeKey)}
-                                    <span class="movetoservid-btn" title="Перенести ID в форму" style="float:right; font-size: 17px;">➡️</span><br>
-                                    👨‍🎓 ${taskEsc(studentInfo)}<br>
-                                    👨‍🏫 ${taskEsc(teacherInfo)}
-                                </div>
-                            </div>`;
-                        document.getElementById('serviceinf').insertAdjacentHTML('beforeend', html);
-                        shownServices++;
-                    });
-                }
-
-                // Рендер комплектаций (потерянные комплекты и услуги внутри них тоже пропускаем)
-                if (chechkComplectations?.data?.length > 0) {
-                    const liveKits = chechkComplectations.data.filter(service => {
-                        if (service.incorrectnessReason != null) return false;
-                        if (service.stage === 'lost') { hiddenLost++; return false; }
-                        return true;
-                    });
-
-                    if (liveKits.length) {
-                        const lnkTaskCrCompl = document.getElementById('serviceComplinf');
-                        lnkTaskCrCompl.innerHTML = '<button type="button" id="openComplectationTaskCreate" class="glass-btn-task" style="width: 100%;">📦 Открыть комплектации (' + liveKits.length + ')</button>';
-
-                        document.getElementById('openComplectationTaskCreate').addEventListener('click', () => {
-                            const getComplWindow = document.getElementById('AF_Complectations');
-                            if (getComplWindow) getComplWindow.style.display = getComplWindow.style.display === "none" ? "" : "none";
-                        });
-                    }
-
-                    liveKits.forEach(service => {
-                        if (!complectationServInfo) return;
-
-                        const liveServices = (service.educationServices || []).filter(el => {
-                            if (el.stage === 'lost') { hiddenLost++; return false; }
-                            return true;
-                        });
-                        if (!liveServices.length) return;
-
-                        let tableHTML = `<table style="width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px;">`;
-                        tableHTML += `<tr style="background: #162133; border-bottom: 1px solid #344258;">
-                            <th style="padding: 6px; font-weight: 700; text-align: left; color: #94a3b8;">ID</th>
-                            <th style="padding: 6px; font-weight: 700; text-align: left; color: #94a3b8;">STK</th>
-                            <th style="padding: 6px; font-weight: 700; text-align: left; color: #94a3b8;">Урок</th>
-                            <th style="padding: 6px; font-weight: 700; text-align: center; color: #94a3b8;">СК</th>
-                            <th style="padding: 6px;"></th></tr>`;
-
-                        liveServices.forEach(el => {
-                            const { formattedText, lessontype } = formatServiceType(el.serviceTypeKey);
-                            tableHTML += `
-                            <tr style="border-bottom: 1px solid rgba(52, 66, 88, 0.6);">
-                                <td style="padding: 6px;"><a href="https://crm2.skyeng.ru/persons/${service.student.general.id}/services/${el.id}" target="_blank" style="color: #a9c0ff; text-decoration: none; font-weight: 600;">${el.id}</a></td>
-                                <td style="padding: 6px;">${formattedText}</td>
-                                <td data-id="${el.id}" lessontype="${lessontype}" class="complect-nextlesson" style="padding: 6px;">⏳</td>
-                                <td class="specomment-compl" data-id="${el.id}" style="padding: 6px; cursor:pointer; text-align: center; opacity: 0.8;">💭</td>
-                                <td class="insert-complect-id" data-id="${el.id}" style="padding: 6px; cursor:pointer; text-align: center; font-size: 16px; opacity: 0.8;">➡️</td>
-                            </tr>`;
-                        });
-                        tableHTML += '</table>';
-                        complectationServInfo.insertAdjacentHTML('beforeend',
-                            `<div class="glass-panel-task" style="margin-bottom: 10px; padding: 12px; border-left: 3px solid #86efac;">
-                                <div style="font-weight: 700; margin-bottom: 6px; font-size: 13px;">${taskEsc(service.productKit.title)} <span style="color: #94a3b8; font-weight: 600;">· ${taskEsc(service.stage)}</span></div>
-                                ${tableHTML}
-                            </div>`);
-                    });
-                }
-
-                // Пусто / сколько скрыто
-                const serviceInfEl = document.getElementById('serviceinf');
-                if (!shownServices && !document.getElementById('openComplectationTaskCreate')) {
-                    serviceInfEl.insertAdjacentHTML('beforeend',
-                        `<div class="srv-empty">${hiddenLost ? 'Живых услуг нет — есть только потерянные.' : 'Услуг не найдено.'}</div>`);
-                }
-                if (hiddenLost) {
-                    serviceInfEl.insertAdjacentHTML('beforeend',
-                        `<div class="srv-hidden-note" title="Потерянные услуги (lost) скрыты: задачи ставим только по живым">🙈 Скрыто потерянных: ${hiddenLost}</div>`);
-                }
-
-                // Перенос ID в инпут
-                document.querySelectorAll('.movetoservid-btn, .insert-complect-id').forEach(btn => {
-                    btn.onclick = (e) => {
-                        const targetId = e.target.closest('[data-id]').getAttribute('data-id');
-                        if (document.getElementById('taskserviceid')) document.getElementById('taskserviceid').value = targetId;
-                        validateField(document.getElementById('taskserviceid'), true); // Снимаем подсветку ошибки
-                        saveTaskDraft();
-                    };
-                });
-
-                // Загрузка Спец. комментариев
-                document.querySelectorAll('.specomment-btn, .specomment-compl').forEach(btn => {
-                    btn.onclick = async (e) => {
-                        const servId = e.target.getAttribute('data-id');
-                        try {
-                            const specData = await sendBgRequest(`https://backend.skyeng.ru/api/students/${idshka}/education-services/${servId}/general/`);
-                            const note = specData?.data?.operatorNote;
-                            if (!note) {
-                                e.target.innerText = '❌';
-                                return;
-                            }
-                            // Экранируем ровно один раз; переносы строк показывает white-space: pre-wrap у окна
-                            let noteHtml = chmafEsc(note);
-                            if (note.toLowerCase().includes("звон")) {
-                                noteHtml = highlightSearchText(note, "звон");
-                                e.target.innerText = '⚠️';
-                            }
-                            handleSpecCommentClick(noteHtml);
-                        } catch (err) {
-                            e.target.innerText = '❌';
-                        }
-                    };
-                });
-
-                // Подгрузка будущих уроков
-                document.querySelectorAll('.complect-nextlesson').forEach(async el => {
-                    let eduservise = el.getAttribute('data-id');
-                    let lessontype = el.getAttribute('lessontype');
-                    let url = lessontype === 'f2f'
-                        ? `https://backend.skyeng.ru/api/students/education-services/${eduservise}/timetable/future-lessons/`
-                        : `https://backend.skyeng.ru/api/students/education-services/${eduservise}/timetable/group/future-lessons/`;
-
-                    try {
-                        const ttData = await sendBgRequest(url);
-                        if (ttData?.data?.length > 0 && ttData.data[0].startedAt) {
-                            const lessonDateObj = new Date(ttData.data[0].startedAt);
-                            const formatter = new Intl.DateTimeFormat('ru-RU', {
-                                timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit',
-                                hour: '2-digit', minute: '2-digit'
-                            });
-                            el.innerText = formatter.format(lessonDateObj);
-
-                            const now = new Date();
-                            const diffMinutes = (now - lessonDateObj) / (1000 * 60);
-                            if (diffMinutes >= -50 && diffMinutes <= 10) {
-                                el.style.color = 'var(--accent-rose)';
-                                el.style.fontWeight = '700';
-                                el.style.textShadow = '0 0 8px rgba(244, 63, 94, 0.4)';
-                            }
-                        } else {
-                            el.innerText = '—';
-                        }
-                    } catch { el.innerText = '—'; }
-                });
-
-            } catch (e) {
-                document.getElementById('serviceinf').innerHTML = `<div style="color:red; text-align:center;">Ошибка: ${taskEsc(e.message)}</div>`;
-            }
-        };
-
-        // Связка поля пользователя с поисковиком
-        document.getElementById('searchuserservices').onclick = () => {
-            let val = document.getElementById('taskuserid').value.replace(/\D/g, '');
-            if (val.length > 4) {
-                document.getElementById('useriddata').value = val;
+        if (preset.check) {
+            if (/^\d+$/.test(el.user.value)) {
+                el.find.value = el.user.value;
                 saveTaskDraft();
-                document.getElementById('getuserservices').click();
-            }
-        };
-
-        // Заполнение текущего чата
-        let activeConvId = getChatId();
-        if (activeConvId) {
-            document.getElementById('chathashlnk').value = activeConvId;
-            sendAutofaqAction(activeConvId, [{ name: "buttonId", isFile: false, value: "b49609f3-9ff7-4ba5-a8a8-f2cef770bf19" }], true);
-        }
-
-        document.getElementById('refreshhashcreateform').onclick = () => {
-            let id = getChatId();
-            document.getElementById('chathashlnk').value = id || '';
-            const lessonStatus = SearchinAFnewUI("nextClass-statusHTML") || "";
-            const statusEl = document.getElementById('statusuroka');
-            if (lessonStatus.includes("идет") || lessonStatus.includes("идёт")) {
-                statusEl.innerHTML = "Идёт";
-                statusEl.style.color = "#fca5a5";
-                statusEl.style.background = "rgba(220, 20, 60, 0.15)";
-                statusEl.style.borderColor = "rgba(220, 20, 60, 0.45)";
+                findServices();
             } else {
-                statusEl.innerHTML = "Не идёт";
-                statusEl.style.color = "#86efac";
-                statusEl.style.background = "rgba(69, 199, 52, 0.12)";
-                statusEl.style.borderColor = "rgba(69, 199, 52, 0.35)";
+                resetServices('ID ученика в чате не нашёлся. Введите его выше и нажмите поиск.');
             }
-        };
-        document.getElementById('refreshhashcreateform').click();
-
-        // Автосохранение черновика при любом изменении полей (защита от дублей обработчиков)
-        ['priority', 'customerservice', 'taskserviceid', 'taskuserid', 'taskcomment', 'useriddata'].forEach(id => {
-            const el = document.getElementById(id);
-            if (!el || el.dataset.afDraftBound) return;
-            el.dataset.afDraftBound = '1';
-            el.addEventListener('input', saveTaskDraft);
-            el.addEventListener('change', saveTaskDraft);
-        });
-
-        // Восстанавливаем черновик, если он сохранён для этого же чата
-        if (activeConvId && restoreTaskDraft(activeConvId)) {
-            typeof createAndShowButton === 'function' && createAndShowButton('♻️ Черновик формы восстановлен', 'message');
         }
-
-        document.getElementById('hideMeCreateForm').onclick = () => {
-            document.getElementById('AF_Createtask').style.display = 'none';
-            if (typeof taskBut !== 'undefined') taskBut.classList.remove('active');
-            if (document.getElementById('AF_Complectations')) document.getElementById('AF_Complectations').style.display = 'none';
-            document.getElementById('hideMeSpecComm').click();
-
-            if (activeConvId) sendAutofaqAction(activeConvId);
-        };
-
-        document.getElementById('priority').onchange = (e) => {
-            const el = e.target;
-            el.style.color = el.options[el.selectedIndex].style.color || '#fff';
-            el.classList.remove('err-shake-task');
-        };
-
-        // Универсальная функция применения пресетов
-        // Подставляет ID ученика в помощник по услугам слева и запускает проверку:
-        // живые услуги + можно ли ему звонить.
-        const checkStudentServices = (studentId) => {
-            const id = String(studentId || '').trim();
-            const box = document.getElementById('serviceinf');
-            if (!/^\d+$/.test(id)) {
-                if (box) box.innerHTML = '<div class="srv-empty">Не удалось определить ID ученика из чата — введите его вручную и нажмите 🔍</div>';
-                return;
-            }
-            document.getElementById('useriddata').value = id;
-            document.getElementById('getuserservices').click();
-        };
-
-        const applyPreset = (prioVal, deptVal, noteText, commentPrefix, assignUsluga = true, useNextClassId = false, checkServices = false) => {
-            document.getElementById('priority').value = prioVal;
-            document.getElementById('priority').dispatchEvent(new Event('change'));
-            document.getElementById('customerservice').value = deptVal;
-
-            if (noteText) { NoteFlag = 1; NoteText = noteText; NoteNoticeSet(); }
-            else NoteNoticeClear();
-
-            document.getElementById('taskuserid').value = SearchinAFnewUI(useNextClassId ? "nextClass-studentId" : "id") || "";
-            if (assignUsluga) {
-                document.getElementById('taskserviceid').value = SearchinAFnewUI("nextClass-educationServiceId") || "";
-            } else {
-                document.getElementById('taskserviceid').value = "";
-            }
-
-            let comEl = document.getElementById('taskcomment');
-            if (commentPrefix) {
-                comEl.value = comEl.value ? comEl.value + "\n" + commentPrefix : commentPrefix;
-            }
-            saveTaskDraft();
-
-            // Во всех 4 критических пресетах в «ID пользователя» попадает ученик
-            if (checkServices) checkStudentServices(document.getElementById('taskuserid').value);
-        };
-
-        // ИСПРАВЛЕНИЕ: Кнопки пресетов теперь направляют в Техподдержку 1Л Исход.
-        document.getElementById('critteachertostudent').onclick = () => applyPreset('highest', 'tech_support_outgoing_crm2', 'Обратился П. Связаться с У.', '✅ Проверил связь с П, все ок, свяжитесь с У! КРИТ', true, true, true);
-        document.getElementById('critstudenttoteacher').onclick = () => applyPreset('highest', 'tech_support_outgoing_crm2', 'Обратился У. Связаться с П.', '✅Проверил связь с У, все ок, свяжитесь с П! КРИТ', true, false, true);
-        document.getElementById('critteacherno').onclick = () => applyPreset('highest', 'tech_support_outgoing_crm2', '🔴 Крит Н.О. П', '⚠️ Неполадка со стороны П. в чате н.о. Пожалуйста, свяжитесь с П КРИТ', true, true, true);
-        document.getElementById('critstudentno').onclick = () => applyPreset('highest', 'tech_support_outgoing_crm2', '🔴 Крит Н.О. У', '⚠️ Неполадка со стороны У. в чате н.о. Пожалуйста, свяжитесь с У КРИТ', true, false, true);
-
-        document.getElementById('highsecondline').onclick = () => applyPreset('high', 'tech_support_second_line_crm2', null, 'Дата и время календаря:\nПриоритетный способ связи:\nОписание неполадки:\nЧто было сделано:', false, false);
-        document.getElementById('highteachertc').onclick = () => applyPreset('high', 'teachers_care_crm', null, null, false, false);
-        document.getElementById('highteachersc').onclick = () => applyPreset('high', 'outgoing_calls_crm2', null, null, false, false);
-        document.getElementById('lowkm').onclick = () => applyPreset('low', 'crisis_manager', null, null, true, false);
-        document.getElementById('low2lvimbug').onclick = () => applyPreset('low', 'tech_support_second_line_crm2', null, 'Краткое описание:\nШаги воспроизведения:\nОП:\nФП:\nСсылки на скриншоты:\nНужна ли ОС:', false, false);
-
-        const validateField = (el, condition) => {
-            if (!condition) {
-                el.classList.add('err-shake-task');
-                // Убираем класс через 450мс, чтобы можно было вызвать анимацию повторно
-                setTimeout(() => el.classList.remove('err-shake-task'), 450);
-                return false;
-            }
-            el.classList.remove('err-shake-task'); // Если поле валидно, убираем подсветку
-            return true;
-        };
-
-        // Отправка формы Autofaq.
-        // ЗАЩИТА: при любой ошибке НИЧЕГО не очищается — поля, заметка и черновик
-        // остаются на месте, оператор правит и жмёт «Повторить».
-        document.getElementById('createtask').onclick = async function () {
-            const statusBox = document.getElementById('taskSubmitStatus');
-            let chathash = document.getElementById('chathashlnk');
-            let priority = document.getElementById('priority');
-            let cs = document.getElementById('customerservice');
-            let tservid = document.getElementById('taskserviceid');
-            let tuserid = document.getElementById('taskuserid');
-            let comment = document.getElementById('taskcomment');
-
-            // --- САНИТИЗАЦИЯ: в поля возвращается ровно то, что уйдёт на сервер.
-            // Невидимые символы убираем, в ID оставляем только цифры —
-            // оператор видит в форме актуальное содержимое запроса.
-            comment.value = sanitizeTaskText(comment.value);
-            tuserid.value = tuserid.value.trim().replace(/\D/g, '');
-            tservid.value = tservid.value.trim().replace(/\D/g, '');
-            chathash.value = chathash.value.trim();
-
-            // Сбрасываем старые ошибки перед новой проверкой
-            [chathash, priority, cs, tservid, tuserid, comment].forEach(el => el.classList.remove('err-shake-task'));
-
-            let isValid = true;
-
-            // Базовые проверки
-            isValid &= validateField(chathash, chathash.value.length >= 3);
-            isValid &= validateField(priority, priority.value !== "" && priority.value !== null);
-            isValid &= validateField(cs, cs.value !== "" && cs.value !== null);
-            isValid &= validateField(tuserid, tuserid.value.trim().length >= 3);
-            isValid &= validateField(comment, comment.value.trim().length >= 3);
-
-            // ЛОГИКА ПРОВЕРКИ ID УСЛУГИ (как в старом коде):
-            // ID услуги обязателен ТОЛЬКО если:
-            // 1. Отдел = Кризис менеджеры (любой приоритет)
-            // 2. Отдел = Техподдержка 1Л CRM Исход И приоритет = КРИТИЧЕСКИЙ
-            const isServiceIdRequired = (cs.value === 'crisis_manager') ||
-                (cs.value === 'tech_support_outgoing_crm2' && priority.value === 'highest');
-
-            if (isServiceIdRequired) {
-                isValid &= validateField(tservid, tservid.value.trim().length >= 3);
-            }
-
-            if (!isValid) {
-                statusBox.style.display = 'none';
-                createAndShowButton('Проверьте правильность заполнения выделенных полей', 'error');
-                return;
-            }
-
-            // Если всё ок — отправляем
-            const btn = this;
-            btn.disabled = true;
-            btn.style.opacity = '0.6';
-            btn.style.cursor = 'not-allowed';
-            btn.innerHTML = '⏳ Отправка...';
-            statusBox.style.display = 'none';
-
-            try {
-                // Сервер ожидает строку "null" (не пустую строку), когда услуга не указана
-                let usluga = tservid.value.trim() === "" ? "null" : tservid.value.trim();
-                let conversid = chathash.value;
-
-                let elementsObj = [
-                    { name: "priority", isFile: false, value: priority.value },
-                    { name: "category", isFile: false, value: cs.value },
-                    { name: "educationServiceIdInput", isFile: false, value: usluga },
-                    { name: "userId", isFile: false, value: tuserid.value.trim() },
-                    { name: "comment", isFile: false, value: comment.value }
-                ];
-
-                if (!SearchinAFnewUI("userType")) {
-                    let initId = tuserid.value.trim();
-                    elementsObj.push({ name: "initiatorId", isFile: false, value: initId ? parseInt(initId) : 0 });
-                }
-
-                const result = await sendAutofaqActionDetailed(conversid, elementsObj);
-
-                if (result.ok) {
-                    // Заметку отправляем только после подтверждения задачи;
-                    // если она не ушла — не мешаем, оператор пришлёт вручную
-                    let noteFailed = false;
-                    if (NoteFlag === 1) {
-                        try {
-                            // await: если sendComment асинхронный, его ошибка раньше
-                            // не ловилась, и «заметка не отправилась» не показывалось.
-                            await sendComment(NoteText, conversid);
-                            NoteNoticeClear();
-                        } catch (e) {
-                            console.error('Note send error:', e);
-                            noteFailed = true;
-                        }
-                    }
-
-                    // Форму скрываем и чистим ТОЛЬКО после подтверждения сервера
-                    document.getElementById('AF_Createtask').style.display = 'none';
-                    if (typeof taskBut !== 'undefined') taskBut.classList.remove('active');
-
-                    clearFormFields();
-                    clearTaskDraft(conversid);
-
-                    typeof createAndShowButton === 'function' && createAndShowButton(
-                        noteFailed ? '✅ Задача создана, но заметка не отправилась — пришли её вручную' : '✅ Задача успешно создана',
-                        noteFailed ? 'error' : 'message'
-                    );
-                } else {
-                    // ❗ НИЧЕГО НЕ ОЧИЩАЕМ: поля, заметка и черновик сохранены.
-                    // Черновик переживёт даже перезагрузку страницы (localStorage).
-                    const msg = describeSubmitError(result);
-                    statusBox.innerHTML = `⚠️ ${taskEsc(msg)}<br><span style="opacity: 0.75;">Поля и черновик сохранены — исправь и нажми «Повторить».</span>`;
-                    statusBox.style.display = 'block';
-                    btn.innerHTML = '🔁 Повторить отправку';
-                    createAndShowButton(msg, 'error');
-                }
-            } catch (e) {
-                // Страховка: любая ошибка в коде обработки не должна потерять данные
-                console.error('Task submit fatal:', e);
-                statusBox.innerHTML = '⚠️ Непредвиденная ошибка отправки — поля и черновик сохранены, попробуй ещё раз';
-                statusBox.style.display = 'block';
-                btn.innerHTML = '🔁 Повторить отправку';
-            } finally {
-                btn.disabled = false;
-                btn.style.opacity = '1';
-                btn.style.cursor = 'pointer';
-                if (!btn.innerHTML.includes('Повторить')) btn.innerHTML = '🚀 Отправить задачу';
-            }
-        };
-
-        const setupFastNote = (id, text) => {
-            document.getElementById(id).onclick = () => { copyToClipboard(text); sendCommentQuiet(text); };
-        };
-        setupFastNote('studcontact', '👽 Обратился П. Связаться с 👨‍🎓 У');
-        setupFastNote('teachcontact', '👨‍🎓 Обратился У. Связаться с 👽 П');
-        setupFastNote('nrstudent', '🔴 Крит Н.О. 👨‍🎓 У');
-        setupFastNote('nrteacher', '🔴 Крит Н.О. 👽 П');
-
-        // Полная очистка полей (+ удаление черновика снаружи). Вызывается и после успешной отправки
-        const clearFormFields = () => {
-            document.getElementById('chathashlnk').value = '';
-            document.getElementById('taskcomment').value = '';
-            document.getElementById('taskserviceid').value = '';
-            document.getElementById('taskuserid').value = '';
-            document.getElementById('useriddata').value = '';
-            document.getElementById('priority').value = '';
-            document.getElementById('customerservice').value = '';
-            document.getElementById('priority').style.color = '#fff';
-            document.getElementById('taskSubmitStatus').style.display = 'none';
-            NoteNoticeClear();
-        };
-
-        // ⌫ с защитой от случайного клика: первый клик — предупреждение, второй в течение 3 сек — очистка
-        const clearBtn = document.getElementById('clearcreateform');
-        const disarmClearBtn = () => {
-            clearTimeout(clearBtn._armTimer);
-            delete clearBtn.dataset.armed;
-            clearBtn.textContent = '⌫';
-            clearBtn.title = 'Очистить форму';
-            clearBtn.style.borderColor = '';
-            clearBtn.style.color = '';
-        };
-        clearBtn.onclick = function () {
-            const hasContent = ['taskcomment', 'taskserviceid', 'taskuserid', 'useriddata']
-                .some(id => document.getElementById(id).value.trim())
-                || document.getElementById('priority').value
-                || document.getElementById('customerservice').value;
-
-            if (hasContent && !this.dataset.armed) {
-                this.dataset.armed = '1';
-                this.textContent = '❓';
-                this.title = 'Точно очистить? Нажми ещё раз';
-                this.style.borderColor = 'rgba(244, 63, 94, 0.6)';
-                this.style.color = 'var(--accent-rose)';
-                clearTimeout(this._armTimer);
-                this._armTimer = setTimeout(disarmClearBtn, 3000);
-                return;
-            }
-
-            const conversid = document.getElementById('chathashlnk').value.trim();
-            disarmClearBtn();
-            clearFormFields();
-            clearTaskDraft(conversid);
-        };
-
-    } else {
-        document.getElementById('AF_Createtask').style.display = 'none';
-        // При открытии ставится класс 'active' — его же и снимаем
-        // (раньше снимался 'activeScriptBtn', и кнопка оставалась подсвеченной).
-        if (typeof taskBut !== 'undefined') taskBut.classList.remove('active', 'activeScriptBtn');
-        let conversid = document.getElementById('chathashlnk').value;
-        sendAutofaqAction(conversid);
     }
 
-    function NoteNoticeSet() {
-        document.getElementById('NoteNoticeText').innerText = NoteText;
-        document.getElementById('NoteNoticeWrap').style.display = 'block';
+    // ---------- Заметка вместе с задачей ----------
+    function setNote(text) {
+        NoteFlag = 1;
+        NoteText = text;
+        $('NoteNoticeText').innerText = text;
+        $('NoteNoticeWrap').style.display = 'block';
         saveTaskDraft();
     }
-    function NoteNoticeClear() {
-        document.getElementById('NoteNoticeWrap').style.display = 'none';
-        document.getElementById('NoteNoticeText').innerText = '';
-        NoteText = '';
+    function clearNote() {
         NoteFlag = 0;
+        NoteText = '';
+        $('NoteNoticeText').innerText = '';
+        $('NoteNoticeWrap').style.display = 'none';
         saveTaskDraft();
     }
-    document.getElementById('NoteNoticeText').onclick = NoteNoticeClear;
-}
+
+    // ---------- Вид формы ----------
+    // ID услуги обязателен для кризис-менеджеров и для критических задач на 1Л
+    const serviceRequired = () => el.dept.value === 'crisis_manager' ||
+        (el.dept.value === 'tech_support_outgoing_crm2' && el.prio.value === 'highest');
+
+    function syncForm() {
+        for (const button of $('taskPrio').children) {
+            button.setAttribute('aria-pressed', String(button.dataset.prio === el.prio.value));
+        }
+        const preset = PRESETS[form.preset];
+        if (preset && (preset.prio !== el.prio.value || preset.dept !== el.dept.value)) form.preset = '';
+        for (const key of Object.keys(PRESETS)) $(key).classList.toggle('is-active', key === form.preset);
+
+        el.service.placeholder = serviceRequired() ? 'ID услуги, нужен' : 'ID услуги';
+        for (const card of el.list.querySelectorAll('.srv-card')) {
+            const picked = card.dataset.id === el.service.value;
+            card.classList.toggle('is-picked', picked);
+            card.querySelector('.movetoservid-btn').innerHTML = picked ? `${TASK_ICON.check}Выбрана` : `${TASK_ICON.take}В задачу`;
+        }
+    }
+
+    function clearErrors() {
+        el.win.querySelectorAll('.is-missing').forEach((node) => node.classList.remove('is-missing'));
+        el.status.style.display = 'none';
+        el.submit.querySelector('span').textContent = 'Отправить задачу';
+    }
+
+    function clearFields() {
+        el.hash.value = ''; // первым: пустая форма не должна затереть черновик своего чата
+        for (const id of FIELDS) $(id).value = '';
+        form.preset = '';
+        clearNote();
+        clearErrors();
+        resetServices();
+        syncForm();
+    }
+
+    // ---------- Чат формы ----------
+    function openNative(chatId) {
+        form.nativeChat = chatId;
+        sendAutofaqAction(chatId, [{ name: 'buttonId', isFile: false, value: 'b49609f3-9ff7-4ba5-a8a8-f2cef770bf19' }], true);
+    }
+    function closeNative() {
+        if (form.nativeChat) sendAutofaqAction(form.nativeChat);
+        form.nativeChat = '';
+    }
+
+    /**
+     * Переводит форму на другой чат. Поля прежнего уходят в его черновик, у нового восстанавливаются свои.
+     * Раньше менялся только хеш: ID ученика и комментарий из прошлого чата оставались в задаче для нового.
+     */
+    function switchChat(chatId) {
+        const previous = el.hash.value.trim();
+        if (!chatId || chatId === previous) return;
+
+        const typedWithoutChat = !previous && hasContent();
+        if (previous) {
+            saveTaskDraft();
+            clearFields();
+        }
+        closeNative();
+
+        form.hasUserType = null;
+        el.hash.value = chatId;
+
+        if (typedWithoutChat) {
+            // Форму начали заполнять до выбора чата — текст остаётся и закрепляется за этим чатом
+            clearTaskDraft('__nochat__');
+            saveTaskDraft();
+        } else if (restoreTaskDraft(chatId)) {
+            toast('Черновик этой задачи восстановлен');
+        }
+
+        openNative(chatId);
+        syncForm();
+        watch();
+    }
+
+    /** Раз в 2 секунды, пока окно открыто: идёт ли урок и не открыт ли другой чат. */
+    function watch() {
+        if (!isOpen()) return;
+        const current = getChatId();
+        const same = !current || current === el.hash.value;
+
+        el.banner.hidden = same || !el.hash.value;
+        if (current && same) form.hasUserType = Boolean(SearchinAFnewUI('userType'));
+        if (current && !el.hash.value && !form.sending) switchChat(current);
+
+        const lesson = String(SearchinAFnewUI('nextClass-statusHTML') || '').toLowerCase().replace(/ё/g, 'е');
+        // «не идет» тоже содержит «идет», поэтому отрицание проверяем первым
+        const state = !lesson ? '' : lesson.includes('идет') && !/не\s+идет/.test(lesson) ? 'on' : 'off';
+        el.lesson.dataset.state = state;
+        el.lesson.textContent = { '': 'Урок: нет данных', on: 'Урок идёт', off: 'Урок не идёт' }[state];
+
+        placeHelper();
+        syncForm();
+    }
+
+    /** Панель услуг слева, а если там не помещается — справа. */
+    function placeHelper() {
+        const box = el.layout.getBoundingClientRect();
+        el.layout.classList.toggle('is-right', box.left < 334 && innerWidth - box.right > box.left);
+    }
+
+    // ---------- Услуги ученика ----------
+    function setCallState(state) {
+        const icon = { idle: 'phone', load: 'loader', yes: 'phone', no: 'phoneOff', error: 'phone' }[state];
+        $('noCallWrap').dataset.state = state;
+        $('noCallIcon').innerHTML = TASK_ICON[icon];
+        $('noCallIcon').classList.toggle('task-spin', state === 'load');
+        $('noCallLabel').textContent = {
+            idle: 'Можно ли звонить, покажет поиск',
+            load: 'Проверяем, можно ли звонить',
+            yes: 'Можно звонить ученику',
+            no: 'Не звонить ученику',
+            error: 'Не удалось узнать, можно ли звонить'
+        }[state];
+    }
+    window.setNoCallState = (forbidden) => setCallState(forbidden ? 'no' : 'yes');
+
+    const emptyNote = (text) => `<div class="srv-empty">${taskEsc(text)}</div>`;
+
+    /** Чужие услуги и «можно звонить» от прошлого ученика оставаться не должны. */
+    function resetServices(text = '') {
+        form.search++;
+        el.list.innerHTML = text ? emptyNote(text) : '';
+        el.kits.innerHTML = '';
+        setCallState('idle');
+    }
+
+    function loadConfig() {
+        form.config ??= sendBgRequest('https://backend.skyeng.ru/api/products/configurations/')
+            .then((data) => (srvcont = data))
+            .catch((error) => {
+                console.error('Ошибка загрузки конфигураций:', error);
+                form.config = null; // попробуем ещё раз при следующем поиске
+            });
+        return form.config;
+    }
+
+    const personText = (person) => {
+        const { id = '', name = '', surname = '' } = person?.general || {};
+        return [id, name, surname].filter(Boolean).join(' ');
+    };
+
+    async function findServices() {
+        const studentId = el.find.value.trim();
+        if (!studentId) { el.find.focus(); return; }
+
+        const search = ++form.search;
+        const cmplData = $('cmplData'); // таблицы комплектаций живут в окне AF_Complectations (Userinfo.js)
+
+        setCallState('load');
+        el.list.innerHTML = emptyNote('Ищем услуги…');
+        el.kits.innerHTML = '';
+        if (cmplData) cmplData.innerHTML = '';
+
+        const base = 'https://backend.skyeng.ru/api';
+        const person = sendBgRequest(`${base}/persons/${studentId}`);
+
+        // Можно ли звонить, показываем сразу и отдельно: сбой этой проверки не прячет услуги
+        person.then(
+            (data) => { if (search === form.search) setCallState(!data?.data ? 'error' : data.data.isForbiddenToCall ? 'no' : 'yes'); },
+            () => { if (search === form.search) setCallState('error'); }
+        );
+
+        const [services, kits] = await Promise.allSettled([
+            sendBgRequest(`${base}/persons/${studentId}/education-services/`),
+            sendBgRequest(`${base}/v1/students/${studentId}/education-service-kits/`),
+            loadConfig()
+        ]);
+        if (search !== form.search) return; // уже ищут другого ученика
+
+        el.list.innerHTML = '';
+        let lost = 0;
+        let shown = 0;
+
+        // Потерянные услуги (stage === 'lost') не показываем: задачи ставим только по живым
+        for (const service of services.value?.data || []) {
+            if (service.incorrectnessReason != null) continue;
+            if (service.stage === 'lost') { lost++; continue; }
+            el.list.append(serviceCard(service, studentId));
+            shown++;
+        }
+
+        const kitResult = renderKits(kits.value?.data || [], cmplData, studentId);
+        lost += kitResult.lost;
+
+        const failed = [services, kits].find((item) => item.status === 'rejected');
+        if (failed) {
+            el.list.insertAdjacentHTML('beforeend', emptyNote(`${services.status === 'rejected' ? 'Услуги' : 'Комплектации'} не загрузились: ${failed.reason?.message || 'ошибка'}`));
+        } else if (!shown && !kitResult.shown) {
+            el.list.insertAdjacentHTML('beforeend', emptyNote(lost ? 'Живых услуг нет, есть только потерянные.' : 'Услуг не найдено.'));
+        }
+        if (lost) {
+            el.list.insertAdjacentHTML('beforeend',
+                `<div class="srv-hidden-note" title="Задачи ставим только по живым услугам">Скрыто потерянных: ${lost}</div>`);
+        }
+        syncForm();
+    }
+
+    function pickService(id, studentId) {
+        el.service.value = id;
+        el.service.classList.remove('is-missing');
+        if (!el.user.value) el.user.value = studentId;
+        saveTaskDraft();
+        syncForm();
+    }
+
+    function serviceCard(service, studentId) {
+        const config = srvcont?.data?.find((item) => item.serviceTypeKey === service.serviceTypeKey);
+        const trial = ['after_trial', 'before_call'].includes(service.stage);
+
+        const card = document.createElement('div');
+        card.className = 'glass-panel-task srvhhelpnomove outservfield-item srv-card';
+        card.dataset.id = String(service.id);
+        card.style.setProperty('--srv-tone', trial ? '#fdba74' : '#86efac');
+        card.innerHTML = `
+            <div class="srv-card-head">${trial ? 'Этап ВУ' : 'Регулярные занятия'}<span class="srv-balance">Баланс ${taskEsc(service.balance ?? 0)}</span></div>
+            <div class="srv-name">${taskEsc(service.id)} · ${taskEsc(config?.shortTitle || service.serviceTypeKey || 'Услуга')}</div>
+            <div class="srv-person" title="Ученик"><b class="who-s">${TASK_ICON.student}</b><span>${taskEsc(personText(service.student) || '—')}</span></div>
+            <div class="srv-person" title="Преподаватель"><b class="who-t">${TASK_ICON.teacher}</b><span>${taskEsc(personText(service.teacher) || '—')}</span></div>
+            <div class="srv-actions">
+                <button type="button" class="glass-btn-task movetoservid-btn">В задачу</button>
+                <button type="button" class="glass-btn-task specomment-btn" data-id="${taskEsc(service.id)}" title="Спец. комментарий по услуге">${TASK_ICON.chat}Комментарий</button>
+            </div>`;
+        card.querySelector('.movetoservid-btn').onclick = () => pickService(String(service.id), studentId);
+        card.querySelector('.specomment-btn').onclick = (event) => showSpecComment(event.currentTarget, studentId, service.id);
+        return card;
+    }
+
+    async function showSpecComment(button, studentId, serviceId) {
+        const cell = button.matches('td');
+        const label = (text) => { if (cell) button.textContent = text; else button.textContent = text; };
+        try {
+            const data = await sendBgRequest(`https://backend.skyeng.ru/api/students/${studentId}/education-services/${serviceId}/general/`);
+            const note = data?.data?.operatorNote;
+            if (!note) {
+                label(cell ? 'нет' : 'Комментария нет');
+                return;
+            }
+            // Экранируем ровно один раз; переносы строк показывает white-space: pre-wrap у окна
+            const aboutCalls = note.toLowerCase().includes('звон');
+            button.classList.toggle('is-warn', aboutCalls);
+            if (aboutCalls) button.title = 'В комментарии есть про звонки';
+            handleSpecCommentClick(aboutCalls ? highlightSearchText(note, 'звон') : chmafEsc(note));
+        } catch (error) {
+            console.error('Спец. комментарий:', error);
+            label(cell ? 'сбой' : 'Не загрузился');
+        }
+    }
+
+    function renderKits(kits, cmplData, studentId) {
+        let lost = 0;
+        const live = kits.filter((kit) => {
+            if (kit.incorrectnessReason != null) return false;
+            if (kit.stage === 'lost') { lost++; return false; }
+            return true;
+        });
+        if (!live.length) return { lost, shown: 0 };
+
+        el.kits.innerHTML = `<button type="button" id="openComplectationTaskCreate" class="glass-btn-task" style="width: 100%;">${TASK_ICON.box}Открыть комплектации (${live.length})</button>`;
+        $('openComplectationTaskCreate').onclick = () => {
+            const win = $('AF_Complectations');
+            if (win) win.style.display = win.style.display === 'none' ? '' : 'none';
+        };
+        if (!cmplData) return { lost, shown: live.length };
+
+        const th = (text, align = 'left') => `<th style="padding: 6px; font-weight: 600; text-align: ${align}; color: #94a3b8;">${text}</th>`;
+
+        for (const kit of live) {
+            const services = (kit.educationServices || []).filter((item) => {
+                if (item.stage === 'lost') { lost++; return false; }
+                return true;
+            });
+            if (!services.length) continue;
+
+            const rows = services.map((item) => {
+                const { formattedText, lessontype } = formatServiceType(String(item.serviceTypeKey || ''));
+                const id = taskEsc(item.id);
+                return `<tr style="border-bottom: 1px solid rgba(52, 66, 88, 0.6);">
+                    <td style="padding: 6px;"><a href="https://crm2.skyeng.ru/persons/${taskEsc(kit.student?.general?.id ?? studentId)}/services/${id}" target="_blank" rel="noopener noreferrer" style="color: #a9c0ff; text-decoration: none; font-weight: 600;">${id}</a></td>
+                    <td style="padding: 6px;">${formattedText}</td>
+                    <td data-id="${id}" data-lesson="${lessontype}" class="complect-nextlesson" style="padding: 6px;">…</td>
+                    <td class="specomment-compl" data-id="${id}" title="Спец. комментарий" style="padding: 6px; cursor: pointer; color: #a9c0ff;">показать</td>
+                    <td class="insert-complect-id" data-id="${id}" title="Взять услугу в задачу" style="padding: 6px; cursor: pointer; color: #a9c0ff; font-weight: 600;">взять</td>
+                </tr>`;
+            }).join('');
+
+            cmplData.insertAdjacentHTML('beforeend',
+                `<div class="glass-panel-task" style="margin-bottom: 10px; padding: 12px;">
+                    <div style="font-weight: 700; margin-bottom: 6px; font-size: 13px;">${taskEsc(kit.productKit?.title || 'Комплектация')} <span style="color: #94a3b8; font-weight: 600;">· ${taskEsc(kit.stage)}</span></div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px;">
+                        <tr style="background: #162133; border-bottom: 1px solid #344258;">${th('ID')}${th('STK')}${th('Урок')}${th('СК')}<th></th></tr>${rows}
+                    </table>
+                </div>`);
+        }
+
+        cmplData.querySelectorAll('.insert-complect-id').forEach((cell) => {
+            cell.onclick = () => {
+                pickService(cell.dataset.id, studentId);
+                toast(`Услуга ${cell.dataset.id} взята в задачу`);
+            };
+        });
+        cmplData.querySelectorAll('.specomment-compl').forEach((cell) => {
+            cell.onclick = () => showSpecComment(cell, studentId, cell.dataset.id);
+        });
+        cmplData.querySelectorAll('.complect-nextlesson').forEach(loadNextLesson);
+        return { lost, shown: live.length };
+    }
+
+    async function loadNextLesson(cell) {
+        const group = cell.dataset.lesson === 'f2f' ? '' : 'group/';
+        try {
+            const data = await sendBgRequest(`https://backend.skyeng.ru/api/students/education-services/${cell.dataset.id}/timetable/${group}future-lessons/`);
+            const startedAt = data?.data?.[0]?.startedAt;
+            if (!startedAt) { cell.textContent = '—'; return; }
+
+            const lesson = new Date(startedAt);
+            cell.textContent = new Intl.DateTimeFormat('ru-RU', {
+                timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+            }).format(lesson);
+
+            const minutes = (Date.now() - lesson) / 60_000;
+            if (minutes >= -50 && minutes <= 10) {
+                cell.style.color = '#fca5a5';
+                cell.style.fontWeight = '700';
+            }
+        } catch {
+            cell.textContent = '—';
+        }
+    }
+
+    // ---------- Отправка ----------
+    /** Чего не хватает: поле остаётся подсвеченным, пока его не заполнят. */
+    function validate() {
+        const checks = [
+            [el.hash, el.hash.value.length >= 3, 'чат'],
+            [$('taskPrio'), Boolean(el.prio.value), 'приоритет'],
+            [el.dept, Boolean(el.dept.value), 'отдел'],
+            [el.service, !serviceRequired() || el.service.value.length >= 3, 'ID услуги'],
+            [el.user, el.user.value.length >= 3, 'ID пользователя'],
+            [el.comment, el.comment.value.trim().length >= 3, 'комментарий']
+        ];
+        for (const [node, ok] of checks) node.classList.toggle('is-missing', !ok);
+        return checks.filter(([, ok]) => !ok);
+    }
+
+    function showStatus(html) {
+        el.status.innerHTML = html;
+        el.status.style.display = 'block';
+        el.status.scrollIntoView({ block: 'nearest' });
+    }
+
+    // При любой ошибке ничего не очищается: поля, заметка и черновик остаются на месте
+    async function submit() {
+        if (form.sending) return;
+
+        // В поля возвращается ровно то, что уйдёт на сервер
+        el.comment.value = sanitizeTaskText(el.comment.value);
+        el.user.value = el.user.value.replace(/\D/g, '');
+        el.service.value = el.service.value.replace(/\D/g, '');
+        el.hash.value = el.hash.value.trim();
+        clearErrors();
+
+        const missing = validate();
+        if (missing.length) {
+            showStatus(`Не хватает: ${missing.map(([, , name]) => name).join(', ')}.`);
+            const first = missing.find(([node]) => !node.disabled)?.[0];
+            (first?.id === 'taskPrio' ? first.firstElementChild : first)?.focus();
+            return;
+        }
+
+        const chatId = el.hash.value;
+        const label = el.submit.querySelector('span');
+        form.sending = true;
+        el.submit.disabled = true;
+        el.submit.classList.add('is-busy');
+        el.submit.querySelector('.task-i').outerHTML = TASK_ICON.loader;
+        label.textContent = 'Отправляем…';
+
+        let failure = '';
+        try {
+            const elements = [
+                { name: 'priority', isFile: false, value: el.prio.value },
+                { name: 'category', isFile: false, value: el.dept.value },
+                // Сервер ожидает строку "null" (не пустую строку), когда услуга не указана
+                { name: 'educationServiceIdInput', isFile: false, value: el.service.value || 'null' },
+                { name: 'userId', isFile: false, value: el.user.value },
+                { name: 'comment', isFile: false, value: el.comment.value }
+            ];
+
+            // Поле userType смотрим у чата задачи, а не у того, который открыт сейчас
+            const current = getChatId();
+            const hasUserType = !current || current === chatId || form.hasUserType === null
+                ? Boolean(SearchinAFnewUI('userType'))
+                : form.hasUserType;
+            if (!hasUserType) elements.push({ name: 'initiatorId', isFile: false, value: parseInt(el.user.value, 10) || 0 });
+
+            const result = await sendAutofaqActionDetailed(chatId, elements);
+
+            if (result.ok) {
+                const note = NoteFlag === 1 ? NoteText : '';
+                form.nativeChat = ''; // форма в AutoFAQ закрылась вместе с отправкой
+                clearFields();
+                clearTaskDraft(chatId);
+                hideWindow();
+
+                // Заметка только после подтверждения задачи. Не ушла — текст в буфере, чтобы вставить вручную
+                if (note) {
+                    try {
+                        await sendComment(note, chatId);
+                    } catch (error) {
+                        console.error('Note send error:', error);
+                        copyToClipboard(note);
+                        toast('Задача создана, но заметка не отправилась. Её текст скопирован, вставьте в чат вручную', 'error');
+                        return;
+                    }
+                }
+                toast('✅ Задача создана');
+                return;
+            }
+            failure = describeSubmitError(result);
+        } catch (error) {
+            console.error('Task submit fatal:', error);
+            failure = 'Непредвиденная ошибка отправки. Поля сохранены, попробуйте ещё раз';
+        } finally {
+            form.sending = false;
+            el.submit.disabled = false;
+            el.submit.classList.remove('is-busy');
+            el.submit.querySelector('.task-i').outerHTML = TASK_ICON.send;
+            label.textContent = failure ? 'Повторить отправку' : 'Отправить задачу';
+        }
+        showStatus(taskEsc(failure));
+        toast(failure, 'error');
+    }
+
+    // ---------- Окно ----------
+    function hideWindow() {
+        el.win.style.display = 'none';
+        // 'activeScriptBtn' — класс из прежних версий
+        if (typeof taskBut !== 'undefined') taskBut.classList.remove('active', 'activeScriptBtn');
+        if ($('AF_Complectations')) $('AF_Complectations').style.display = 'none';
+        $('hideMeSpecComm').click();
+        disarmClear();
+        closeNative();
+    }
+
+    window.gettaskButButtonPress = () => {
+        if (isOpen()) { hideWindow(); return; }
+
+        el.win.style.display = '';
+        if (typeof taskBut !== 'undefined') taskBut.classList.add('active');
+        loadConfig();
+
+        const current = getChatId();
+        if (current && current !== el.hash.value) switchChat(current);
+        else if (el.hash.value) openNative(el.hash.value); // то же самое окно: поля на месте
+        watch();
+    };
+
+    setInterval(watch, 2000);
+    document.addEventListener('pointerup', () => isOpen() && placeHelper());
+    window.addEventListener('resize', () => isOpen() && placeHelper());
+
+    // ---------- Очистка: второй клик в течение 3 секунд подтверждает ----------
+    const clearBtn = $('clearcreateform');
+    let armTimer = 0;
+    function disarmClear() {
+        clearTimeout(armTimer);
+        clearBtn.classList.remove('is-armed');
+        clearBtn.innerHTML = TASK_ICON.broom;
+    }
+    clearBtn.onclick = () => {
+        if (form.sending) return;
+        if (hasContent() && !clearBtn.classList.contains('is-armed')) {
+            clearBtn.classList.add('is-armed');
+            clearBtn.textContent = 'Очистить?';
+            armTimer = setTimeout(disarmClear, 3000);
+            return;
+        }
+        const chatId = el.hash.value;
+        disarmClear();
+        clearFields();
+        clearTaskDraft(chatId);
+        el.hash.value = chatId; // чат остаётся: раньше после очистки задачу было не отправить
+    };
+
+    // ---------- Обработчики ----------
+    $('hideMeCreateForm').onclick = hideWindow;
+    el.submit.onclick = submit;
+    $('NoteNoticeText').onclick = clearNote;
+    $('getuserservices').onclick = findServices;
+    $('taskSwitchChat').onclick = () => { if (!form.sending) switchChat(getChatId()); };
+    $('refreshhashcreateform').onclick = () => {
+        if (form.sending) return;
+        const current = getChatId();
+        if (!current) toast('Чат не открыт', 'warning');
+        else if (current !== el.hash.value) switchChat(current);
+        watch();
+    };
+    for (const key of Object.keys(PRESETS)) $(key).onclick = () => applyPreset(key);
+
+    $('taskPrio').addEventListener('click', (event) => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        el.prio.value = button.dataset.prio;
+        el.prio.dispatchEvent(new Event('change'));
+    });
+
+    $('searchuserservices').onclick = () => {
+        const id = el.user.value.replace(/\D/g, '');
+        if (id.length < 3) { el.user.focus(); return; }
+        el.find.value = id;
+        saveTaskDraft();
+        findServices();
+    };
+    el.find.addEventListener('keydown', (event) => { if (event.key === 'Enter') findServices(); });
+    el.user.addEventListener('keydown', (event) => { if (event.key === 'Enter') $('searchuserservices').click(); });
+
+    // Из вставленной ссылки берём ID, а не все цифры подряд: «crm2.skyeng.ru/persons/123» давало 2123
+    for (const input of [el.service, el.user, el.find]) {
+        input.addEventListener('paste', (event) => {
+            const text = event.clipboardData?.getData('text') || '';
+            const found = text.match(input === el.service ? /services\/(\d+)/ : /persons\/(\d+)/)?.[1];
+            if (!found) return;
+            event.preventDefault();
+            input.value = found;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    }
+
+    for (const id of FIELDS) {
+        const onEdit = () => {
+            saveTaskDraft();
+            (id === 'priority' ? $('taskPrio') : $(id)).classList.remove('is-missing');
+            if (!el.win.querySelector('.is-missing') && !form.sending) el.status.style.display = 'none';
+            if (!serviceRequired()) el.service.classList.remove('is-missing');
+            syncForm();
+        };
+        $(id).addEventListener('input', onEdit);
+        $(id).addEventListener('change', onEdit);
+    }
+
+    const fastNotes = {
+        studcontact: '👽 Обратился П. Связаться с 👨‍🎓 У',
+        teachcontact: '👨‍🎓 Обратился У. Связаться с 👽 П',
+        nrstudent: '🔴 Крит Н.О. 👨‍🎓 У',
+        nrteacher: '🔴 Крит Н.О. 👽 П'
+    };
+    for (const [id, text] of Object.entries(fastNotes)) {
+        $(id).onclick = async () => {
+            const button = $(id);
+            if (button.disabled) return; // двойной клик отправлял заметку дважды
+            button.disabled = true;
+            copyToClipboard(text);
+            await sendCommentQuiet(text);
+            button.disabled = false;
+        };
+    }
+
+    setCallState('idle');
+    syncForm();
+})();
 
 // Отправка запросов на AutoFAQ с детальным результатом.
 // Транспорт безопасен для любых спецсимволов: FormData + JSON.stringify — браузер сам
