@@ -185,6 +185,17 @@ const glassStylesTask = `
 </style>
 `;
 
+// Прежние эмодзи окна задачи — для настройки «Новые иконки → Окно задачи» = выкл
+const TASK_EMOJI = {
+    close: '❌', task: '📝', refresh: '♻️', broom: '🧹', chat: '💬', team: '🏢', ticket: '🎫', user: '👤', search: '🔍',
+    send: '🚀', loader: '⏳', teacher: '👽', student: '👨‍🎓', callOut: '📞', calendar: '📅', crisis: '🤬', bug: '🥈',
+    low: '🟢', high: '🟣', highest: '🔴', take: '➡️', check: '✅', box: '📦', phone: '📞', phoneOff: '📵'
+};
+const TASK_DEPT_EMOJI = {
+    tech_support_outgoing_crm2: '🛠️', teachers_care_crm: '👽', content_management: '📄',
+    outgoing_calls_crm2: '📞', tech_support_second_line_crm2: '🥈', crisis_manager: '🤬'
+};
+
 // Иконки окна задачи (stroke = currentColor)
 const TASK_ICON = Object.fromEntries(Object.entries({
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
@@ -214,7 +225,7 @@ const TASK_ICON = Object.fromEntries(Object.entries({
     box: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/>',
     phone: '<path d="M5 4h4l2 5-2.500 1.500a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2z"/>',
     phoneOff: '<path d="M5 4h4l2 5-2.500 1.500a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2zM15 4l5 5M20 4l-5 5"/>'
-}).map(([name, body]) => [name, `<svg class="task-i" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`]));
+}).map(([name, body]) => [name, `<svg class="task-i" viewBox="0 0 24 24" aria-hidden="true">${emojiMark('task', TASK_EMOJI[name])}${body}</svg>`]));
 // Кто обратился и кому звонить: преподаватель — фиолетовый инопланетянин, ученик — зелёный в шапочке — одинаково во всём окне
 const TASK_WHO = { t: `<i class="who-t">${TASK_ICON.teacher}</i>`, s: `<i class="who-s">${TASK_ICON.student}</i>`, to: `<i class="who-to">${TASK_ICON.arrow}</i>`, no: `<i class="who-no">${TASK_ICON.silent}</i>` };
 
@@ -1211,6 +1222,18 @@ if (typeof window.cleanupRegistry?.registerInterval === 'function') {
         const box = el.layout.getBoundingClientRect();
         el.layout.classList.toggle('is-right', box.left < 334 && innerWidth - box.right > box.left);
     }
+
+    // В списке отделов SVG невозможен: эмодзи добавляем прямо в название
+    function syncDeptEmoji() {
+        const on = localStorage.getItem('newIconsTask') === '0';
+        for (const option of $('customerservice').options) {
+            option.dataset.name ??= option.textContent;
+            const emoji = on ? TASK_DEPT_EMOJI[option.value] : '';
+            option.textContent = emoji ? `${emoji} ${option.dataset.name}` : option.dataset.name;
+        }
+    }
+    window.addEventListener('chmaf:icons-mode', syncDeptEmoji);
+    syncDeptEmoji();
 
     // ---------- Услуги ученика ----------
     function setCallState(state) {

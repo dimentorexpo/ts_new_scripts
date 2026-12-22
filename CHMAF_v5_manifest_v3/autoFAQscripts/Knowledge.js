@@ -587,10 +587,14 @@
         up: '<path d="M6 15l6-6 6 6"/>',
         down: '<path d="M6 9l6 6 6-6"/>',
     };
+    const K_HOME = K.home;
+    // Прежние эмодзи (настройка «Новые иконки → База знаний» = выкл). ★ — текстом: он красится в «избранное»
+    Object.entries({ book: '📚', home: '🧭', star: '★', clock: '🕘', find: '🔍', box: '📭' })
+        .forEach(([name, emoji]) => { K[name] = emojiMark('know', emoji) + K[name]; });
     // Раздел узнаём по названию; незнакомый останется с эмодзи из Confluence
     const SECTION_ICONS = [
         [/подключени/i, '#fbbf24', '<path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/>', 'Подключение к уроку'],
-        [/личн\S* кабинет/i, '#7dd3fc', K.home, 'Личный кабинет'],
+        [/личн\S* кабинет/i, '#7dd3fc', K_HOME, 'Личный кабинет'],
         [/оплат/i, '#4ade80', '<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10.5h18M7 15h3"/>', 'Оплата'],
         [/(^|\s)дз(\s|$)|домашн/i, '#fdba74', '<path d="M6 3.5h9l4 4v13H6zM15 3.5v4h4M9 12h6M9 16h4"/>', 'Домашние задания'],
         [/мобильн|приложени/i, '#c4b5fd', '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>', 'Мобильное приложение'],
@@ -613,7 +617,7 @@
         const [emoji, text] = splitEmoji(title);
         const known = SECTION_ICONS.find(([re]) => re.test(text));
         return known
-            ? `<span class="kb-ico" style="--c:${known[1]}">${kIcon(known[2])}</span>`
+            ? `<span class="kb-ico" style="--c:${known[1]}">${kIcon(emojiMark('know', esc(emoji)) + known[2])}</span>`
             : `<span class="kb-ico">${esc(emoji)}</span>`;
     }
 

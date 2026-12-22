@@ -100,3 +100,17 @@
 .cx .s-missS { --b: #45212b; --t: #fca5a5; } .cx .s-missT { --b: #45212b; --t: #ffc9a3; }
 .cx .s-vac { --b: #35285c; --t: #cdbcff; } .cx .s-sub { --b: #35285c; --t: #cdbcff; } .cx .s-none { --b: #3a3526; --t: #e8d9a8; }
 .cx .cx-t.cx-ls { background: var(--b); color: var(--t); }
+
+/* Прежние эмодзи вместо SVG: текст внутри иконки, см. emojiMark() в utils.js */
+html.emo-task-on .emo-task,
+html.emo-win-on .emo-win,
+html.emo-themes-on .emo-themes,
+html.emo-know-on .emo-know,
+html.emo-hist-on .emo-hist,
+html.emo-menu-on .emo-menu { display: inline; }
+html.emo-task-on .emo-task ~ *,
+html.emo-win-on .emo-win ~ *,
+html.emo-themes-on .emo-themes ~ *,
+html.emo-know-on .emo-know ~ *,
+html.emo-hist-on .emo-hist ~ *,
+html.emo-menu-on .emo-menu ~ * { display: none; }

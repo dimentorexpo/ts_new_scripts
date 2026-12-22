@@ -4,7 +4,21 @@
         list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', repeat: 'M20 11a8 8 0 1 0-2 6M20 5v6h-6', check: 'm5 12 5 5 9-10',
         warn: 'M12 4 2.500 20h19zM12 10v4M12 17h.01', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2', bank: 'M3 10 12 4l9 6M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18'
     };
-    const psIcon = (name) => `<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-.2em;flex:none" aria-hidden="true"><path d="${PS_ICONS[name]}"/></svg>`;
+    // Эмодзи вместо SVG: Настройки ChMAF → «Новые иконки → Страницы CRM»
+    const crmEmoji = (emoji) => `<text class="chmaf-emo" display="none" x="12" y="12.500" text-anchor="middle" dominant-baseline="central" font-size="19" stroke="none">${emoji}</text>`;
+    (() => {
+        const style = document.createElement('style');
+        style.textContent = '.chmaf-emo{display:none}html.chmaf-emo-on .chmaf-emo{display:inline}html.chmaf-emo-on .chmaf-emo~*{display:none}';
+        document.documentElement.append(style);
+        const apply = (on) => document.documentElement.classList.toggle('chmaf-emo-on', !!on);
+        try {
+            chrome.storage.local.get('chmafCrmEmoji', (data) => apply(data?.chmafCrmEmoji));
+            chrome.storage.onChanged.addListener((changes) => { if (changes.chmafCrmEmoji) apply(changes.chmafCrmEmoji.newValue); });
+        } catch { /* контекст расширения потерян */ }
+    })();
+
+    const PS_EMOJI = { search: '🔍', close: '❌', card: '💳', list: '📋', repeat: '🔄', check: '✅', warn: '⚠️', clock: '⏳', bank: '🇧🇾' };
+    const psIcon = (name) => `<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-.2em;flex:none" aria-hidden="true">${crmEmoji(PS_EMOJI[name])}<path d="${PS_ICONS[name]}"/></svg>`;
 
     // 1. Очистка предыдущих элементов и снятие подсветки
     const existingFab = document.getElementById('ps-fab-btn');

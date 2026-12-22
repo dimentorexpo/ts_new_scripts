@@ -337,6 +337,32 @@ window.addEventListener(
 
 
 
+// -------------------- SVG ИЛИ ЭМОДЗИ --------------------
+// Настройки → Оформление → «Новые иконки». Эмодзи лежит внутри самой SVG первым
+// элементом и скрыт; класс emo-<группа> на <html> показывает его вместо рисунка
+// (правила в CSS/uikit.css). Поэтому переключение мгновенное, окна не перерисовываются.
+const EMOJI_GROUPS = Object.freeze({
+    task: 'newIconsTask', win: 'newIconsWin', themes: 'newIconsThemes',
+    know: 'newIconsKnowledge', hist: 'newIconsHistory', menu: 'newIconsMenu'
+});
+
+const emojiMark = (group, emoji) => emoji
+    ? `<text class="emo emo-${group}" display="none" x="12" y="12.500" text-anchor="middle" dominant-baseline="central" font-size="19" stroke="none" fill="currentColor">${emoji}</text>`
+    : '';
+
+function applyEmojiGroups() {
+    for (const [group, key] of Object.entries(EMOJI_GROUPS)) {
+        document.documentElement.classList.toggle(`emo-${group}-on`, localStorage.getItem(key) === '0');
+    }
+}
+applyEmojiGroups();
+window.addEventListener('chmaf:icons-mode', applyEmojiGroups);
+
+const MODULE_MENU_EMOJI = Object.freeze({
+    bug: '🐞', book: '📘', star: '⭐', lightbulb: '🦐', cap: '🎓', snowflake: '❄️', chart: '📊',
+    calclock: '📅', clipboard: '📝', messages: '💬', badgealert: '☄️', gift: '🎁', queue: '🔎'
+});
+
 // -------------------- SVG-ИКОНКИ МЕНЮ (Lucide, stroke = currentColor) --------------------
 const MODULE_MENU_ICONS = Object.freeze({
     bug: '<path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>',
@@ -356,7 +382,7 @@ const MODULE_MENU_ICONS = Object.freeze({
 });
 
 const moduleMenuIconSvg = (name) =>
-    `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${MODULE_MENU_ICONS[name] || ''}</svg>`;
+    `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${emojiMark('menu', MODULE_MENU_EMOJI[name])}${MODULE_MENU_ICONS[name] || ''}</svg>`;
 
 // -------------------- КОНФИГУРАЦИЯ МЕНЮ --------------------
 

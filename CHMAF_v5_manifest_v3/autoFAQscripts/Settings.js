@@ -30,6 +30,7 @@ async function init_settings() {
         newIconsTabs: 1,
         newIconsTestUser: 1,
         newIconsLinks: 1,
+        newIconsMenu: 1, newIconsTask: 1, newIconsWin: 1, newIconsThemes: 1, newIconsKnowledge: 1, newIconsHistory: 1, newIconsCrm: 1,
         chmafUnifiedUi: 1, // Единый вид окон (CSS/unified.css); 0 — прежний вид
         // Новогоднее оформление (NewYear.js): главный переключатель, «только 1 дек – 15 янв» и отдельные блоки
         nyMaster: 1, nyAuto: 1, nyGarland: 1, nyOps: 1, nyWin: 1, nyMenu: 1, nyPanel: 1, nySet: 1, nySnow: 1, nyCount: 1, nySanta: 1, nySnowman: 1, nyFight: 1, nyTab: 1,
@@ -3240,12 +3241,23 @@ async function init_settings() {
                 <div class="set-group">
                     <div class="set-row">
                         <span class="set-label" title="Выключите, чтобы вернуть прежние эмодзи">Новые иконки</span>
+                        <div class="set-presets">
+                            <button type="button" class="set-btn" data-icons-all="1" title="Включить новые иконки везде">Все SVG</button>
+                            <button type="button" class="set-btn" data-icons-all="0" title="Вернуть эмодзи везде">Все эмодзи</button>
+                        </div>
                     </div>
                     <div class="set-toggles">
                         <label class="set-toggle" title="Кнопки справа: шаблоны, темы, меню, история…"><input type="checkbox" id="newIconsFab"> Правая панель</label>
                         <label class="set-toggle" title="Вкладки Шаб / Win / Mac / iOS / Android…"><input type="checkbox" id="newIconsTabs"> Вкладки шаблонов</label>
                         <label class="set-toggle" title="Окно логинера с тестовыми У/П"><input type="checkbox" id="newIconsTestUser"> Окно У/П</label>
                         <label class="set-toggle" title="Окно «Ссылки и инструменты»: SVG-иконки вместо эмодзи"><input type="checkbox" id="newIconsLinks"> Ссылки и инструменты</label>
+                        <label class="set-toggle" title="Список, который открывает кнопка «Меню» справа"><input type="checkbox" id="newIconsMenu"> Меню модулей</label>
+                        <label class="set-toggle" title="Окно создания задачи: шапка, приоритеты, отделы, У/П"><input type="checkbox" id="newIconsTask"> Окно задачи</label>
+                        <label class="set-toggle" title="Очередь, Оценки, Расписание, Будильник, Smartroom, комментарии, настройки и остальные окна"><input type="checkbox" id="newIconsWin"> Окна модулей</label>
+                        <label class="set-toggle" title="Значки на карточках тем"><input type="checkbox" id="newIconsThemes"> Темы и теги</label>
+                        <label class="set-toggle" title="Разделы, избранное, недавние"><input type="checkbox" id="newIconsKnowledge"> База знаний</label>
+                        <label class="set-toggle" title="Кто вёл чат: бот, оператор"><input type="checkbox" id="newIconsHistory"> История чатов</label>
+                        <label class="set-toggle" title="Кнопка просмотра задачи и анализ платежей"><input type="checkbox" id="newIconsCrm"> Страницы CRM</label>
                     </div>
                     <div class="set-row">
                         <span class="set-label" title="Одинаковые шапки, кнопки, поля и размер текста во всех окнах">Единый вид окон</span>
@@ -3558,10 +3570,20 @@ async function init_settings() {
         try { localStorage.removeItem('afStudentHelperDebugMode'); } catch { /* ignore */ } // отладочный режим панели убран
 
         const iconsChanged = () => window.dispatchEvent(new CustomEvent('chmaf:icons-mode'));
-        bindToggle('newIconsFab', 'newIconsFab', iconsChanged);
-        bindToggle('newIconsTabs', 'newIconsTabs', iconsChanged);
-        bindToggle('newIconsTestUser', 'newIconsTestUser', iconsChanged);
-        bindToggle('newIconsLinks', 'newIconsLinks', iconsChanged);
+        const iconKeys = Object.keys(DEFAULTS).filter((key) => key.startsWith('newIcons'));
+        // Страницы CRM не видят localStorage AutoFAQ, для них — chrome.storage
+        const shareCrmIcons = () => { try { chrome.storage.local.set({ chmafCrmEmoji: Settings.get('newIconsCrm') == 0 }); } catch { /* расширение обновили, вкладку — нет */ } };
+        iconKeys.forEach((key) => bindToggle(key, key, key === 'newIconsCrm' ? shareCrmIcons : iconsChanged));
+        ui.win.querySelectorAll('[data-icons-all]').forEach((button) => {
+            button.onclick = () => {
+                iconKeys.forEach((key) => {
+                    Settings.set(key, button.dataset.iconsAll);
+                    document.getElementById(key).checked = button.dataset.iconsAll === '1';
+                });
+                iconsChanged();
+                shareCrmIcons();
+            };
+        });
         bindToggle('chmafUnifiedUi', 'chmafUnifiedUi', () => window.applyUnifiedUi?.());
 
         // Новогоднее оформление: любое изменение сразу применяется (NewYear.js слушает chmaf:ny-mode)

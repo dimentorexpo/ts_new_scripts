@@ -57,12 +57,25 @@
 		return `https://crm2.skyeng.ru/persons/${userId}/customer-support/task/${taskId}`;
 	}
 
+	// Эмодзи вместо SVG: Настройки ChMAF → «Новые иконки → Страницы CRM»
+	const crmEmoji = (emoji) => `<text class="chmaf-emo" display="none" x="12" y="12.500" text-anchor="middle" dominant-baseline="central" font-size="19" stroke="none">${emoji}</text>`;
+	(() => {
+		const style = document.createElement('style');
+		style.textContent = '.chmaf-emo{display:none}html.chmaf-emo-on .chmaf-emo{display:inline}html.chmaf-emo-on .chmaf-emo~*{display:none}';
+		document.documentElement.append(style);
+		const apply = (on) => document.documentElement.classList.toggle('chmaf-emo-on', !!on);
+		try {
+			chrome.storage.local.get('chmafCrmEmoji', (data) => apply(data?.chmafCrmEmoji));
+			chrome.storage.onChanged.addListener((changes) => { if (changes.chmafCrmEmoji) apply(changes.chmafCrmEmoji.newValue); });
+		} catch { /* контекст расширения потерян */ }
+	})();
+
 	function createTaskButton(userId, task) {
 		const btn = document.createElement('span');
 		btn.className = 'crm-task-btn';
 		btn.dataset.taskId = String(task.id);
 		btn.title = 'Открыть задачу для просмотра (Ctrl/колесо мыши — в новой вкладке)';
-		btn.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6"/></svg>';
+		btn.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + crmEmoji('👁️') + '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6"/></svg>';
 		btn.setAttribute('role', 'link');
 		btn.setAttribute('tabindex', '0');
 		btn.style.cursor = 'pointer';

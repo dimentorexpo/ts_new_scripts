@@ -26,6 +26,7 @@ const CX_ICONS = Object.freeze({
     list:'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
     user:'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21a8 8 0 0 1 16 0',
     users:'M9 5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M2.500 20a6.500 6.500 0 0 1 13 0M16 5.500a3.500 3.500 0 0 1 0 6.500M18 14.500a6.500 6.500 0 0 1 3.500 5.500',
+    parent:'M9 5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M2.500 20a6.500 6.500 0 0 1 13 0M16 5.500a3.500 3.500 0 0 1 0 6.500M18 14.500a6.500 6.500 0 0 1 3.500 5.500',
     star:'M12 3l2.700 5.700 6.300.9-4.500 4.400 1 6.200-5.500-3-5.500 3 1-6.200L3 9.600l6.300-.9z',
     phone:'M6 3h3l2 5-2.500 1.500a12 12 0 0 0 6 6L16 13l5 2v3a3 3 0 0 1-3 3A15 15 0 0 1 3 6a3 3 0 0 1 3-3',
     gear:'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2',
@@ -66,18 +67,33 @@ const CX_ICONS = Object.freeze({
     file:'M6 3h8l4 4v14H6zM14 3v5h4M9 13h6M9 17h6',
     image:'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 4M15 9h.01'});
 
+// Эмодзи тех же значков — для настройки «Новые иконки → Окна модулей» = выкл
+const CX_EMOJI = Object.freeze({
+    import: '📥', export: '📤', close: '❌', search: '🔍', clear: '🧹', refresh: '♻️', book: '📖', copy: '📋',
+    open: '🔗', send: '🚀', plus: '➕', clock: '⏰', bell: '🔔', chat: '💬', list: '📋', user: '👤', users: '👥',
+    parent: '😵‍💫', star: '⭐', phone: '📞', gear: '⚙️', pin: '📌', link: '🔗', flask: '🧪', cal: '📅', chart: '📊',
+    check: '✅', warn: '⚠️', palette: '🎨', snow: '🎄', box: '📦', play: '▶️', grad: '👨‍🎓', alien: '👽', edit: '✏️',
+    mic: '🎤', door: '🚪', pay: '💳', key: '🔑', mobile: '📱', help: '❓', pause: '⏸️', bot: '🤖', globe: '🌐',
+    save: '💾', undo: '↩️', eye: '👁️', sound: '🔊', mute: '🔇', off: '⛔', file: '📄', image: '🖼️'
+});
+// У этих окон в шапке раньше был свой эмодзи; ключ — id кнопки «Скрыть»
+const CX_HEAD_EMOJI = Object.freeze({
+    hideMeMarks: '📊', hideshowcrmcomments: '🚀', 'af-ns-hide': '📋', hidecrmsp: '☄️', hideVimbot: '💬',
+    'cyber-hide-btn': '📡', hideMeAlarm: '⏰', hidefrozechat: '⚡', 'qg5-hide': '🔎'
+});
+
 /** SVG-иконка по имени. Цвет берёт у текста, размер в em, если не задан в px. */
-function cxIcon(name, size) {
+function cxIcon(name, size, emoji = CX_EMOJI[name]) {
     const body = CX_ICONS[name] || 'M0 0';
     const px = size ? ` width="${size}" height="${size}" style="width:${size}px;height:${size}px"` : '';
-    return `<svg class="cx-i" viewBox="0 0 24 24" aria-hidden="true"${px}>${body[0] === '<' ? body : `<path d="${body}"/>`}</svg>`;
+    return `<svg class="cx-i" viewBox="0 0 24 24" aria-hidden="true"${px}>${emojiMark('win', emoji)}${body[0] === '<' ? body : `<path d="${body}"/>`}</svg>`;
 }
 
 /** Ученик — зелёный выпускник, преподаватель — фиолетовый инопланетянин, остальные — силуэт. */
 function cxWho(type) {
     if (type === 'teacher') return `<span class="cx-te" title="Преподаватель">${cxIcon('alien')}</span>`;
     if (type === 'student') return `<span class="cx-st" title="Ученик">${cxIcon('grad')}</span>`;
-    if (type === 'parent') return `<span class="cx-pa" title="Родитель">${cxIcon('users')}</span>`;
+    if (type === 'parent') return `<span class="cx-pa" title="Родитель">${cxIcon('parent')}</span>`;
     return `<span class="cx-m">${cxIcon('user')}</span>`;
 }
 
@@ -85,7 +101,7 @@ function cxWho(type) {
 function cxHead(icon, title, buttons, closeId) {
     const btn = ([id, ic, tip]) =>
         `<button type="button" class="cx-sq" id="${id}" title="${tip}" aria-label="${tip}">${cxIcon(ic)}</button>`;
-    return `<div class="cx-hd chmaf-drag-handle"><span class="cx-lg">${cxIcon(icon)}</span><strong>${title}</strong>` +
+    return `<div class="cx-hd chmaf-drag-handle"><span class="cx-lg">${cxIcon(icon, 0, CX_HEAD_EMOJI[closeId])}</span><strong>${title}</strong>` +
         `${buttons.map(btn).join('')}` +
         `<button type="button" class="cx-sq cx-x" id="${closeId}" title="Скрыть окно" aria-label="Скрыть окно">${cxIcon('close')}</button></div>`;
 }

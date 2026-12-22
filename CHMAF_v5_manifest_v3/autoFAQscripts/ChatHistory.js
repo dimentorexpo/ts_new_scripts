@@ -91,8 +91,10 @@
     dash:    '<path d="M8 12h8"/>',
     loader:  '<path d="M12 3a9 9 0 109 9"/>'
   };
+  // Прежние эмодзи в списке чатов — для настройки «Новые иконки → История чатов» = выкл
+  const ICON_EMOJI = { bot: '🤖', headset: '🛠️', dash: '⭕' };
   const ICON = Object.fromEntries(Object.entries(ICON_PATHS).map(([name, body]) =>
-    [name, `<svg class="afg-i afg-i-${name}${name === 'loader' ? ' afg-i-spin' : ''}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`]));
+    [name, `<svg class="afg-i afg-i-${name}${name === 'loader' ? ' afg-i-spin' : ''}" viewBox="0 0 24 24" aria-hidden="true">${emojiMark('hist', ICON_EMOJI[name])}${body}</svg>`]));
 
   function setBusy(id, busy) {
     const button = $(id);

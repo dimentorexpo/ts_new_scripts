@@ -150,7 +150,6 @@
             pin = card.ownerDocument.createElement('span');
             pin.className = 'skyeng-mod-pin';
             pin.setAttribute('role', 'button');
-            pin.innerHTML = PIN_SVG;
             pin.addEventListener('click', (e) => {
                 // Клик по булавке не должен открывать чат
                 e.preventDefault();
@@ -160,6 +159,9 @@
             ['mousedown', 'dblclick'].forEach((type) => pin.addEventListener(type, (e) => e.stopPropagation()));
             card.append(pin);
         }
+        // Список чатов может жить в iframe без наших стилей, поэтому вид выбираем здесь
+        const look = localStorage.getItem('newIconsWin') === '0' ? 'emoji' : 'svg';
+        if (pin.dataset.look !== look) { pin.dataset.look = look; pin.innerHTML = look === 'emoji' ? '📌' : PIN_SVG; }
         const title = pinned ? 'Открепить чат' : 'Закрепить чат сверху';
         if (pin.title !== title) { pin.title = title; pin.setAttribute('aria-label', title); }
     }

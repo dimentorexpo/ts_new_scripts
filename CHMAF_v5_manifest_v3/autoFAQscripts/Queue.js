@@ -21,7 +21,7 @@
     const BADGE_CONFIG = [
         { type: "student", icon: "grad", cls: "cx-st", title: "Ученики" },
         { type: "teacher", icon: "alien", cls: "cx-te", title: "Преподаватели" },
-        { type: "parent", icon: "users", cls: "cx-pa", title: "Родители" },
+        { type: "parent", icon: "parent", cls: "cx-pa", title: "Родители" },
         { type: "other", icon: "help", cls: "cx-m", title: "Остальные" }
     ];
 
@@ -84,6 +84,7 @@
         #AF_Queue .qg5-types [data-badge="parent"] { --q: 251,191,36; }
         #AF_Queue .qg5-types button:hover { color: rgb(var(--q)); background: rgba(var(--q), .22); }
         #AF_Queue .qg5-types button[aria-pressed="true"] { color: #0b1322; background: linear-gradient(180deg, rgba(255,255,255,.28), rgba(255,255,255,0) 60%), rgb(var(--q)); box-shadow: 0 0 12px rgba(var(--q), .45); }
+        #AF_Queue .qg5-types [aria-pressed="false"] .emo { opacity: .6; }
         #AF_Queue #qg5-interval { width: 38px; flex: none; text-align: center; }
         #AF_Queue .qg5-int { flex: none; min-height: 34px; }
         #AF_Queue .qg5-int input { height: 32px; }

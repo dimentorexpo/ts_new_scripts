@@ -688,7 +688,7 @@ const THEME_ICONS = [
 /** Значок раздела: рисунок по названию, иначе эмодзи из таблицы, иначе первая буква. */
 function fillThemeIcon(el, name, emoji) {
     const art = THEME_ICONS.find(([pattern]) => pattern.test(name))?.[1];
-    if (art) el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${art}</svg>`; // своя разметка, не из таблицы
+    if (art) el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${emojiMark('themes', chmafEsc(emoji || ''))}${art}</svg>`; // своя разметка; эмодзи из таблицы экранирован
     else el.textContent = emoji || [...name][0].toUpperCase();
 }
 
