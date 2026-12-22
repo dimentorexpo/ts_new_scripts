@@ -28,10 +28,19 @@
     results: [],
     resultsTitle: "Результаты поиска",
     operatorRows: [],
+    groupOperators: [],   // своя группа: { id, fullName, status, chats }
+    groupTitle: "Операторы на линии",
     selectedOperatorId: "",
     requestId: 0,
     busy: new Set(),
     gallery: null,
+    query: null,          // последний поиск: параметры, страница, сколько всего
+    resultsScroll: 0,     // где стоял список, когда открыли чат
+    lastOpenedId: "",
+    recent: [],           // недавно открытые чаты, до перезагрузки страницы
+    drafts: new Map(),    // черновики по чатам: { text, mode }
+    lastSearch: { user: "", chat: "", kind: "" },
+    find: { ranges: [], index: -1 },
     theme:
       localStorage.getItem("afgChatHistoryTheme") === "light"
         ? "light"
@@ -73,6 +82,13 @@
     key:     '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>',
     shuffle: '<path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>',
     check:   '<path d="M5 12.5l4.5 4.5L19 7"/>',
+    info:    '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    up:      '<path d="M6 15l6-6 6 6"/>',
+    down:    '<path d="M6 9l6 6 6-6"/>',
+    copy:    '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
+    bot:     '<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/>',
+    headset: '<path d="M4 14v-2a8 8 0 0116 0v2M4 14h3v5H5a1 1 0 01-1-1zM20 14h-3v5h2a1 1 0 001-1z"/>',
+    dash:    '<path d="M8 12h8"/>',
     loader:  '<path d="M12 3a9 9 0 109 9"/>'
   };
   const ICON = Object.fromEntries(Object.entries(ICON_PATHS).map(([name, body]) =>
@@ -866,6 +882,13 @@
     return `${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")}`;
   }
 
+  const GROUP_NAMES = {
+    "c7bbb211-a217-4ed3-8112-98728dc382d8": "ТП",
+    "8266dbb1-db44-4910-8b5f-a140deeec5c0": "ТП ОС",
+    "b6f7f34d-2f08-fc19-3661-29ac00842898": "КЦ",
+    "c1262bdf-444a-41e1-974e-03d754dcff25": "Prem",
+  };
+
   function eventText(message) {
     const payload = message.payload || {};
 
@@ -891,6 +914,8 @@
         return `${operatorName(payload.oid)} открыл(а) диалог`;
 
       case "AssignToOperator":
+        // Возврат в очередь приходит как назначение на оператора "null"
+        if (payload.oid === "null") return "Диалог возвращён в очередь";
         if (!payload.oid) return "Назначение оператора изменено";
 
         // src: "operator" — действие самого оператора: взял чат в работу или передал другому
@@ -905,6 +930,13 @@
 
         // src: "autoAssign" и прочее — автоматическое назначение из очереди
         return `Диалог назначен: ${operatorName(payload.oid)}`;
+
+      case "ChangeGroup": {
+        // Без prevGroup это стартовая группа, а не перевод
+        if (!payload.prevGroup || !payload.group || payload.prevGroup === payload.group) return "";
+        const group = (id) => GROUP_NAMES[id] || "другая группа";
+        return `Переведён между группами: ${group(payload.prevGroup)} → ${group(payload.group)}`;
+      }
 
       case "CloseConversation":
         if (payload.sender === "userAnswerTimer") {
@@ -945,6 +977,7 @@
   function messageNode(message, userName) {
     let kind;
     let author;
+    let tag = "";
 
     switch (message.tpe) {
       case "Question":
@@ -974,6 +1007,16 @@
       case "AnswerChatterbox":
         kind = "bot";
         author = "AutoFAQ bot";
+
+        // Шаблон отправляет оператор, хотя тип сообщения «с ботом»
+        if (
+          ["AnswerOperatorWithBot", "AnswerOperatorQuickReply"].includes(message.tpe) &&
+          message.operatorId &&
+          message.operatorId !== "autoFAQ"
+        ) {
+          author = operatorName(message.operatorId);
+          tag = "шаблон";
+        }
         break;
 
       default:
@@ -981,7 +1024,7 @@
     }
 
     const card = document.createElement("article");
-    card.className = `afg-msg afg-msg-${kind}`;
+    card.className = `afg-msg afg-msg-${kind}${tag ? " afg-msg-tpl" : ""}`;
 
     const header = document.createElement("div");
     header.className = "afg-msg-header";
@@ -989,10 +1032,18 @@
     const name = document.createElement("span");
     name.className = "afg-msg-author";
     name.textContent = author;
+    if (tag || kind === "comment") {
+      const mark = document.createElement("span");
+      mark.className = "afg-msg-tag";
+      mark.textContent = tag || "заметка";
+      name.append(mark);
+    }
 
     const date = document.createElement("span");
     date.className = "afg-msg-date";
-    date.textContent = readableDateTime(message.ts);
+    // День указан разделителем, поэтому у сообщения — только время
+    date.textContent = readableTime(message.ts);
+    date.title = readableDateTime(message.ts);
 
     header.append(name, date);
     card.append(header, messageContent(message.txt));
@@ -2623,6 +2674,129 @@
     cursor: not-allowed;
     transform: none;
 }
+
+        /* ===== Быстрый период ===== */
+        .afg-panel .afg-presets { display: flex; gap: 6px; margin-top: 8px; }
+        .afg-panel .afg-presets button { flex: 1; padding: 4px 6px; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; font-weight: 600; transition: color .16s, background-color .16s, border-color .16s; }
+        .afg-panel .afg-presets button:hover { color: var(--text); border-color: var(--btn-hover-line); }
+        .afg-panel .afg-presets button[aria-pressed="true"] { color: #fff; background: rgba(66, 104, 201, .45); border-color: var(--primary-line); }
+        /* В открытом чате даты не нужны: прячем, чтобы переписке досталось больше места.
+           Поставили курсор в поиск — период появляется снова */
+        .afg-panel.afg-in-chat .afg-top:not(:has(:is(input, .afg-presets button):focus)) :is(.afg-filters, .afg-presets) { display: none; }
+
+        /* ===== Сводка по чату ===== */
+        .afg-panel .afg-chat-info { padding: 11px 18px; }
+        .afg-panel .afg-identifiers > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+        .afg-panel .afg-identifiers .afg-identifier-label { flex: none; margin: 0; }
+        .afg-panel .afg-identifiers .afg-copy { min-width: 0; margin: 0; }
+        .afg-panel .afg-empty-icon > .afg-i { --ic: currentColor; width: 28px; height: 28px; }
+        .afg-panel .afg-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .afg-panel .afg-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 9px; color: #d5e0f3; background: rgba(148, 163, 184, .12); border: 1px solid rgba(148, 163, 184, .22); border-radius: 8px; font-size: 12px; font-weight: 600; text-shadow: none; }
+        .afg-panel .afg-chip small { color: var(--muted); font-size: 12px; font-weight: 500; }
+        .afg-panel .afg-chip[data-tone="good"] { color: #a7f3c9; background: rgba(34, 197, 94, .14); border-color: rgba(34, 197, 94, .34); }
+        .afg-panel .afg-chip[data-tone="warn"] { color: #fde08a; background: rgba(245, 158, 11, .14); border-color: rgba(245, 158, 11, .34); }
+        .afg-panel .afg-chip[data-tone="bad"] { color: #ffb4bf; background: rgba(239, 68, 68, .15); border-color: rgba(239, 68, 68, .36); }
+        .afg-panel .afg-chip[data-tone="accent"] { color: #cfdcff; background: rgba(66, 104, 201, .26); border-color: rgba(130, 159, 255, .36); }
+        .afg-panel .afg-chat-actions { flex-wrap: nowrap; }
+        .afg-panel .afg-chat-actions .afg-secondary { flex: 1 1 auto; padding: 0 10px; }
+
+        /* ===== Поиск и фильтр внутри чата ===== */
+        .afg-panel .afg-tools { display: none; flex: none; padding: 9px 18px; border-bottom: 1px solid var(--line); }
+        .afg-panel.afg-in-chat.afg-find-open .afg-tools { display: block; }
+        .afg-panel:not(.afg-info-open) .afg-summary { display: none; }
+        .afg-panel .afg-chat-actions { margin-top: 8px; }
+        .afg-panel .afg-chat-actions .afg-icon-btn { flex: none; }
+        .afg-panel .afg-chat-actions .afg-icon-btn[aria-expanded="true"] { background: rgba(66, 104, 201, .45); border-color: var(--primary-line); }
+        .afg-panel .afg-find { position: relative; display: flex; align-items: center; gap: 6px; }
+        .afg-panel .afg-find > .afg-i { position: absolute; left: 10px; width: 15px; height: 15px; color: var(--subtle); pointer-events: none; }
+        .afg-panel .afg-find .afg-input { height: 34px; padding: 0 10px 0 32px; font-size: 13px; }
+        .afg-panel .afg-find-count { flex: none; min-width: 46px; color: var(--muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+        .afg-panel .afg-find .afg-icon-btn { width: 30px; height: 34px; }
+        .afg-panel .afg-find .afg-i-up, .afg-panel .afg-find .afg-i-down { --ic: var(--accent); fill: none !important; }
+        .afg-panel .afg-kinds { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+        .afg-panel .afg-kinds button { padding: 3px 9px; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 8px; font-size: 12px; font-weight: 600; }
+        .afg-panel .afg-kinds button:hover { color: var(--text); background: var(--surface-hover); }
+        .afg-panel .afg-kinds button[aria-pressed="true"] { color: #fff; background: rgba(66, 104, 201, .45); border-color: var(--primary-line); }
+        .afg-panel .afg-kinds b { margin-left: 3px; font-weight: 600; opacity: .7; }
+
+        .afg-chat-area[data-kind="user"] > :not(.afg-msg-user, .afg-day),
+        .afg-chat-area[data-kind="oper"] > :not(.afg-msg-oper, .afg-msg-tpl, .afg-day),
+        .afg-chat-area[data-kind="notes"] > :not(.afg-msg-comment, .afg-day),
+        .afg-chat-area[data-kind="media"] > :not(:has(.afg-media-image, .afg-media, .afg-file-link), .afg-day) { display: none; }
+        ::highlight(afg-find) { color: #1b1300; background: #ffd54a; }
+        ::highlight(afg-find-now) { color: #fff; background: #e8590c; }
+
+        /* ===== Переписка ===== */
+        .afg-panel .afg-day { align-self: center; flex: none; padding: 3px 12px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 9px; font-size: 12px; font-weight: 700; }
+        .afg-panel .afg-msg { padding: 10px 13px; }
+        .afg-panel .afg-msg-header { margin-bottom: 5px; padding-bottom: 0; border-bottom: 0; }
+        .afg-panel .afg-msg-date { font-variant-numeric: tabular-nums; }
+        .afg-panel:not(.afg-light) .afg-msg-user { background: linear-gradient(135deg, rgba(90, 130, 235, .2), rgba(90, 130, 235, .07)), var(--surface-2); border-color: rgba(130, 159, 255, .26); }
+        .afg-panel:not(.afg-light) .afg-msg-oper { background: linear-gradient(225deg, rgba(251, 146, 60, .17), rgba(251, 146, 60, .05)), var(--surface-2); border-color: rgba(253, 186, 116, .24); }
+        .afg-panel:not(.afg-light) .afg-msg-bot { background: linear-gradient(225deg, rgba(74, 222, 128, .13), rgba(74, 222, 128, .04)), var(--surface-2); border-color: rgba(134, 239, 172, .2); }
+        .afg-panel:not(.afg-light) .afg-msg-comment { background: rgba(250, 204, 21, .07); border-color: rgba(250, 204, 21, .3); }
+        .afg-panel .afg-msg-tag { margin-left: 6px; padding: 1px 6px; color: var(--muted); background: rgba(148, 163, 184, .16); border-radius: 5px; font-size: 11px; font-weight: 600; }
+        .afg-panel .afg-event--transfer { color: var(--text); background: rgba(66, 104, 201, .22); border-color: rgba(130, 159, 255, .4); font-weight: 600; }
+
+        .afg-panel .afg-jump { position: absolute; right: 18px; z-index: 3; display: none; gap: 6px; }
+        .afg-panel.afg-in-chat .afg-jump { display: flex; }
+        .afg-panel .afg-jump button[hidden] { display: none; }
+        .afg-panel .afg-jump button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; color: #dbe6ff; background: rgba(27, 40, 60, .94); border: 1px solid var(--btn-hover-line); border-radius: 50%; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
+        .afg-panel .afg-jump button:hover { background: var(--primary); }
+        .afg-panel .afg-jump .afg-i { --ic: currentColor; fill: none !important; }
+
+        /* ===== Результаты ===== */
+        .afg-panel .chatlist { --rate: #617fbd; padding: 11px 13px; border-left-color: var(--rate); }
+        .afg-panel .chatlist[data-rate="5"], .afg-panel .chatlist[data-rate="4"] { --rate: #34d399; }
+        .afg-panel .chatlist[data-rate="3"] { --rate: #fbbf24; }
+        .afg-panel .chatlist[data-rate="1"], .afg-panel .chatlist[data-rate="2"] { --rate: #f87171; }
+        .afg-panel .chatlist:hover { border-left-color: var(--rate); }
+        .afg-panel .chatlist.is-last { background: var(--surface-hover); border-color: var(--btn-hover-line); border-left-color: var(--rate); }
+        .afg-panel .afg-rate-badge { width: 26px; height: 26px; font-size: 13px; }
+        .afg-panel .afg-rate-badge[data-rate="4"] { background: rgba(109, 217, 173, .14); border-color: rgba(109, 217, 173, .34); color: var(--green); }
+        .afg-panel .afg-rate-badge[data-rate="1"], .afg-panel .afg-rate-badge[data-rate="2"] { background: rgba(239, 68, 68, .18); border-color: rgba(239, 68, 68, .42); color: #ff9aa8; }
+        .afg-panel.afg-light .afg-chat-area .afg-rate-badge[data-rate="1"], .afg-panel.afg-light .afg-chat-area .afg-rate-badge[data-rate="2"] { color: #b4232f; }
+        .afg-panel .afg-rate-badge--icon { color: var(--muted); }
+        .afg-panel .afg-rate-badge--icon .afg-i { --ic: currentColor; width: 15px; height: 15px; }
+        .afg-panel .afg-list-top { margin-bottom: 5px; font-variant-numeric: tabular-nums; }
+        .afg-panel .afg-list-foot { margin-top: 4px; color: var(--muted); font-size: 12px; }
+        .afg-panel .afg-list-foot:empty { display: none; }
+        .afg-panel .afg-more { flex: none; width: 100%; min-height: 38px; }
+        .afg-panel .afg-recent { flex: none; display: flex; flex-direction: column; gap: 8px; width: 100%; text-align: left; }
+        .afg-panel .afg-recent > span { color: var(--muted); font-size: 12px; font-weight: 600; }
+        .afg-panel .afg-chat-area:has(.afg-recent) .afg-empty { flex: none; min-height: 200px; }
+
+        /* ===== Отправка: клиенту и заметка не должны путаться ===== */
+        .afg-panel #sendmsgtochatornotes[data-mode="Chat"] { background: #c2570c; border-color: #fb923c; box-shadow: 0 5px 15px rgba(194, 87, 12, .3); }
+        .afg-panel #sendmsgtochatornotes[data-mode="Chat"]:hover { background: #dd6b17; }
+        .afg-panel .afg-footer-toggle.has-draft { color: #fde08a; }
+
+        /* ===== Выбор оператора ===== */
+        .afg-panel .afg-op { position: relative; min-width: 0; }
+        .afg-panel #operatorstp { display: none; }
+        .afg-panel .afg-op-btn { display: flex; align-items: center; gap: 8px; width: 100%; height: 35px; padding: 0 10px 0 12px; color: var(--text); background: #0f1724; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; font-weight: 600; text-align: left; transition: border-color .16s, background-color .16s; }
+        .afg-panel .afg-op-btn:hover { border-color: var(--btn-hover-line); }
+        .afg-panel .afg-op-btn[aria-expanded="true"] { border-color: var(--primary-line); background: #142036; }
+        .afg-panel .afg-op-btn > .afg-i { --ic: var(--muted); flex: none; width: 15px; height: 15px; margin-left: auto; fill: none !important; transition: transform .16s; }
+        .afg-panel .afg-op-btn[aria-expanded="true"] > .afg-i { transform: rotate(180deg); }
+        .afg-panel .afg-op-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .afg-panel .afg-op-totals { display: flex; flex: none; gap: 9px; margin-left: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .afg-panel .afg-op-totals span { display: inline-flex; align-items: center; gap: 4px; }
+        .afg-panel .afg-op-totals .afg-rp-dot { width: 7px; height: 7px; }
+        .afg-panel .afg-op-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 6; width: 350px; max-width: calc(100vw - 48px); max-height: 330px; overflow-y: auto; padding: 6px; background: #162133; border: 1px solid var(--btn-hover-line); border-radius: 12px; box-shadow: 0 18px 44px rgba(0, 0, 0, .5); }
+        .afg-panel .afg-op-menu[hidden] { display: none; }
+        .afg-panel .afg-op-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 9px; color: var(--text); background: transparent; border: 0; border-radius: 8px; text-align: left; }
+        .afg-panel .afg-op-item:is(:hover, :focus-visible) { background: var(--surface-hover); outline: none; }
+        .afg-panel .afg-op-item[aria-selected="true"] { background: rgba(66, 104, 201, .38); }
+        .afg-panel .afg-op-item .afg-rp-name { font-size: 14px; }
+        .afg-panel .afg-op-status { flex: none; font-size: 12px; font-weight: 600; }
+        .afg-panel .afg-op-status[data-status="Online"] { color: #86efac; }
+        .afg-panel .afg-op-status[data-status="Busy"] { color: #fcd34d; }
+        .afg-panel .afg-op-status[data-status="Pause"] { color: #fca5a5; }
+        .afg-panel .afg-op-count { flex: none; min-width: 26px; padding: 2px 7px; color: #dbe6ff; background: rgba(130, 159, 255, .2); border-radius: 7px; font-size: 13px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+        .afg-panel .afg-op-count[data-zero] { color: var(--subtle); background: rgba(148, 163, 184, .1); }
+        .afg-panel .afg-op-empty { padding: 14px 10px; color: var(--muted); font-size: 13px; text-align: center; }
+        .afg-panel .afg-rp-dot--Pause { background: #ef4444; }
     `;
 
   document.head.append(styles);
@@ -2731,16 +2905,24 @@
                     aria-label="Дата окончания"
                 >
             </div>
+
+            <div class="afg-presets" id="afgPresets" role="group" aria-label="Быстрый выбор периода">
+                <button type="button" data-days="7">Неделя</button>
+                <button type="button" data-months="1">Месяц</button>
+                <button type="button" data-months="3">3 месяца</button>
+                <button type="button" data-months="12">Год</button>
+            </div>
         </div>
 
         <div class="afg-utility">
-            <select
-                class="afg-input"
-                id="operatorstp"
-                aria-label="Операторы на линии"
-            >
-                <option value="">Операторы на линии</option>
-            </select>
+            <div class="afg-op">
+                <!-- Список скрыт, но остаётся: панель операторов выбирает через него -->
+                <select id="operatorstp" aria-hidden="true" tabindex="-1">
+                    <option value="">Операторы на линии</option>
+                </select>
+                <button class="afg-op-btn" id="afgOpBtn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="afgOpMenu"></button>
+                <div class="afg-op-menu" id="afgOpMenu" role="listbox" aria-label="Операторы на линии" hidden></div>
+            </div>
 
             <div class="afg-inline-actions">
                 <button
@@ -2826,7 +3008,47 @@
                     id="reassign"
                     type="button"
                 >Перевести оператору</button>
+
+                <button
+                    class="afg-icon-btn"
+                    id="afgInfoToggle"
+                    type="button"
+                    aria-label="Сводка по чату"
+                    aria-controls="afgSummary"
+                    aria-expanded="false"
+                >${ICON.info}</button>
+
+                <button
+                    class="afg-icon-btn"
+                    id="afgFindToggle"
+                    type="button"
+                    title="Поиск и фильтр по переписке (Ctrl+F)"
+                    aria-label="Поиск и фильтр по переписке"
+                    aria-controls="afgTools"
+                    aria-expanded="false"
+                >${ICON.search}</button>
+
+                <button
+                    class="afg-icon-btn"
+                    id="afgCopyChat"
+                    type="button"
+                    title="Скопировать переписку текстом"
+                    aria-label="Скопировать переписку текстом"
+                >${ICON.copy}</button>
             </div>
+
+            <div class="afg-summary" id="afgSummary"></div>
+        </div>
+
+        <div class="afg-tools" id="afgTools">
+            <div class="afg-find">
+                ${ICON.search}
+                <input class="afg-input" id="afgFind" type="text" autocomplete="off" placeholder="Найти в переписке" aria-label="Найти в переписке">
+                <span class="afg-find-count" id="afgFindCount" aria-live="polite"></span>
+                <button class="afg-icon-btn" id="afgFindPrev" type="button" title="Предыдущее совпадение (Shift+Enter)" aria-label="Предыдущее совпадение" disabled>${ICON.up}</button>
+                <button class="afg-icon-btn" id="afgFindNext" type="button" title="Следующее совпадение (Enter)" aria-label="Следующее совпадение" disabled>${ICON.down}</button>
+            </div>
+            <div class="afg-kinds" id="afgKinds" role="group" aria-label="Какие сообщения показать"></div>
         </div>
 
         <div
@@ -2835,6 +3057,11 @@
             role="region"
             aria-label="Результаты поиска и сообщения"
         ></div>
+
+        <div class="afg-jump" id="afgJump">
+            <button type="button" data-to="start" title="К началу переписки" aria-label="К началу переписки">${ICON.up}</button>
+            <button type="button" data-to="end" title="К последнему сообщению" aria-label="К последнему сообщению">${ICON.down}</button>
+        </div>
 
         <div class="afg-footer afg-footer--collapsed" id="bottommenuchhis" style="display: none;">
         <button class="afg-footer-toggle" id="toggleFooterBtn" type="button" title="Развернуть панель ввода">
@@ -2858,7 +3085,7 @@
                     </label>
                 </div>
 
-                <button class="afg-primary" id="sendmsgtochatornotes" type="button">Отправить ↗</button>
+                <button class="afg-primary" id="sendmsgtochatornotes" type="button" title="Ctrl+Enter">Сохранить заметку</button>
             </div>
         </div>
     </div>
@@ -2968,6 +3195,7 @@
     const symbol = document.createElement("div");
     symbol.className = "afg-empty-icon";
     if (icon instanceof Node) symbol.append(icon);
+    else if (icon === "⌕") symbol.innerHTML = ICON.search;
     else symbol.textContent = icon;
 
     const heading = document.createElement("div");
@@ -3001,8 +3229,52 @@
     $("reassignpicker")?.classList.remove("afg-open");
   }
 
+  const sendMode = () => panel.querySelector('input[name="chatornotes"]:checked')?.value || "Notes";
+
+  function updateSendButton() {
+    const button = $("sendmsgtochatornotes");
+    button.dataset.mode = sendMode();
+    button.textContent = sendMode() === "Chat" ? "Отправить клиенту" : "Сохранить заметку";
+  }
+
+  /** Черновик остаётся за своим чатом: раньше текст переезжал в следующий открытый и мог уйти не тому. */
+  function saveDraft() {
+    const id = state.conversation?.id;
+    if (!id) return;
+
+    const text = $("msgftochatornotes").value;
+    if (text.trim()) state.drafts.set(id, { text, mode: sendMode() });
+    else state.drafts.delete(id);
+  }
+
+  function restoreDraft(id) {
+    const draft = state.drafts.get(id);
+    $("msgftochatornotes").value = draft?.text || "";
+    // В новом чате всегда «Заметка»: сообщение клиенту должно быть осознанным выбором
+    panel.querySelector(`input[name="chatornotes"][value="${draft?.mode || "Notes"}"]`).checked = true;
+    updateSendButton();
+    updateFooterLabel();
+  }
+
+  function updateFooterLabel() {
+    const collapsed = $("bottommenuchhis").classList.contains("afg-footer--collapsed");
+    const draft = Boolean($("msgftochatornotes").value.trim());
+    const toggle = $("toggleFooterBtn");
+
+    toggle.classList.toggle("has-draft", collapsed && draft);
+    toggle.title = collapsed ? "Развернуть панель ввода" : "Свернуть панель ввода";
+    toggle.querySelector(".afg-footer-toggle-label").textContent = !collapsed
+      ? "Свернуть"
+      : draft
+        ? "Есть неотправленный черновик"
+        : "Написать сообщение / заметку";
+  }
+
   function resetConversation() {
+    saveDraft();
     state.conversation = null;
+    panel.classList.remove("afg-in-chat");
+    toggleFind(false);
     $("afgSubtitle").classList.remove("afg-user-subtitle");
 
     $("somechatinfo").style.display = "none";
@@ -3018,14 +3290,22 @@
 
   function clearAll() {
     state.requestId++;
+    const openedId = state.conversation?.id;
+
     state.results = [];
+    state.query = null;
     state.resultsTitle = "Результаты поиска";
+    state.lastSearch = { user: "", chat: "", kind: "" };
 
     resetConversation();
+    state.drafts.delete(openedId); // «Очистить» стирает и набранный текст
 
     $("chatuserhis").value = "";
     $("hashchathis").value = "";
     $("msgftochatornotes").value = "";
+    $("operatorstp").value = "";
+    state.selectedOperatorId = "";
+    renderOperators();
     $("afgSubtitle").textContent = "Поиск и работа с чатами";
     $("afgSectionTitle").textContent = "Начало работы";
 
@@ -3035,10 +3315,13 @@
       "Также можно выбрать оператора на линии.",
       "⌕"
     );
+    renderRecent();
   }
 
   function renderConversation(conversation) {
+    const sameChat = state.conversation?.id === conversation.id;
     state.conversation = conversation;
+    panel.classList.add("afg-in-chat");
 
     const user = conversation.channelUser || {};
     const payload = user.payload || {};
@@ -3092,14 +3375,8 @@
     area.setAttribute("openhistorytime", new Date().toISOString());
     area.removeAttribute("opsetction");
 
-    const groupNames = {
-      "c7bbb211-a217-4ed3-8112-98728dc382d8": "ТП",
-      "8266dbb1-db44-4910-8b5f-a140deeec5c0": "ТП ОС",
-      "b6f7f34d-2f08-fc19-3661-29ac00842898": "КЦ",
-    };
-
-    if (groupNames[conversation.groupId]) {
-      area.setAttribute("opsetction", groupNames[conversation.groupId]);
+    if (GROUP_NAMES[conversation.groupId]) {
+      area.setAttribute("opsetction", GROUP_NAMES[conversation.groupId]);
     }
 
     globalThis.isChatOnOperator = conversation.status === "AssignedToOperator";
@@ -3108,7 +3385,20 @@
 
     const { markers, last } = timeline(messages);
 
+    let lastDay = "";
+
     messages.forEach((message, index) => {
+      const day = parseApiDate(message.ts) ? readableDate(message.ts) : lastDay;
+      const visible = message.tpe === "Event" ? eventText(message) : true;
+
+      if (day !== lastDay && visible) {
+        lastDay = day;
+        const separator = document.createElement("div");
+        separator.className = "afg-day";
+        separator.textContent = dayLabel(message.ts);
+        area.append(separator);
+      }
+
       if (markers.has(index)) {
         area.append(deptLine(markers.get(index)));
       }
@@ -3118,7 +3408,7 @@
         if (!text) return;
 
         const event = document.createElement("div");
-        event.className = "afg-event";
+        event.className = `afg-event${message.eventTpe === "ChangeGroup" ? " afg-event--transfer" : ""}`;
         event.textContent = `${text} · ${readableTime(message.ts)}`;
 
         area.append(event);
@@ -3143,6 +3433,333 @@
 
     // Открываем переписку с НАЧАЛА, не с последнего сообщения.
     area.scrollTop = 0;
+
+    renderSummary(conversation, messages);
+    renderKinds();
+    updateJump();
+    if (!sameChat) restoreDraft(conversation.id);
+    rememberChat(conversation, userName, typeLabels[userType] || "");
+  }
+
+  function dayLabel(value) {
+    const date = parseApiDate(value);
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+
+    if (dateValue(date) === dateValue(today)) return "Сегодня";
+    if (dateValue(date) === dateValue(yesterday)) return "Вчера";
+
+    return new Intl.DateTimeFormat("ru-RU", {
+      day: "numeric",
+      month: "long",
+      weekday: "short",
+      ...(date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
+    }).format(date);
+  }
+
+  // ------------------------------------------------------------
+  // Сводка по чату: статус, тема, первый ответ, длительность, оценка, теги
+  // ------------------------------------------------------------
+
+  /** Название темы или тега из таблицы окна «Темы и теги» (Themes.js). */
+  function tableName(id, wantTag) {
+    if (typeof tableth === "undefined" || !Array.isArray(tableth)) return "";
+    let inTags = false;
+
+    for (const [name, value] of tableth) {
+      if (name === "Темы") inTags = false;
+      else if (name === "Тэги") inTags = true;
+      else if (inTags === wantTag && String(value) === String(id)) return String(name);
+    }
+
+    return "";
+  }
+
+  function chatTags(raw) {
+    if (Array.isArray(raw)) return raw.map(String);
+    if (typeof raw !== "string" || !raw.trim()) return [];
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      // Обычный список через запятую
+    }
+
+    return raw.split(",").map((tag) => tag.trim()).filter(Boolean);
+  }
+
+  function renderSummary(conversation, messages) {
+    const chips = [];
+    const add = (value, { label = "", tone = "", title = "" } = {}) => {
+      const chip = document.createElement("span");
+      chip.className = "afg-chip";
+      if (tone) chip.dataset.tone = tone;
+      if (title) chip.title = title;
+
+      if (label) {
+        const caption = document.createElement("small");
+        caption.textContent = label;
+        chip.append(caption);
+      }
+
+      chip.append(value);
+      chips.push(chip);
+    };
+
+    const closed = closedReason(conversation.status);
+    if (closed) add(closed.charAt(0).toUpperCase() + closed.slice(1));
+    else if (conversation.status === "AssignedToOperator") {
+      const name = operatorName(conversation.operatorId, "");
+      add(name ? `В работе: ${name}` : "В работе у оператора", { tone: "accent" });
+    }
+
+    const topicId = conversation.payload?.topicId?.value;
+    if (topicId) add(tableName(topicId, false) || `ID ${topicId}`, { label: "Тема" });
+    else add("Без темы", { tone: "warn" });
+
+    // То же правило, что в «Статистике» и Grabber
+    if (typeof chmafCalcAfrt === "function") {
+      const { afrt, seconds, reason } = chmafCalcAfrt(conversation.messages);
+      if (afrt !== null) {
+        add(duration(seconds * 1000), {
+          label: "Первый ответ",
+          tone: afrt ? "good" : "bad",
+          title: afrt ? "AFRT в таргете: ответ за 60 секунд" : "AFRT вне таргета: ответ дольше 60 секунд",
+        });
+      } else if (reason === "transfer-in" || reason === "transfer-out") {
+        add("не считается, перевод", { label: "AFRT", title: "Чат переведён между группами до первого ответа" });
+      }
+    }
+
+    const start = dateMillis(messages[0]?.ts);
+    const end = dateMillis(messages.at(-1)?.ts);
+    if (start !== null && end !== null && end > start) add(duration(end - start), { label: "Длился" });
+
+    const rate = conversation.stats?.rate?.rate
+      ?? state.results.find((item) => String(item.conversationId) === String(conversation.id))?.stats?.rate?.rate;
+    if (rate) add(String(rate), { label: "Оценка", tone: rate >= 4 ? "good" : rate >= 3 ? "warn" : "bad" });
+
+    for (const tag of chatTags(conversation.payload?.tags?.value)) {
+      add(tableName(tag, true) || tag, { label: "#" });
+    }
+
+    $("afgSummary").replaceChildren(...chips);
+    // Сводка свёрнута, но по наведению на кнопку читается и так
+    $("afgInfoToggle").title = chips
+      .map((chip) => [...chip.childNodes].map((node) => node.textContent).join(" "))
+      .join("\n");
+  }
+
+  // ------------------------------------------------------------
+  // Фильтр и поиск внутри переписки
+  // ------------------------------------------------------------
+
+  const KINDS = [
+    ["", "Всё", ""],
+    ["user", "Клиент", ".afg-msg-user"],
+    ["oper", "Оператор", ".afg-msg-oper, .afg-msg-tpl"],
+    ["notes", "Заметки", ".afg-msg-comment"],
+    ["media", "Файлы и ссылки", ".afg-msg:has(.afg-media-image, .afg-media, .afg-file-link)"],
+  ];
+
+  function renderKinds() {
+    const area = $("infofield");
+    const count = (selector) => area.querySelectorAll(selector).length;
+
+    // После обновления чата выбранный вид мог опустеть
+    const chosen = KINDS.find(([kind]) => kind === area.dataset.kind);
+    if (chosen?.[2] && !count(chosen[2])) delete area.dataset.kind;
+
+    $("afgKinds").replaceChildren(
+      ...KINDS.filter(([, , selector]) => !selector || count(selector)).map(([kind, label, selector]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.kind = kind;
+        button.setAttribute("aria-pressed", String((area.dataset.kind || "") === kind));
+        button.textContent = label;
+
+        if (selector) {
+          const number = document.createElement("b");
+          number.textContent = String(count(selector));
+          button.append(number);
+        }
+
+        return button;
+      })
+    );
+    runFind();
+  }
+
+  function toggleInfo(open) {
+    panel.classList.toggle("afg-info-open", open);
+    $("afgInfoToggle").setAttribute("aria-expanded", String(open));
+    updateJump();
+  }
+
+  /** Закрытие снимает и запрос, и фильтр: иначе часть переписки была бы скрыта незаметно. */
+  function toggleFind(open) {
+    const area = $("infofield");
+    panel.classList.toggle("afg-find-open", open);
+    $("afgFindToggle").setAttribute("aria-expanded", String(open));
+
+    if (open) {
+      $("afgFind").focus();
+      $("afgFind").select();
+    } else {
+      $("afgFind").value = "";
+      clearFind();
+      if (area.dataset.kind) {
+        delete area.dataset.kind;
+        area.scrollTop = 0;
+        renderKinds();
+      }
+    }
+    updateJump();
+  }
+
+  function clearFind() {
+    state.find = { ranges: [], index: -1 };
+    globalThis.CSS?.highlights?.delete("afg-find");
+    globalThis.CSS?.highlights?.delete("afg-find-now");
+    $("afgFindCount").textContent = "";
+    $("afgFindPrev").disabled = $("afgFindNext").disabled = true;
+  }
+
+  /** Подсветка через CSS Highlight API: сами сообщения не меняются, ссылки и картинки целы. */
+  function runFind() {
+    clearFind();
+
+    const query = $("afgFind").value.trim().toLocaleLowerCase("ru-RU");
+    if (!query || !globalThis.CSS?.highlights) return;
+
+    const area = $("infofield");
+    const ranges = [];
+
+    for (const content of area.querySelectorAll(".afg-message-content")) {
+      if (!content.offsetParent) continue; // скрыто фильтром
+
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const text = walker.currentNode.textContent.toLocaleLowerCase("ru-RU");
+
+        for (let at = text.indexOf(query); at !== -1; at = text.indexOf(query, at + query.length)) {
+          const range = new Range();
+          range.setStart(walker.currentNode, at);
+          range.setEnd(walker.currentNode, at + query.length);
+          ranges.push(range);
+        }
+      }
+    }
+
+    state.find.ranges = ranges;
+
+    if (!ranges.length) {
+      $("afgFindCount").textContent = "нет";
+      return;
+    }
+
+    CSS.highlights.set("afg-find", new Highlight(...ranges));
+    $("afgFindPrev").disabled = $("afgFindNext").disabled = false;
+    stepFind(1);
+  }
+
+  function stepFind(step) {
+    const { ranges } = state.find;
+    if (!ranges.length) return;
+
+    const index = state.find.index === -1 ? 0 : (state.find.index + step + ranges.length) % ranges.length;
+    state.find.index = index;
+
+    const current = new Highlight(ranges[index]);
+    current.priority = 1;
+    CSS.highlights.set("afg-find-now", current);
+    $("afgFindCount").textContent = `${index + 1} из ${ranges.length}`;
+
+    const area = $("infofield");
+    const box = ranges[index].getBoundingClientRect();
+    const view = area.getBoundingClientRect();
+    if (box.top < view.top + 40 || box.bottom > view.bottom - 40) {
+      area.scrollTop += box.top - view.top - view.height / 2;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Переписка текстом и недавние чаты
+  // ------------------------------------------------------------
+
+  function chatAsText() {
+    const { conversation } = state;
+    const lines = [
+      `Чат: https://skyeng.autofaq.ai/logs/${conversation.id}`,
+      `Пользователь: ${$("placeusid").textContent}`,
+      "",
+    ];
+
+    for (const node of $("infofield").children) {
+      if (getComputedStyle(node).display === "none") continue; // учитываем выбранный фильтр
+
+      if (node.classList.contains("afg-day")) lines.push(`— ${node.textContent} —`);
+      if (!node.classList.contains("afg-msg")) continue;
+
+      const author = node.querySelector(".afg-msg-author");
+      const tag = author.querySelector(".afg-msg-tag")?.textContent || "";
+      const name = author.firstChild.textContent + (tag ? ` (${tag})` : "");
+      const content = node.querySelector(".afg-message-content");
+      const media = [...content.querySelectorAll("img, video, audio, a")]
+        .map((item) => item.dataset.full || item.href || item.src)
+        .filter((url) => url && !content.innerText.includes(url));
+
+      lines.push(
+        `[${node.querySelector(".afg-msg-date").textContent}] ${name}: ` +
+        [content.innerText.trim(), ...media].filter(Boolean).join("\n")
+      );
+    }
+
+    return lines.join("\n");
+  }
+
+  function rememberChat(conversation, name, type) {
+    const id = String(conversation.id || "");
+    if (!id) return;
+
+    state.recent = [
+      { id, name: String(name), type },
+      ...state.recent.filter((item) => item.id !== id),
+    ].slice(0, 5);
+  }
+
+  function renderRecent() {
+    if (!state.recent.length) return;
+
+    const box = document.createElement("div");
+    box.className = "afg-recent";
+
+    const title = document.createElement("span");
+    title.textContent = "Недавно открытые";
+    box.append(title);
+
+    for (const { id, name, type } of state.recent) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "chatlist";
+      button.dataset.id = id;
+
+      const row = document.createElement("div");
+      row.className = "afg-list-bottom";
+      const label = document.createElement("span");
+      label.className = "afg-list-name";
+      label.textContent = name;
+      const note = document.createElement("span");
+      note.className = "afg-list-tag";
+      note.textContent = type;
+      row.append(label, note);
+      button.append(row);
+      box.append(button);
+    }
+
+    $("infofield").append(box);
   }
 
   function resultTimestamp(item) {
@@ -3151,7 +3768,7 @@
 
   function resultStatus(item) {
     if (item.status === "ClosedByBot") {
-      return "🤖 Bot";
+      return "Закрыт ботом";
     }
 
     const usedStatuses = item.stats?.usedStatuses;
@@ -3162,7 +3779,7 @@
       (Array.isArray(usedStatuses) &&
         usedStatuses.includes("AssignedToOperator"));
 
-    return hadOperator ? "🎧 Оператор" : "";
+    return hadOperator ? "Был оператор" : "";
   }
 
   function resultRatingBadge(item) {
@@ -3183,23 +3800,23 @@
     let markTitle = "Без оценки";
 
     if (item.status === "ClosedByBot") {
-      mark = "🤖";
+      mark = ICON.bot;
       markTitle = "Закрыт ботом";
     } else if (
       item.stats?.usedStatuses === "AssignedToOperator" ||
       (Array.isArray(item.stats?.usedStatuses) &&
         item.stats.usedStatuses.includes("AssignedToOperator"))
     ) {
-      mark = "🛠";
-      markTitle = "Был на операторе";
+      mark = ICON.headset;
+      markTitle = "Был на операторе, без оценки";
     } else {
-      mark = "⭕";
+      mark = ICON.dash;
     }
 
     const badge = document.createElement("span");
     badge.className = "afg-rate-badge afg-rate-badge--icon";
     badge.title = markTitle;
-    badge.textContent = mark;
+    badge.innerHTML = mark;
     return badge;
   }
 
@@ -3207,25 +3824,35 @@
     const type = String(value ?? "").trim();
 
     if (/^teacher$/i.test(type)) {
-      return "👩‍🏫 Teacher";
+      return "Преподаватель";
     }
 
     if (/^student$/i.test(type)) {
-      return "🎓 Student";
+      return "Ученик";
     }
 
-    return type ? `👤 ${type}` : "";
+    if (/^parent$/i.test(type)) {
+      return "Родитель";
+    }
+
+    return type;
   }
 
-  function renderResults(items, title = "Результаты поиска") {
+  function renderResults(items, title = "Результаты поиска", restore = false) {
     state.results = Array.isArray(items) ? items : [];
     state.resultsTitle = title;
 
     resetConversation();
 
+    const total = Math.max(state.query?.total || 0, state.results.length);
+
     $("afgSectionTitle").textContent = `${title} · ${state.results.length}`;
 
-    $("afgSubtitle").textContent = "Выберите диалог, чтобы открыть историю";
+    $("afgSubtitle").textContent = !state.results.length
+      ? title
+      : total > state.results.length
+        ? `${title}: ${state.results.length} из ${total}`
+        : `${title}: ${total}`;
 
     const area = $("infofield");
     area.replaceChildren();
@@ -3249,6 +3876,11 @@
       button.type = "button";
       button.className = "chatlist";
       button.dataset.id = String(item.conversationId || "");
+      button.title = "Правый клик копирует ID чата";
+      button.classList.toggle("is-last", button.dataset.id === state.lastOpenedId);
+
+      const rate = item.stats?.rate?.rate;
+      if (rate) button.dataset.rate = String(rate);
 
       const top = document.createElement("div");
       top.className = "afg-list-top";
@@ -3257,7 +3889,8 @@
       date.textContent = readableDateTime(resultTimestamp(item));
 
       const status = document.createElement("span");
-      status.textContent = resultStatus(item);
+      // Если имя оператора есть строкой ниже, «Был оператор» не повторяем
+      status.textContent = item.status !== "ClosedByBot" && operatorName(item.operatorId, "") ? "" : resultStatus(item);
 
       top.append(date, status);
 
@@ -3280,21 +3913,48 @@
       badgesWrapper.append(type, resultRatingBadge(item));
 
       bottom.append(name, badgesWrapper);
-      button.append(top, bottom);
+      const foot = document.createElement("div");
+      foot.className = "afg-list-foot";
+      const length = Number(item.stats?.conversationDuration);
+      foot.textContent = [
+        operatorName(item.operatorId, ""),
+        length > 0 ? duration(length) : "",
+      ].filter(Boolean).join(" · ");
+
+      button.append(top, bottom, foot);
       fragment.append(button);
     }
 
     area.append(fragment);
-    area.scrollTop = 0;
+
+    if (state.query && total > state.results.length) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.id = "afgMore";
+      more.className = "afg-secondary afg-more";
+      more.textContent = `Показать ещё, осталось ${total - state.results.length}`;
+      more.addEventListener("click", loadMore);
+      area.append(more);
+    }
+
+    area.scrollTop = restore ? state.resultsScroll : 0;
   }
 
-  async function openConversation(chatId) {
+  /**
+   * keep — обновление открытого чата: переписка остаётся на экране, пока грузится новая.
+   * scroll — куда встать после загрузки: "keep" (где были) или "end" (в конец).
+   */
+  async function openConversation(chatId, { keep = false, scroll = "" } = {}) {
     if (!chatId) return;
 
     const requestId = ++state.requestId;
+    const area = $("infofield");
+    keep = keep && state.conversation?.id === chatId;
 
-    resetConversation();
-    loading("Открываем переписку…");
+    if (!keep) {
+      resetConversation();
+      loading("Открываем переписку…");
+    }
 
     try {
       const conversation = await apiJson(
@@ -3303,11 +3963,17 @@
 
       if (requestId !== state.requestId) return;
 
+      const top = area.scrollTop;
       renderConversation(conversation);
+
+      if (scroll === "end") area.scrollTop = area.scrollHeight;
+      else if (scroll === "keep") area.scrollTop = top;
     } catch (error) {
       if (requestId !== state.requestId) return;
 
       console.error(error);
+      notify(error.message, "error");
+      if (keep) return; // старая переписка остаётся на экране
 
       $("afgSectionTitle").textContent = "Ошибка";
 
@@ -3316,8 +3982,61 @@
         "Проверьте ID чата и попробуйте ещё раз.",
         "!"
       );
+    }
+  }
 
+  function requestHistory(body, page) {
+    return apiJson(`${API}/conversations/history`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        serviceId: SERVICE_ID,
+        mode: "Json",
+        orderBy: "ts",
+        orderDirection: "Desc",
+        page,
+        limit: 20,
+        ...body,
+      }),
+    });
+  }
+
+  /** Следующая страница поиска. Раньше после первых 20 диалогов остальные было не увидеть. */
+  async function loadMore() {
+    const { query } = state;
+    const button = $("afgMore");
+    if (!query || !button || button.disabled) return;
+
+    const requestId = state.requestId;
+    button.disabled = true;
+    button.textContent = "Загружаем…";
+
+    try {
+      const data = await requestHistory(query.body, query.page + 1);
+      if (requestId !== state.requestId || state.query !== query) return;
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      const known = new Set(state.results.map((item) => String(item.conversationId)));
+
+      query.page++;
+      // Пустая страница — дальше ничего нет, даже если сервер назвал больше
+      query.total = items.length ? Number(data.total) || 0 : 0;
+      state.resultsScroll = $("infofield").scrollTop;
+
+      renderResults(
+        [...state.results, ...items.filter((item) => !known.has(String(item.conversationId)))],
+        state.resultsTitle,
+        true
+      );
+    } catch (error) {
+      console.error(error);
       notify(error.message, "error");
+      if (button.isConnected) {
+        button.disabled = false;
+        button.textContent = "Не загрузилось, повторить";
+      }
     }
   }
 
@@ -3329,29 +4048,13 @@
     setBusy("btn_search_history", true);
 
     try {
-      const data = await apiJson(`${API}/conversations/history`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          serviceId: SERVICE_ID,
-          mode: "Json",
-          orderBy: "ts",
-          orderDirection: "Desc",
-          page: 1,
-          limit: 20,
-          ...body,
-        }),
-      });
+      const data = await requestHistory(body, 1);
 
       if (requestId !== state.requestId) return;
 
+      state.query = { body, page: 1, total: Number(data.total) || 0 };
+      state.lastOpenedId = "";
       renderResults(data.items, title);
-
-      if (Number(data.total) > 20) {
-        notify(`Показаны первые 20 диалогов из ${data.total}`, "warning");
-      }
     } catch (error) {
       if (requestId !== state.requestId) return;
 
@@ -3367,21 +4070,39 @@
 
       notify(error.message, "error");
     } finally {
-      setBusy("btn_search_history", false);
+      // Кнопку освобождает последний запрос, а не опоздавший предыдущий
+      if (requestId === state.requestId) setBusy("btn_search_history", false);
     }
   }
 
   async function search() {
-    const userId = $("chatuserhis").value.trim();
-    const chatId = $("hashchathis").value.trim();
+    let userId = $("chatuserhis").value.trim();
+    // Можно вставить и ссылку на чат: берём из неё ID
+    const rawChat = $("hashchathis").value.trim();
+    let chatId = rawChat.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0] || rawChat;
 
-    if (Boolean(userId) === Boolean(chatId)) {
-      notify("Укажите что-то одно: ID пользователя или ID чата", "warning");
+    if (!userId && !chatId) {
+      notify("Введите ID пользователя или ID чата", "warning");
       return;
     }
 
+    // Заполнены оба поля: Grabber, «Статистика» и карточка пользователя подставляют
+    // своё поле, не трогая второе. Ищем по тому, которое изменилось.
+    if (userId && chatId) {
+      const last = state.lastSearch;
+      const byUser = chatId === last.chat && (userId !== last.user || last.kind === "user");
+      if (byUser) chatId = "";
+      else userId = "";
+    }
+
+    $("chatuserhis").value = userId;
+    $("hashchathis").value = chatId;
+    state.lastSearch = { user: userId, chat: chatId, kind: chatId ? "chat" : "user" };
+
     if (chatId) {
       state.results = [];
+      state.query = null;
+      setBusy("btn_search_history", false); // прошлый поиск мог ещё идти
       await openConversation(chatId);
       return;
     }
@@ -3399,12 +4120,13 @@
     }
   }
 
-  async function refreshOperators() {
+  /** silent — фоновое обновление статусов: без крутилки и без уведомлений. */
+  async function refreshOperators({ silent = false } = {}) {
     const button = $("RefrehOperators");
     if (button.disabled) return;
 
     setBusy("RefrehOperators", true);
-    button.innerHTML = ICON.loader;
+    if (!silent) button.innerHTML = ICON.loader;
 
     try {
       const data = await apiJson(`${API}/operators/statistic/currentState`);
@@ -3430,7 +4152,10 @@
 
         state.selectedOperatorId = "";
 
-        notify("Не удалось определить группу по имени профиля", "warning");
+        state.groupOperators = [];
+        state.groupTitle = "Не удалось определить вашу группу";
+
+        if (!silent) notify("Не удалось определить группу по имени профиля", "warning");
 
         return;
       }
@@ -3452,32 +4177,31 @@
 
       // Строго своя группа. Если она пуста, чужих
       // операторов в качестве запасного списка не показываем.
-      const groupRows = rows.filter(
-        ({ operator }) =>
-          operator &&
-          operator.status !== "Offline" &&
-          operatorGroup(operator.fullName) === group
+      // Оператор бывает в ответе несколько раз (по строке на группу) — складываем его чаты.
+      const merged = new Map();
+
+      for (const { operator, aCnt = 0 } of rows) {
+        if (!operator || operator.status === "Offline" || operatorGroup(operator.fullName) !== group) continue;
+
+        const id = String(operator.id);
+        const known = merged.get(id);
+        if (known) known.chats += Number(aCnt) || 0;
+        else merged.set(id, { id, fullName: operator.fullName, status: operator.status, chats: Number(aCnt) || 0 });
+      }
+
+      // Сначала онлайн, потом занятые и на перерыве
+      const groupRows = [...merged.values()].sort(
+        (a, b) =>
+          (OPERATOR_STATUS_ORDER[a.status] ?? 9) - (OPERATOR_STATUS_ORDER[b.status] ?? 9) ||
+          a.fullName.localeCompare(b.fullName, "ru")
       );
 
-      const symbols = {
-        Online: "●",
-        Busy: "◐",
-        Pause: "○",
-      };
+      for (const { id, fullName } of groupRows) select.add(new Option(fullName, id));
 
-      for (const { operator, aCnt = 0 } of groupRows) {
-        select.add(
-          new Option(
-            `${symbols[operator.status] || "·"} ` +
-            `${operator.fullName} · ${aCnt}`,
-            String(operator.id)
-          )
-        );
-      }
-
-      if (!groupRows.length) {
-        select.options[0].textContent = `В группе ${groupLabel} нет операторов на линии`;
-      }
+      state.groupOperators = groupRows;
+      state.groupTitle = groupRows.length
+        ? `Операторы ${groupLabel}`
+        : `В группе ${groupLabel} никого на линии`;
 
       select.value =
         previous &&
@@ -3488,17 +4212,131 @@
       state.selectedOperatorId = select.value;
     } catch (error) {
       console.error(error);
-      notify("Не удалось обновить операторов", "error");
+      if (!silent) notify("Не удалось обновить операторов", "error");
     } finally {
       button.innerHTML = ICON.refresh;
       setBusy("RefrehOperators", false);
+      renderOperators();
     }
   }
+
+  // ------------------------------------------------------------
+  // Список операторов: статус, число чатов, выбор
+  // ------------------------------------------------------------
+
+  function statusDot(status) {
+    const dot = document.createElement("span");
+    dot.className = `afg-rp-dot afg-rp-dot--${status}`;
+    return dot;
+  }
+
+  function renderOperators() {
+    const button = $("afgOpBtn");
+    const menu = $("afgOpMenu");
+    const selected = state.groupOperators.find((op) => op.id === $("operatorstp").value);
+
+    // Кнопка: выбранный оператор либо название группы и сколько человек в каждом статусе
+    const label = document.createElement("span");
+    label.className = "afg-op-label";
+    label.textContent = selected?.fullName || state.groupTitle;
+
+    const parts = selected ? [statusDot(selected.status), label] : [label];
+
+    if (!selected && state.groupOperators.length) {
+      const totals = document.createElement("span");
+      totals.className = "afg-op-totals";
+
+      for (const status of Object.keys(OPERATOR_STATUS_TEXT)) {
+        const count = state.groupOperators.filter((op) => op.status === status).length;
+        if (!count) continue;
+        const item = document.createElement("span");
+        item.title = `${OPERATOR_STATUS_TEXT[status]}: ${count}`;
+        item.append(statusDot(status), String(count));
+        totals.append(item);
+      }
+
+      parts.push(totals);
+    }
+
+    button.replaceChildren(...parts);
+    button.insertAdjacentHTML("beforeend", ICON.down);
+    button.title = selected
+      ? `${selected.fullName}: ${OPERATOR_STATUS_TEXT[selected.status] || selected.status}, ${chatsCount(selected.chats)}`
+      : "";
+
+    // Меню может обновиться открытым: возвращаем фокус и прокрутку на место
+    const focusedId = menu.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    const top = menu.scrollTop;
+
+    menu.replaceChildren(
+      ...state.groupOperators.map((op) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "afg-op-item";
+        item.dataset.id = op.id;
+        item.setAttribute("role", "option");
+        item.setAttribute("aria-selected", String(op === selected));
+
+        const name = document.createElement("span");
+        name.className = "afg-rp-name";
+        name.textContent = op.fullName;
+
+        const status = document.createElement("span");
+        status.className = "afg-op-status";
+        status.dataset.status = op.status;
+        status.textContent = OPERATOR_STATUS_TEXT[op.status] || op.status;
+
+        const count = document.createElement("span");
+        count.className = "afg-op-count";
+        count.title = `Активных чатов: ${op.chats}`;
+        count.textContent = String(op.chats);
+        if (!op.chats) count.dataset.zero = "";
+
+        item.append(statusDot(op.status), name, status, count);
+        return item;
+      })
+    );
+
+    if (!state.groupOperators.length) {
+      const note = document.createElement("div");
+      note.className = "afg-op-empty";
+      note.textContent = state.groupTitle;
+      menu.append(note);
+    }
+
+    menu.scrollTop = top;
+    if (focusedId !== null) {
+      const items = [...menu.querySelectorAll(".afg-op-item")];
+      (items.find((item) => item.dataset.id === focusedId) || items[0] || button).focus({ preventScroll: true });
+    }
+  }
+
+  function toggleOperators(open) {
+    const menu = $("afgOpMenu");
+    if (menu.hidden === !open) return;
+
+    menu.hidden = !open;
+    $("afgOpBtn").setAttribute("aria-expanded", String(open));
+
+    if (open) {
+      (menu.querySelector('[aria-selected="true"]') || menu.querySelector(".afg-op-item"))?.focus();
+      refreshOperators({ silent: true });
+    }
+  }
+
+  // Статусы не должны устаревать: раз в 30 секунд, а с раскрытым списком — раз в 10
+  let operatorTick = 0;
+  setInterval(() => {
+    if (panel.style.display !== "flex" || document.hidden) return;
+    operatorTick++;
+    if (!$("afgOpMenu").hidden || operatorTick % 3 === 0) refreshOperators({ silent: true });
+  }, 10_000);
 
   async function searchByOperator() {
     const id = $("operatorstp").value;
 
     state.selectedOperatorId = id;
+    renderOperators();
     if (!id) return;
 
     const today = dateValue(new Date());
@@ -3645,6 +4483,7 @@
   const CLOSED_STATUS_TEXT = {
     ClosedByOperator: "закрыт оператором",
     ClosedByBot: "закрыт ботом",
+    ClosedTemporary: "отложен (на паузе)",
     ClosedByUser: "закрыт пользователем",
     ClosedByClient: "закрыт пользователем",
     AutoClosed: "закрыт автоматически (автозакрытие)",
@@ -3706,7 +4545,7 @@
   // ТП — строго префикс «ТП-», без «ТП ОС-» и «ТПPrem-».
   const isTpOperator = (fullName) => operatorGroup(fullName) === "тп";
 
-  const OPERATOR_STATUS_TEXT = { Online: "онлайн", Busy: "занят", Pause: "пауза" };
+  const OPERATOR_STATUS_TEXT = { Online: "онлайн", Busy: "занят", Pause: "перерыв" };
   const OPERATOR_STATUS_ORDER = { Online: 0, Busy: 1, Pause: 2 };
 
   function chatsCount(n) {
@@ -3967,6 +4806,9 @@
   }
 
   async function sendMessage() {
+    // Кнопка в это время выключена, но Ctrl+Enter срабатывал и отправлял второй раз
+    if (state.busy.has("sendmsgtochatornotes")) return;
+
     const conversation = state.conversation;
     const field = $("msgftochatornotes");
     const text = field.value.trim();
@@ -4012,11 +4854,15 @@
         );
       }
 
-      field.value = "";
-
+      state.drafts.delete(conversation.id);
       notify(mode === "Notes" ? "Заметка добавлена" : "Сообщение отправлено");
 
-      await openConversation(conversation.id);
+      // Пока отправляли, могли открыть другой чат — его не трогаем
+      if (state.conversation?.id === conversation.id) {
+        if (field.value.trim() === text) field.value = "";
+        updateFooterLabel();
+        await openConversation(conversation.id, { keep: true, scroll: "end" });
+      }
     } catch (error) {
       console.error(error);
       if (!error.toasted) notify(error.message, "error");
@@ -4224,9 +5070,10 @@
       applyTheme();
       refreshOperators();
     } else {
+      toggleOperators(false);
       closeModal();
       closeGallery();
-      state.requestId++;
+      // Загрузку не отменяем: раньше после закрытия окна в нём навсегда оставался спиннер
     }
   }
 
@@ -4243,9 +5090,55 @@
 
   $("btn_search_history").addEventListener("click", search);
 
-  $("RefrehOperators").addEventListener("click", refreshOperators);
+  $("RefrehOperators").addEventListener("click", () => refreshOperators());
 
   $("operatorstp").addEventListener("change", searchByOperator);
+
+  $("afgOpBtn").addEventListener("click", () => toggleOperators($("afgOpMenu").hidden));
+
+  $("afgOpBtn").addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      toggleOperators(true);
+    }
+  });
+
+  $("afgOpMenu").addEventListener("click", (event) => {
+    const item = event.target.closest(".afg-op-item");
+    if (!item) return;
+
+    // Повторный выбор того же оператора обновляет его чаты
+    $("operatorstp").value = item.dataset.id;
+    toggleOperators(false);
+    $("afgOpBtn").focus();
+    searchByOperator();
+  });
+
+  $("afgOpMenu").addEventListener("keydown", (event) => {
+    const items = [...$("afgOpMenu").querySelectorAll(".afg-op-item")];
+    const index = items.indexOf(document.activeElement);
+    const next = {
+      ArrowDown: index + 1,
+      ArrowUp: index - 1,
+      Home: 0,
+      End: items.length - 1,
+    }[event.key];
+
+    if (next !== undefined && items.length) {
+      event.preventDefault();
+      items[(next + items.length) % items.length].focus();
+    } else if (event.key === "Escape") {
+      event.stopPropagation(); // закрываем список, а не окно поверх
+      toggleOperators(false);
+      $("afgOpBtn").focus();
+    } else if (event.key === "Tab") {
+      toggleOperators(false);
+    }
+  });
+
+  document.addEventListener("pointerdown", (event) => {
+    if (!event.target.closest?.(".afg-op")) toggleOperators(false);
+  });
 
   $("clearallinfo").addEventListener("click", clearAll);
 
@@ -4261,13 +5154,119 @@
 
   $("back_to_chat_his").addEventListener("click", () => {
     if (state.results.length) {
-      renderResults(state.results, state.resultsTitle);
+      renderResults(state.results, state.resultsTitle, true);
     }
   });
 
-  $("refreshchat").addEventListener("click", () => {
-    if (state.conversation?.id) {
-      openConversation(state.conversation.id);
+  $("refreshchat").addEventListener("click", async () => {
+    const button = $("refreshchat");
+    if (!state.conversation?.id || button.disabled) return;
+
+    setBusy("refreshchat", true);
+    button.innerHTML = ICON.loader;
+    await openConversation(state.conversation.id, { keep: true, scroll: "keep" });
+    button.innerHTML = ICON.refresh;
+    setBusy("refreshchat", false);
+  });
+
+  $("afgPresets").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+
+    const from = new Date();
+    if (button.dataset.days) from.setDate(from.getDate() - Number(button.dataset.days));
+    else from.setMonth(from.getMonth() - Number(button.dataset.months));
+
+    $("dateFromChHis").value = dateValue(from);
+    $("dateToChHis").value = dateValue(new Date());
+    markPreset(button);
+
+    // Пользователь уже найден — сразу показываем за новый период
+    if ($("chatuserhis").value.trim() && !$("hashchathis").value.trim()) search();
+  });
+
+  function markPreset(active) {
+    for (const button of $("afgPresets").children) {
+      button.setAttribute("aria-pressed", String(button === active));
+    }
+  }
+
+  for (const id of ["dateFromChHis", "dateToChHis"]) {
+    $(id).addEventListener("change", () => markPreset(null));
+  }
+
+  $("afgKinds").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+
+    const area = $("infofield");
+    if (button.dataset.kind) area.dataset.kind = button.dataset.kind;
+    else delete area.dataset.kind;
+    area.scrollTop = 0;
+    renderKinds();
+    updateJump();
+  });
+
+  $("afgInfoToggle").addEventListener("click", () => toggleInfo(!panel.classList.contains("afg-info-open")));
+  $("afgFindToggle").addEventListener("click", () => toggleFind(!panel.classList.contains("afg-find-open")));
+
+  $("afgFind").addEventListener("input", runFind);
+  $("afgFind").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      stepFind(event.shiftKey ? -1 : 1);
+    } else if (event.key === "Escape") {
+      // Первый Esc стирает запрос, второй сворачивает поиск
+      event.stopPropagation();
+      if (event.target.value) {
+        event.target.value = "";
+        clearFind();
+      } else {
+        toggleFind(false);
+        $("afgFindToggle").focus();
+      }
+    }
+  });
+  $("afgFindPrev").addEventListener("click", () => stepFind(-1));
+  $("afgFindNext").addEventListener("click", () => stepFind(1));
+
+  $("afgJump").addEventListener("click", (event) => {
+    const to = event.target.closest("button")?.dataset.to;
+    const area = $("infofield");
+    if (to) area.scrollTo({ top: to === "end" ? area.scrollHeight : 0, behavior: "smooth" });
+  });
+
+  // Показываем только ту стрелку, которая нужна: на первом экране — вниз, у конца — вверх
+  function updateJump() {
+    const area = $("infofield");
+    const rest = area.scrollHeight - area.clientHeight - area.scrollTop;
+    const [up, down] = $("afgJump").children;
+    down.hidden = rest < 60;
+    up.hidden = area.scrollTop < 60 || !down.hidden && area.scrollTop < rest;
+    if (!up.hidden) down.hidden = true;
+  }
+  $("infofield").addEventListener("scroll", updateJump, { passive: true });
+
+  // Стрелки держатся над полем ввода, какой бы высоты оно ни было
+  new ResizeObserver(() => {
+    $("afgJump").style.bottom = `${$("bottommenuchhis").offsetHeight + 12}px`;
+    updateJump();
+  }).observe($("bottommenuchhis"));
+
+  $("afgCopyChat").addEventListener("click", () => {
+    if (state.conversation) copy(chatAsText());
+  });
+
+  $("msgftochatornotes").addEventListener("input", updateFooterLabel);
+  for (const input of panel.querySelectorAll('input[name="chatornotes"]')) {
+    input.addEventListener("change", updateSendButton);
+  }
+
+  // Ctrl+F внутри окна — поиск по переписке, а не по странице
+  panel.addEventListener("keydown", (event) => {
+    if (event.code === "KeyF" && (event.ctrlKey || event.metaKey) && state.conversation) {
+      event.preventDefault();
+      toggleFind(true);
     }
   });
 
@@ -4344,6 +5343,14 @@
 
   $("chatuserhis").addEventListener("input", (event) => {
     event.target.value = event.target.value.replace(/\D/g, "");
+    // Начали вводить одно — второе больше не нужно
+    $("hashchathis").value = "";
+    state.lastSearch.chat = "";
+  });
+
+  $("hashchathis").addEventListener("input", () => {
+    $("chatuserhis").value = "";
+    state.lastSearch.user = "";
   });
 
   for (const id of ["chatuserhis", "hashchathis"]) {
@@ -4373,6 +5380,8 @@
     const item = event.target.closest(".chatlist");
 
     if (item?.dataset.id) {
+      state.resultsScroll = $("infofield").scrollTop;
+      state.lastOpenedId = item.dataset.id;
       openConversation(item.dataset.id);
     }
   });
@@ -4463,18 +5472,11 @@
 
   const footerEl = $("bottommenuchhis");
   const toggleBtn = $("toggleFooterBtn");
-  const toggleLabel = toggleBtn.querySelector(".afg-footer-toggle-label");
 
   toggleBtn.addEventListener("click", () => {
     const isCollapsed = footerEl.classList.toggle("afg-footer--collapsed");
 
-    // Обновляем подсказку и текст
-    toggleBtn.title = isCollapsed
-      ? "Развернуть панель ввода"
-      : "Свернуть панель ввода";
-    toggleLabel.textContent = isCollapsed
-      ? "Написать сообщение / заметку"
-      : "Свернуть";
+    updateFooterLabel();
 
     // Если развернули — сразу ставим фокус в поле ввода
     if (!isCollapsed) {
@@ -4489,6 +5491,9 @@
   });
 
   setDefaultDates();
+  markPreset($("afgPresets").querySelector('[data-months="1"]'));
+  updateSendButton();
+  renderOperators();
   applyTheme();
   clearAll();
 })();

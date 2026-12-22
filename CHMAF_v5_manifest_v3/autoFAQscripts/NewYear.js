@@ -9,7 +9,8 @@
 //   nySet   — окно настроек
 //   nySnow  — лёгкий снежный шлейф за курсором
 //   nyCount — чип «До Нового года» (клик — конфетти, в полночь 1 января — салют)
-//   nySanta — сани Деда Мороза пролетают раз в 10–15 минут
+//   nySanta — сани Деда Мороза: пролетают раз в 10–15 минут
+//   nySnowman — бегущий снеговик: раз в 8–12 минут
 //   nyFight — битва снеговиков: раз в 20–30 минут, последние снежки летят в экран (Esc — прекратить)
 //   nyTab   — 🎄 в заголовке и значке вкладки
 // Режим гирлянды (nyGarlandMode) переключается шнурком с шариком по центру гирлянды
@@ -20,7 +21,7 @@
     'use strict';
     if (window.chmafNY) return;
 
-    const KEYS = { ops: 'nyOps', garland: 'nyGarland', win: 'nyWin', menu: 'nyMenu', panel: 'nyPanel', set: 'nySet', snow: 'nySnow', count: 'nyCount', santa: 'nySanta', fight: 'nyFight', tab: 'nyTab' };
+    const KEYS = { ops: 'nyOps', garland: 'nyGarland', win: 'nyWin', menu: 'nyMenu', panel: 'nyPanel', set: 'nySet', snow: 'nySnow', count: 'nyCount', santa: 'nySanta', snowman: 'nySnowman', fight: 'nyFight', tab: 'nyTab' };
     const ls = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
     const flag = (k) => ls(k) !== '0'; // по умолчанию включено
 
@@ -573,7 +574,7 @@
             [{ transform: `translate(${x0}px, ${y0}px) rotate(${tilt}deg)` },
              { transform: `translate(${x1}px, ${y1}px) rotate(${tilt}deg)` }],
             { duration: rnd(16000, 23000), easing: 'linear', fill: 'forwards' });
-        anim.onfinish = () => { el.remove(); santaEl = null; };
+        anim.onfinish = () => { el.remove(); if (santaEl === el) santaEl = null; };
     }
     function scheduleSanta(first) {
         clearTimeout(santaTimer);
@@ -665,7 +666,7 @@
     function scheduleSnowman(first) {
         clearTimeout(smTimer);
         const delay = first ? rnd(60000, 90000) : rnd(480000, 720000);
-        smTimer = setTimeout(() => { if (active('santa')) snowman(); scheduleSnowman(false); }, delay);
+        smTimer = setTimeout(() => { if (active('snowman')) snowman(); scheduleSnowman(false); }, delay);
     }
 
     // ── Битва снежками ──────────────────────────────────────────────────────
@@ -1018,8 +1019,16 @@
         applyFav();
     }
 
+    // Выключили в настройках — убираем сразу и того, кто уже на экране
+    function stopDisabled() {
+        if (santaEl && !active('santa')) { santaEl.remove(); santaEl = null; }
+        if (smEl && !active('snowman')) { smEl.remove(); smEl = null; }
+        if (fight && !active('fight')) stopFight();
+    }
+
     function refresh() {
         applyClasses();
+        stopDisabled();
         applyGMode();
         ensureGarlandBtn();
         funRefresh();

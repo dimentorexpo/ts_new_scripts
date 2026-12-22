@@ -39,6 +39,12 @@
         mutationRunning: false,
         authRunning: false,
 
+        slots: [],            // слоты показанного дня
+        slotsDate: '',
+        showPast: false,      // раскрыты ли прошедшие часы
+        editorSignature: '',  // что сейчас показано в редакторе
+        pending: [],          // несохранённый текст, который надо вернуть в редактор
+
         // true — вход подтверждён;
         // false — Datsy ответил «Не авторизован»;
         // null — проверить не удалось.
@@ -551,6 +557,85 @@
             }
             #AF_Calendar input[type="date"]::-webkit-calendar-picker-indicator:hover { opacity: 1; }
 
+            /* ===== Компоновка: редактор и «Мои слоты» в одной колонке сбоку ===== */
+            #AF_Calendar { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+            #AF_Calendar .af-calendar-main { width: min(548px, calc(100vw - 24px)); }
+            #AF_Calendar .af-calendar-sides { display: flex; flex: none; flex-direction: column; gap: 12px; width: 360px; max-height: calc(100dvh - 24px); }
+            #AF_Calendar .af-calendar-sides:not(:has(> :not([style*="none"]))) { display: none; }
+            #AF_Calendar .af-calendar-layout.is-left .af-calendar-sides { order: -1; }
+            #AF_Calendar .af-calendar-side { flex: 0 1 auto; width: auto; min-height: 120px; padding: 16px; }
+            #AF_Calendar .af-calendar-side-header .af-calendar-btn { flex: none; }
+
+            /* ===== Дни и сводка ===== */
+            #AF_Calendar .af-calendar-nav { justify-content: flex-start; padding: 12px 0 10px; }
+            #AF_Calendar .af-calendar-updated { margin-left: auto; color: #94a3b8; font-size: 12px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            #AF_Calendar .af-calendar-updated.is-stale { color: #fcd34d; }
+            #AF_Calendar .af-calendar-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin-bottom: 12px; }
+            #AF_Calendar .af-calendar-day { display: grid; gap: 1px; justify-items: center; padding: 6px 0 7px; color: #dce5f5; background: transparent; border: 1px solid #2f3c51; border-radius: 10px; font: inherit; cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
+            #AF_Calendar .af-calendar-day span { color: #94a3b8; font-size: 12px; font-weight: 500; }
+            #AF_Calendar .af-calendar-day b { font-size: 16px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+            #AF_Calendar .af-calendar-day.is-weekend span { color: #f3b4bf; }
+            #AF_Calendar .af-calendar-day.is-today { border-color: #7293ed; }
+            #AF_Calendar .af-calendar-day:hover { background: #1b283c; border-color: #7799e2; }
+            #AF_Calendar .af-calendar-day.is-active { color: #fff; background: #4268c9; border-color: #7293ed; box-shadow: 0 5px 15px rgba(58, 96, 205, .25); }
+            #AF_Calendar .af-calendar-day.is-active span { color: #dbe6ff; }
+
+            #AF_Calendar .af-calendar-summary { display: flex; align-items: center; gap: 14px; min-height: 34px; margin-bottom: 10px; color: #a6b4cb; font-size: 13px; }
+            #AF_Calendar .af-calendar-summary > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+            #AF_Calendar .af-calendar-summary > span::before { content: ''; width: 9px; height: 9px; border-radius: 3px; background: var(--dot); }
+            #AF_Calendar .af-calendar-summary b { color: #edf2fb; font-variant-numeric: tabular-nums; }
+            #AF_Calendar .af-calendar-nearest { margin-left: auto; gap: 7px !important; color: #b9e8c8 !important; background: rgba(34, 197, 94, .12) !important; border-color: rgba(74, 222, 128, .36) !important; }
+            #AF_Calendar .af-calendar-nearest:hover { background: rgba(34, 197, 94, .22) !important; border-color: rgba(134, 239, 172, .6) !important; }
+            #AF_Calendar .af-calendar-nearest small { color: #94a3b8; font-size: 12px; font-weight: 500; }
+
+            /* ===== Плитки времени ===== */
+            #AF_Calendar .af-calendar-slots { transition: opacity .16s ease; }
+            #AF_Calendar .af-calendar-slots.is-loading { opacity: .45; pointer-events: none; }
+            #AF_Calendar .af-calendar-slot { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; font: 700 15px Inter, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+            #AF_Calendar .af-slot-free { color: #b9e8c8; background: linear-gradient(135deg, rgba(34, 197, 94, .15), rgba(34, 197, 94, .05)), #172336; border-color: rgba(74, 222, 128, .28); }
+            #AF_Calendar .af-slot-full { color: #f3b4bf; background: linear-gradient(135deg, rgba(244, 63, 94, .13), rgba(244, 63, 94, .04)), #1b2033; border-color: rgba(251, 113, 133, .24); }
+            #AF_Calendar .af-slot-past { color: #7485a0; background: transparent; border-color: #263247; font-weight: 600; }
+            #AF_Calendar .af-calendar-slot.is-booking-closed.af-slot-free { color: #8b9ab3; background: transparent; border-color: #2f3c51; }
+            #AF_Calendar .af-calendar-slot.is-mine { color: #fff; background: linear-gradient(135deg, #3f63bd, #2f4b93); border-color: #829fff; outline: none; }
+            #AF_Calendar .af-calendar-slot.is-mine.af-slot-past { color: #b9c9f5; background: rgba(66, 104, 201, .2); border-color: rgba(130, 159, 255, .35); }
+            #AF_Calendar .af-calendar-slot.is-mine::after { content: none; }
+            #AF_Calendar .af-calendar-slot.is-selected { border-color: #cfdcff; box-shadow: 0 0 0 2px #829fff; }
+            #AF_Calendar .af-calendar-pips { display: inline-flex; gap: 3px; }
+            #AF_Calendar .af-calendar-pips i { width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 2px; opacity: .7; }
+            #AF_Calendar .af-calendar-pips i.is-taken { background: currentColor; opacity: 1; }
+            #AF_Calendar .af-calendar-pips small { font-size: 12px; font-weight: 600; opacity: .85; }
+            #AF_Calendar .af-calendar-past-toggle { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 30px; padding: 0 12px; color: #94a3b8; background: transparent; border: 1px dashed #344258; border-radius: 9px; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+            #AF_Calendar .af-calendar-past-toggle:hover { color: #edf2fb; border-color: #7799e2; }
+            #AF_Calendar .af-calendar-past-toggle b { color: #a9c0ff; font-weight: 600; }
+            #AF_Calendar .af-calendar-past-toggle .afc-i { width: 14px; height: 14px; transition: transform .16s ease; }
+            #AF_Calendar .af-calendar-past-toggle[aria-expanded="true"] .afc-i { transform: rotate(180deg); }
+
+            /* ===== Редактор ===== */
+            #AF_Calendar .af-calendar-when { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin: 12px 0 4px; padding: 9px 13px; text-align: left; }
+            #AF_Calendar .af-calendar-when b { font: 700 20px Inter, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+            #AF_Calendar .af-calendar-when span { color: #cfdcff; font: 500 13px Inter, "Segoe UI", sans-serif; }
+            #AF_Calendar .af-calendar-slot-row { flex-wrap: wrap; }
+            #AF_Calendar .af-calendar-slot-row:not(.is-occupied) { border-left-color: rgba(74, 222, 128, .5); }
+            #AF_Calendar .af-calendar-slot-row.is-occupied { border-left-color: #fb7185; }
+            #AF_Calendar .af-calendar-slot-row.is-mine { border-left-color: #829fff; }
+            #AF_Calendar .af-calendar-slot-row.is-changed .af-calendar-input { border-color: #fbbf24; }
+            #AF_Calendar .af-calendar-slot-num { flex-basis: 12px; font-family: inherit; font-size: 12px; }
+            #AF_Calendar .af-calendar-row-meta { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; padding-left: 2px; color: #a6b4cb; font-size: 12px; }
+            #AF_Calendar .af-calendar-row-meta > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            #AF_Calendar .af-calendar-link { flex: none; padding: 0; color: #a9c0ff; background: none; border: 0; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+            #AF_Calendar .af-calendar-link:hover { color: #fff; text-decoration: underline; }
+
+            /* ===== Мои слоты ===== */
+            #AF_Calendar .af-calendar-my-row.is-past { opacity: .6; }
+            #AF_Calendar .af-calendar-my-time { flex: 0 0 auto; width: auto !important; padding: 0 8px !important; color: #cfdcff; font: 700 14px Inter, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+            #AF_Calendar .af-calendar-my-text { flex: 1; min-width: 0; overflow: hidden; color: #edf2fb; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+            #AF_Calendar .af-calendar-status { flex: none; }
+            #AF_Calendar .af-calendar-status.is-hold { color: #fcd34d; background: rgba(245, 158, 11, .14); border-color: rgba(245, 158, 11, .36); }
+            #AF_Calendar .af-calendar-my-row .af-calendar-btn--danger { margin-left: 0; }
+            #AF_Calendar #availableActiveSlots { min-width: 20px; padding: 1px 6px; color: #fff; background: rgba(255, 255, 255, .2); border-radius: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+            #AF_Calendar .afc-i-down { --ic: currentColor; }
+            #AF_Calendar .afc-i-copy { --ic: #a9c0ff; }
+
             @media (prefers-reduced-motion: reduce) {
                 #AF_Calendar *,
                 #AF_Calendar *::before,
@@ -577,7 +662,9 @@
         external: '<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h4"/>',
         prev:     '<path d="M15 5l-7 7 7 7"/>',
         next:     '<path d="M9 5l7 7-7 7"/>',
-        check:    '<path d="M5 12.5l4.5 4.5L19 7"/>'
+        check:    '<path d="M5 12.5l4.5 4.5L19 7"/>',
+        down:     '<path d="M6 9l6 6 6-6"/>',
+        copy:     '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>'
     };
 
     const ICON = Object.fromEntries(Object.entries(ICON_PATHS).map(([name, body]) =>
@@ -589,36 +676,6 @@
 
     const markup = `
         <div class="af-calendar-layout">
-            <section
-                id="slotList"
-                class="af-calendar-side af-calendar-editor chmaf-drag-handle"
-                style="display:none"
-            >
-                <div class="af-calendar-side-header chmaf-drag-handle">
-                    <button
-                        id="hideSlot"
-                        type="button"
-                        class="af-calendar-btn af-calendar-btn--danger af-calendar-btn--icon"
-                        title="Закрыть редактор"
-                    >${ICON.close}</button>
-
-                    <span class="af-calendar-title">
-                        <span class="afc-title-ico">${ICON.edit}</span>Редактирование слота
-                    </span>
-                </div>
-
-                <div style="text-align:center;margin:12px 0">
-                    <button
-                        id="chosenSlot"
-                        type="button"
-                        class="af-calendar-badge"
-                        title="Скопировать дату и время"
-                    ></button>
-                </div>
-
-                <div id="slotData"></div>
-            </section>
-
             <section
                 id="AF_Calendar_Container"
                 class="af-calendar-main chmaf-drag-handle"
@@ -676,7 +733,7 @@
                             <span
                                 id="availableActiveSlots"
                                 style="display:none"
-                            >●</span>
+                            ></span>
                         </button>
                     </div>
 
@@ -708,19 +765,15 @@
                             class="af-calendar-btn"
                         >Сегодня</button>
 
-                        <input
+                        <span
                             id="datenowtime"
-                            type="text"
-                            class="af-calendar-input af-calendar-clock"
-                            readonly
-                            title="Время последнего обновления (МСК)"
-                            aria-label="Время обновления по Москве"
-                        >
-
-                        <span class="af-calendar-timezone" title="Время слотов — московское, UTC+3">
-                            МСК
-                        </span>
+                            class="af-calendar-updated"
+                            title="Когда слоты обновлялись. Всё время в календаре московское"
+                        ></span>
                     </div>
+
+                    <div id="calendarWeek" class="af-calendar-week"></div>
+                    <div id="calendarSummary" class="af-calendar-summary"></div>
 
                     <div
                         id="outputcalendarfield"
@@ -729,11 +782,41 @@
                 </div>
             </section>
 
+            <div class="af-calendar-sides">
+            <section
+                id="slotList"
+                class="af-calendar-side af-calendar-editor chmaf-drag-handle"
+                style="display:none"
+            >
+                <div class="af-calendar-side-header chmaf-drag-handle">
+                    <button
+                        id="hideSlot"
+                        type="button"
+                        class="af-calendar-btn af-calendar-btn--danger af-calendar-btn--icon"
+                        title="Закрыть редактор"
+                    >${ICON.close}</button>
+
+                    <span class="af-calendar-title">
+                        <span class="afc-title-ico">${ICON.edit}</span>Запись на слот
+                    </span>
+                </div>
+
+                <button
+                    id="chosenSlot"
+                    type="button"
+                    class="af-calendar-badge af-calendar-when"
+                    title="Скопировать дату и время"
+                ></button>
+
+                <div id="slotData"></div>
+            </section>
+
             <section
                 id="operatorActiveSlots"
                 class="af-calendar-side chmaf-drag-handle"
                 style="display:none"
             ></section>
+            </div>
         </div>
     `;
 
@@ -766,6 +849,11 @@
         calendarWindow.querySelector(`#${id}`);
 
     const ui = {
+        layout: calendarWindow.querySelector('.af-calendar-layout'),
+        main: $('AF_Calendar_Container'),
+        week: $('calendarWeek'),
+        summary: $('calendarSummary'),
+
         slotList: $('slotList'),
         hideSlot: $('hideSlot'),
         chosenSlot: $('chosenSlot'),
@@ -1139,12 +1227,89 @@
         return { date, time };
     }
 
+    /**
+     * Меняет боковые панели так, чтобы сама сетка осталась на месте.
+     * Колонка встаёт справа, а если там не помещается — слева.
+     */
+    function keepMainInPlace(change) {
+        const before = ui.main.getBoundingClientRect();
+
+        change();
+
+        const open = [ui.slotList, ui.myPanel].some(panel => panel.style.display !== 'none');
+        const need = 372;
+        ui.layout.classList.toggle(
+            'is-left',
+            open && before.right + need > innerWidth && before.left >= need
+        );
+
+        const after = ui.main.getBoundingClientRect();
+        let left = parseFloat(calendarWindow.style.left) || 0;
+        left += before.left - after.left;
+
+        // Не помещается ни там, ни там — сдвигаем окно, чтобы колонку было видно
+        if (open && !ui.layout.classList.contains('is-left')) {
+            left -= Math.max(0, Math.min(after.left + (before.left - after.left) - 8, before.right + need - innerWidth));
+        }
+
+        calendarWindow.style.left = `${Math.round(left)}px`;
+    }
+
+    /** true — можно продолжать: правок нет или оператор согласился их потерять. */
+    async function confirmDiscard() {
+        if (!state.dirty) return true;
+
+        return chmafDialog.confirm({
+            title: 'Несохранённые изменения',
+            message: 'Текст в слоте не сохранён. Продолжить без него?',
+            okText: 'Не сохранять',
+            danger: true
+        });
+    }
+
+    function editorInputs() {
+        return [...ui.slotData.querySelectorAll('input[name="slotInfo"]')];
+    }
+
+    const inputChanged = input => input.value !== input.dataset.original;
+
+    /** Есть ли правки: вернули прежний текст — значит, сохранять уже нечего. */
+    function updateDirty() {
+        const inputs = editorInputs();
+
+        for (const input of inputs) {
+            input.closest('.af-calendar-slot-row').classList.toggle('is-changed', inputChanged(input));
+        }
+
+        state.dirty = inputs.some(inputChanged);
+        updateBookingAvailability();
+    }
+
+    function minutesText(minutes) {
+        if (minutes < 1) return 'меньше минуты';
+        if (minutes < 60) return `${minutes} мин`;
+
+        const rest = minutes % 60;
+        return `${Math.floor(minutes / 60)} ч${rest ? ` ${rest} мин` : ''}`;
+    }
+
+    function longDate(value) {
+        return dateIsValid(value)
+            ? new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' })
+                .format(new Date(`${value}T00:00:00Z`))
+            : value;
+    }
+
     function closeEditor() {
+        if (ui.slotList.style.display !== 'none') {
+            keepMainInPlace(() => { ui.slotList.style.display = 'none'; });
+        }
+
+        state.editorSignature = '';
         state.selectedKey = null;
         state.selectedElement = null;
         state.dirty = false;
 
-        ui.slotList.style.display = 'none';
         ui.slotData.replaceChildren();
 
         ui.output
@@ -1171,15 +1336,16 @@
                 slotButton.dataset.time
             );
 
-            slotButton.classList.toggle(
-                'is-booking-closed',
-                closed
-            );
+            // Без запроса к Datsy: время идёт, и свободный слот становится прошедшим
+            const past = slotStartTimestamp(slotButton.dataset.date, slotButton.dataset.time) <= Date.now();
 
-            slotButton.title = closed
-                ? 'Новые события: создание закрыто за 5 минут до начала. Существующие события можно открыть.'
-                : '';
+            slotButton.classList.toggle('is-booking-closed', closed);
+            slotButton.classList.toggle('af-slot-past', past);
+            slotButton.classList.toggle('af-slot-free', !past && slotButton.dataset.free === '1');
+            slotButton.classList.toggle('af-slot-full', !past && slotButton.dataset.free !== '1');
         }
+
+        renderSummary();
 
         const slot = selectedSlot();
 
@@ -1216,12 +1382,14 @@
             // не блокируем по времени.
             save.disabled =
                 state.mutationRunning ||
+                !input.value.trim() ||
+                !inputChanged(input) ||
                 (!existingEvent && closed);
 
             save.title =
                 !existingEvent && closed
                     ? 'Нельзя занять слот: до начала осталось 5 минут или меньше'
-                    : 'Сохранить';
+                    : 'Сохранить (Enter)';
 
             if (remove) {
                 remove.disabled =
@@ -1283,6 +1451,7 @@
     }
 
     function hideCalendar() {
+        closeEditor(); // пока окно видно: считает положение сетки
         calendarWindow.style.display = 'none';
 
         document
@@ -1293,7 +1462,12 @@
 
         stopAutoRefresh();
         stopBookingTimer();
-        closeEditor();
+        ui.output.classList.remove('is-loading');
+        state.pending = [];
+    }
+
+    async function requestHide() {
+        if (await confirmDiscard()) hideCalendar();
     }
 
     // ============================================================
@@ -1525,11 +1699,75 @@
         return { events, myEvents, slots };
     }
 
+    function slotEvents(date, time) {
+        return state.events.filter(event => event.slotTime === time && event.slotDate === date);
+    }
+
+    /** Подсказка плитки: кто и чем занял слот, чтобы не открывать каждый. */
+    function slotTitle(slot, date) {
+        if (!slot.countSlots && !slot.countEvents) return 'Мест нет';
+
+        const lines = slotEvents(date, slot.time).map(event =>
+            `${isMyEvent(event) ? 'Вы' : event.createdBy || 'Без имени'}: ${event.eventText || 'без текста'}`
+        );
+
+        return [
+            slot.countSlots > 1 || !lines.length
+                ? `Занято ${slot.countEvents} из ${slot.countSlots}`
+                : '',
+            ...lines
+        ].filter(Boolean).join('\n');
+    }
+
+    function slotButton(slot, date) {
+        const button = document.createElement('button');
+
+        button.type = 'button';
+        button.name = 'slotRow';
+        button.className = 'af-calendar-slot';
+        button.classList.toggle('is-mine', slot.hasMyEvent);
+        button.title = slotTitle(slot, date);
+
+        button.dataset.time = slot.time;
+        button.dataset.date = date;
+        button.dataset.length = String(slot.countSlots);
+        button.dataset.rawtext = `${slot.time} ${date}`;
+        button.dataset.free = slot.countSlots > 0 && slot.countEvents < slot.countSlots ? '1' : '0';
+
+        const time = document.createElement('span');
+        time.textContent = slot.time;
+        button.append(time);
+
+        // Несколько мест на одно время — видно, сколько занято
+        if (slot.countSlots > 1) {
+            const pips = document.createElement('span');
+            pips.className = 'af-calendar-pips';
+
+            if (slot.countSlots <= 5) {
+                for (let index = 0; index < slot.countSlots; index++) {
+                    const pip = document.createElement('i');
+                    if (index < slot.countEvents) pip.className = 'is-taken';
+                    pips.append(pip);
+                }
+            } else {
+                const text = document.createElement('small');
+                text.textContent = `${slot.countEvents}/${slot.countSlots}`;
+                pips.append(text);
+            }
+
+            button.append(pips);
+        }
+
+        return button;
+    }
+
     function renderSlots(slots, date) {
-        ui.output.replaceChildren();
+        state.slots = slots;
+        state.slotsDate = date;
 
         if (!slots.length) {
             closeEditor();
+            renderSummary();
 
             showMessage(
                 ui.output,
@@ -1540,80 +1778,146 @@
         }
 
         const now = moscowNow();
+        const selected = selectedSlot();
+        const fragment = document.createDocumentFragment();
 
-        const fragment =
-            document.createDocumentFragment();
+        // Сегодня сворачиваем часы, которые прошли целиком: ряды по часам остаются ровными
+        const past = date === now.date
+            ? slots.filter(slot => slot.time.slice(0, 2) < now.time.slice(0, 2))
+            : [];
 
-        for (const slot of slots) {
-            const isPast =
-                date < now.date ||
-                (
-                    date === now.date &&
-                    slot.time <= now.time
-                );
+        // Открыт прошедший слот — прятать его плитку нельзя
+        const expanded = state.showPast || past.length === slots.length || (
+            selected?.date === date && past.some(slot => slot.time === selected.time)
+        );
 
-            const free =
-                slot.countSlots > 0 &&
-                slot.countEvents < slot.countSlots;
+        if (past.length && past.length < slots.length) {
+            const toggle = document.createElement('button');
+            const mine = past.filter(slot => slot.hasMyEvent).length;
 
-            const button =
-                document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'af-calendar-past-toggle';
+            toggle.setAttribute('aria-expanded', String(expanded));
+            toggle.textContent = `Прошедшие ${past[0].time}–${past.at(-1).time}`;
 
-            button.type = 'button';
-            button.name = 'slotRow';
-
-            button.className =
-                'af-calendar-slot ' +
-                (
-                    isPast
-                        ? 'af-slot-past'
-                        : free
-                            ? 'af-slot-free'
-                            : 'af-slot-full'
-                );
-
-            button.textContent = slot.time;
-            button.dataset.time = slot.time;
-            button.dataset.date = date;
-
-            button.dataset.length =
-                String(slot.countSlots);
-
-            button.dataset.rawtext =
-                `${slot.time} ${date}`;
-
-            if (slot.hasMyEvent) {
-                button.classList.add('is-mine');
+            if (mine) {
+                const mark = document.createElement('b');
+                mark.textContent = `моих ${mine}`;
+                toggle.append(mark);
             }
 
-            fragment.appendChild(button);
+            toggle.insertAdjacentHTML('beforeend', ICON.down);
+            fragment.append(toggle);
         }
 
-        ui.output.appendChild(fragment);
+        for (const slot of expanded ? slots : slots.slice(past.length)) {
+            fragment.append(slotButton(slot, date));
+        }
 
-        const selected = selectedSlot();
+        ui.output.replaceChildren(fragment);
 
         if (selected?.date === date) {
             const matching = [
-                ...ui.output.querySelectorAll(
-                    '[name="slotRow"]'
-                )
-            ].find(
-                button =>
-                    button.dataset.time ===
-                    selected.time
-            );
+                ...ui.output.querySelectorAll('[name="slotRow"]')
+            ].find(button => button.dataset.time === selected.time);
 
-            if (matching) {
-                openSlot(matching);
-            } else {
-                closeEditor();
-            }
+            if (matching) showEditor(matching);
+            else closeEditor();
         } else {
             closeEditor();
         }
 
         updateBookingAvailability();
+    }
+
+    /** Сколько свободно и ближайшее время, куда ещё можно записать. */
+    function renderSummary() {
+        const { slots, slotsDate: date } = state;
+
+        if (!slots.length || date !== ui.date.value) {
+            ui.summary.replaceChildren();
+            return;
+        }
+
+        const isFree = slot => slot.countSlots > 0 && slot.countEvents < slot.countSlots;
+        const ahead = slots.filter(slot => slotStartTimestamp(date, slot.time) > Date.now());
+        const open = ahead.filter(slot => isFree(slot) && !bookingIsClosed(date, slot.time));
+
+        const count = (label, value, color) => {
+            const item = document.createElement('span');
+            const number = document.createElement('b');
+            number.textContent = String(value);
+            item.style.setProperty('--dot', color);
+            item.append(`${label} `, number);
+            return item;
+        };
+
+        const parts = [
+            count('Свободно', open.length, '#4ade80'),
+            count('Занято', ahead.filter(slot => !isFree(slot)).length, '#fb7185'),
+            count('Мои', slots.filter(slot => slot.hasMyEvent).length, '#829fff')
+        ];
+
+        const nearest = open[0];
+
+        if (nearest) {
+            const button = document.createElement('button');
+            const minutes = Math.floor((slotStartTimestamp(date, nearest.time) - Date.now()) / 60_000);
+
+            button.type = 'button';
+            button.className = 'af-calendar-btn af-calendar-nearest';
+            button.dataset.time = nearest.time;
+            button.title = 'Открыть ближайший свободный слот';
+            button.textContent = `Ближайший ${nearest.time}`;
+
+            if (date === moscowNow().date) {
+                const left = document.createElement('small');
+                left.textContent = `через ${minutesText(minutes)}`;
+                button.append(left);
+            }
+
+            parts.push(button);
+        }
+
+        // Раз в 10 секунд кнопку не пересоздаём, если ничего не изменилось: на ней может быть фокус
+        const text = parts.map(part => part.textContent).join('|');
+        if (ui.summary.childElementCount && ui.summary.dataset.text === text) return;
+
+        ui.summary.dataset.text = text;
+        ui.summary.replaceChildren(...parts);
+    }
+
+    /** Семь дней с сегодняшнего; если выбран другой период — неделя вокруг выбранного дня. */
+    function renderWeek() {
+        const today = moscowNow().date;
+        const date = dateIsValid(ui.date.value) ? ui.date.value : today;
+        const start = date >= today && date <= shiftDate(today, 6) ? today : shiftDate(date, -3);
+
+        ui.today.style.display = start === today ? 'none' : '';
+
+        ui.week.replaceChildren(
+            ...Array.from({ length: 7 }, (_, index) => {
+                const value = shiftDate(start, index);
+                const day = new Date(`${value}T00:00:00Z`);
+                const button = document.createElement('button');
+                const name = document.createElement('span');
+                const number = document.createElement('b');
+
+                button.type = 'button';
+                button.className = 'af-calendar-day';
+                button.classList.toggle('is-active', value === date);
+                button.classList.toggle('is-today', value === today);
+                button.classList.toggle('is-weekend', [0, 6].includes(day.getUTCDay()));
+                button.dataset.date = value;
+                button.title = longDate(value) + (value === today ? ', сегодня' : '');
+                button.setAttribute('aria-pressed', String(value === date));
+
+                name.textContent = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', weekday: 'short' }).format(day);
+                number.textContent = String(day.getUTCDate());
+                button.append(name, number);
+                return button;
+            })
+        );
     }
 
     async function loadSlots({
@@ -1647,11 +1951,17 @@
 
         const version = ++state.requestVersion;
 
+        renderWeek();
+
+        // Сетка остаётся на экране приглушённой: раньше она каждый раз моргала сообщением
         if (!silent) {
-            showMessage(
-                ui.output,
-                'Загрузка слотов…'
-            );
+            if (ui.output.querySelector('[name="slotRow"]')) {
+                ui.output.classList.add('is-loading');
+            } else {
+                showMessage(ui.output, 'Загрузка слотов…');
+            }
+
+            renderSummary();
         }
 
         try {
@@ -1680,7 +1990,8 @@
             renderSlots(parsed.slots, date);
             renderMySlots();
 
-            ui.updatedAt.value = moscowNow().time;
+            ui.updatedAt.textContent = `Обновлено ${moscowNow().time} МСК`;
+            ui.updatedAt.classList.remove('is-stale');
         } catch (error) {
             if (
                 version !== state.requestVersion ||
@@ -1691,273 +2002,290 @@
 
             notifyError(error);
 
+            // Видно, что цифры на экране устарели
+            ui.updatedAt.classList.add('is-stale');
+
             if (!silent) {
+                state.slots = [];
+                closeEditor();
+                renderSummary();
                 showMessage(
                     ui.output,
-                    'Не удалось загрузить слоты.',
+                    'Не удалось загрузить слоты. Нажмите «Обновить».',
                     true
                 );
             }
+        } finally {
+            if (version === state.requestVersion) {
+                ui.output.classList.remove('is-loading');
+            }
         }
     }
 
+    /** Открытие слота оператором. */
     async function openSlot(button) {
-        if (
-            state.dirty &&
-            state.selectedElement !== button
-        ) {
-            if (
-                !(await chmafDialog.confirm({
-                    title: 'Несохранённые изменения',
-                    message: 'Отменить несохранённые изменения?',
-                    okText: 'Не сохранять',
-                    danger: true
-                }))
-            ) {
-                return;
-            }
-        }
-
-        state.dirty = false;
-
-        ui.output
-            .querySelectorAll('.is-selected')
-            .forEach(element => {
-                element.classList.remove('is-selected');
-            });
-
-        button.classList.add('is-selected');
-
-        state.selectedElement = button;
-
-        const time = button.dataset.time;
-        const date = button.dataset.date;
-
-        state.selectedKey = `${date}|${time}`;
-
-        ui.slotList.style.display = 'block';
-
-        ui.chosenSlot.textContent =
-            `${time} · ${formattedDate(date)}`;
-
-        ui.chosenSlot.dataset.copyValue =
-            `${formattedDate(date)} ${time}`;
-
-        ui.slotData.replaceChildren();
-
-        const events = state.events.filter(
-            event =>
-                event.slotTime === time &&
-                event.slotDate === date
-        );
-
-        const count =
-            Number.parseInt(
-                button.dataset.length,
-                10
-            ) || 0;
-
-        const rowCount = Math.max(
-            count,
-            events.length
-        );
-
-        if (!rowCount) {
-            showMessage(
-                ui.slotData,
-                'Для этого времени нет мест.'
-            );
+        if (state.selectedElement === button) {
+            editorInputs().find(input => !input.value)?.focus();
             return;
         }
 
-        const fragment =
-            document.createDocumentFragment();
+        if (!(await confirmDiscard())) return;
 
-        for (let index = 0; index < rowCount; index++) {
-            const event = events[index] || null;
+        // Пока висел вопрос, сетка могла обновиться
+        const { date, time } = button.dataset;
+        const current = button.isConnected
+            ? button
+            : ui.output.querySelector(`[name="slotRow"][data-date="${date}"][data-time="${time}"]`);
 
-            const row =
-                document.createElement('div');
+        if (!current) return;
 
-            row.className =
-                'af-calendar-slot-row';
+        state.dirty = false;
+        state.editorSignature = '';
+        showEditor(current);
 
-            if (event) {
-                row.classList.add('is-occupied');
+        if (!bookingIsClosed(date, time)) {
+            editorInputs().find(input => !input.value)?.focus({ preventScroll: true });
+        }
+    }
 
-                if (isMyEvent(event)) {
-                    row.classList.add('is-mine');
-                }
-            }
+    function openSlotByTime(time) {
+        const find = () => ui.output.querySelector(`[name="slotRow"][data-time="${time}"]`);
 
-            const number =
-                document.createElement('span');
-
-            number.className =
-                'af-calendar-slot-num';
-
-            number.textContent =
-                String(index + 1);
-
-            const input =
-                document.createElement('input');
-
-            input.type = 'text';
-            input.name = 'slotInfo';
-            input.className = 'af-calendar-input';
-            input.placeholder = 'Пустой слот…';
-            input.value = event?.eventText || '';
-
-            input.dataset.eventId =
-                event?.eventId || '';
-
-            input.title = event?.eventText || '';
-
-            const save =
-                document.createElement('button');
-
-            save.type = 'button';
-            save.name = 'saveToCalend';
-            save.className = 'af-calendar-btn';
-            save.title = 'Сохранить';
-            save.innerHTML = ICON.check;
-
-            const remove =
-                document.createElement('button');
-
-            remove.type = 'button';
-            remove.name = 'deleteFromCalend';
-
-            remove.className =
-                'af-calendar-btn af-calendar-btn--danger';
-
-            remove.title = 'Удалить';
-            remove.innerHTML = ICON.close;
-            remove.disabled = !event?.eventId;
-
-            row.append(
-                number,
-                input,
-                save,
-                remove
-            );
-
-            fragment.appendChild(row);
+        // Слот спрятан среди прошедших — сначала раскрываем их
+        if (!find() && !state.dirty) {
+            state.showPast = true;
+            renderSlots(state.slots, state.slotsDate);
         }
 
-        ui.slotData.appendChild(fragment);
+        const button = find();
+        if (button) void openSlot(button);
+    }
 
-        updateBookingAvailability();
+    /**
+     * Показывает слот в редакторе. При автообновлении с теми же данными поля не трогаем:
+     * раньше они пересоздавались каждые 30 секунд и курсор пропадал.
+     */
+    function showEditor(button) {
+        const { time, date } = button.dataset;
+        const events = slotEvents(date, time);
+        const count = Number.parseInt(button.dataset.length, 10) || 0;
+        const rowCount = Math.max(count, events.length);
+        const signature = JSON.stringify([date, time, rowCount, events]);
+
+        ui.output.querySelectorAll('.is-selected').forEach(element => {
+            element.classList.remove('is-selected');
+        });
+        button.classList.add('is-selected');
+
+        state.selectedElement = button;
+        state.selectedKey = `${date}|${time}`;
+
+        if (signature === state.editorSignature) return;
+        state.editorSignature = signature;
+
+        const focused = editorInputs().indexOf(document.activeElement);
+
+        const clock = document.createElement('b');
+        const day = document.createElement('span');
+        clock.textContent = time;
+        day.textContent = longDate(date);
+        ui.chosenSlot.replaceChildren(clock, day);
+        ui.chosenSlot.dataset.copyValue = `${formattedDate(date)} ${time}`;
+
+        if (rowCount) {
+            ui.slotData.replaceChildren(
+                ...Array.from({ length: rowCount }, (_, index) => editorRow(events[index] || null, index, rowCount))
+            );
+        } else {
+            showMessage(ui.slotData, 'Для этого времени нет мест.');
+        }
+
+        if (ui.slotList.style.display === 'none') {
+            keepMainInPlace(() => { ui.slotList.style.display = 'block'; });
+        }
+
+        // Возвращаем текст, который ещё не сохранён
+        state.pending = state.pending.filter(({ eventId, text }) => {
+            const target = editorInputs().find(input =>
+                input.dataset.eventId === eventId && !inputChanged(input)
+            );
+            if (!target) return !eventId; // правка исчезнувшего события больше не нужна
+
+            target.value = text;
+            return false;
+        });
+
+        updateDirty();
+        if (focused !== -1) editorInputs()[focused]?.focus({ preventScroll: true });
+    }
+
+    function editorRow(event, index, total) {
+        const row = document.createElement('div');
+        row.className = 'af-calendar-slot-row';
+        row.classList.toggle('is-occupied', Boolean(event));
+        row.classList.toggle('is-mine', Boolean(event) && isMyEvent(event));
+
+        if (total > 1) {
+            const number = document.createElement('span');
+            number.className = 'af-calendar-slot-num';
+            number.textContent = String(index + 1);
+            row.append(number);
+        }
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.name = 'slotInfo';
+        input.className = 'af-calendar-input';
+        input.placeholder = 'Свободно, введите текст';
+        input.autocomplete = 'off';
+        input.value = event?.eventText || '';
+        input.dataset.original = input.value;
+        input.dataset.eventId = event?.eventId || '';
+        input.title = event?.eventText || '';
+
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.name = 'saveToCalend';
+        save.className = 'af-calendar-btn';
+        save.title = 'Сохранить (Enter)';
+        save.innerHTML = ICON.check;
+
+        row.append(input, save);
+
+        if (event) {
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.name = 'deleteFromCalend';
+            remove.className = 'af-calendar-btn af-calendar-btn--danger';
+            remove.title = 'Удалить';
+            remove.innerHTML = ICON.close;
+            remove.disabled = !event.eventId;
+            row.append(remove, eventMeta(event));
+        }
+
+        return row;
+    }
+
+    function linkButton(text, name, value) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.name = name;
+        button.className = 'af-calendar-link';
+        button.dataset.value = value;
+        button.textContent = text;
+        return button;
+    }
+
+    const eventUserId = event => event.eventText.match(/(?<!\d)\d{4,9}(?!\d)/)?.[0] || '';
+
+    /** Кто занял слот, ID из текста и ссылка. */
+    function eventMeta(event) {
+        const meta = document.createElement('div');
+        meta.className = 'af-calendar-row-meta';
+
+        const author = document.createElement('span');
+        author.textContent = isMyEvent(event) ? 'Автор: вы' : `Автор: ${event.createdBy || 'не указан'}`;
+        author.title = event.createdBy;
+        meta.append(author);
+
+        const url = event.eventText.match(/https?:\/\/[^\s<>"']+/i)?.[0];
+        const id = eventUserId({ eventText: event.eventText.replace(/https?:\/\/\S+/gi, '') });
+
+        if (id) meta.append(linkButton(`Копировать ${id}`, 'copyEventId', id));
+        if (url) meta.append(linkButton('Открыть ссылку', 'openEventLink', url));
+
+        return meta;
+    }
+
+    function openEventUrl(value) {
+        try {
+            const url = new URL(value);
+
+            if (url.protocol === 'https:' || url.protocol === 'http:') {
+                window.open(url.href, '_blank', 'noopener,noreferrer');
+            }
+        } catch {
+            // Некорректную ссылку не открываем.
+        }
     }
 
     function renderMySlots() {
-        ui.myPanel.replaceChildren();
+        const header = document.createElement('div');
+        header.className = 'af-calendar-side-header';
 
-        const header =
-            document.createElement('div');
-
-        header.className =
-            'af-calendar-side-header';
-
-        const title =
-            document.createElement('span');
-
-        title.className =
-            'af-calendar-title';
-
+        const title = document.createElement('span');
+        title.className = 'af-calendar-title';
         title.textContent = 'Мои слоты';
 
-        const count =
-            document.createElement('span');
+        const day = document.createElement('span');
+        day.className = 'af-calendar-muted';
+        day.textContent = longDate(ui.date.value);
 
-        count.className =
-            'af-calendar-muted';
+        header.append(title, day);
+        ui.myPanel.replaceChildren(header);
 
-        count.textContent =
-            String(state.myEvents.length);
-
-        header.append(title, count);
-        ui.myPanel.appendChild(header);
-
-        ui.myBadge.style.display =
-            state.myEvents.length ? '' : 'none';
+        ui.myBadge.textContent = String(state.myEvents.length);
+        ui.myBadge.style.display = state.myEvents.length ? '' : 'none';
 
         if (!state.myEvents.length) {
-            showMessage(
-                ui.myPanel,
-                'За выбранный день занятых вами слотов нет.'
-            );
+            const note = document.createElement('div');
+            showMessage(note, 'За выбранный день занятых вами слотов нет.');
+            note.style.marginTop = '12px';
+            ui.myPanel.append(note);
             return;
         }
 
         for (const event of state.myEvents) {
-            const row =
-                document.createElement('div');
+            const row = document.createElement('div');
+            row.className = 'af-calendar-my-row';
+            row.classList.toggle('is-past', slotStartTimestamp(event.slotDate, event.slotTime) <= Date.now());
 
-            row.className =
-                'af-calendar-my-row';
-
-            const time =
-                document.createElement('span');
-
-            time.className =
-                'af-calendar-my-time';
-
+            const time = document.createElement('button');
+            time.type = 'button';
+            time.name = 'openMySlot';
+            time.className = 'af-calendar-btn af-calendar-my-time';
+            time.title = 'Открыть слот';
+            time.dataset.time = event.slotTime;
             time.textContent = event.slotTime;
 
-            const id =
-                document.createElement('input');
+            const text = document.createElement('span');
+            text.className = 'af-calendar-my-text';
+            text.textContent = event.eventText || 'Без текста';
+            text.title = event.eventText;
 
-            id.className =
-                'af-calendar-input af-calendar-my-id';
+            row.append(time, text);
 
-            id.name = 'slotToDelete';
-            id.readOnly = true;
+            if (/бронь/i.test(event.eventText)) {
+                const status = document.createElement('span');
+                status.className = 'af-calendar-status is-hold';
+                status.textContent = 'Бронь';
+                row.append(status);
+            }
 
-            id.value =
-                event.eventText.match(
-                    /\d{4,9}/
-                )?.[0] || '';
+            const id = eventUserId(event);
 
-            id.title = event.eventText;
-            id.dataset.id = event.eventId || '';
+            if (id) {
+                const copy = document.createElement('button');
+                copy.type = 'button';
+                copy.name = 'copyEventId';
+                copy.className = 'af-calendar-btn';
+                copy.title = `Скопировать ${id}`;
+                copy.dataset.value = id;
+                copy.innerHTML = ICON.copy;
+                row.append(copy);
+            }
 
-            const status =
-                document.createElement('span');
-
-            status.className =
-                'af-calendar-status';
-
-            status.textContent =
-                /бронь/i.test(event.eventText)
-                    ? 'Бронь'
-                    : 'Слот';
-
-            const remove =
-                document.createElement('button');
-
+            const remove = document.createElement('button');
             remove.type = 'button';
             remove.name = 'deleMySlot';
-
-            remove.className =
-                'af-calendar-btn af-calendar-btn--danger';
-
+            remove.className = 'af-calendar-btn af-calendar-btn--danger';
             remove.innerHTML = ICON.close;
             remove.title = 'Удалить мой слот';
-
-            remove.dataset.eventId =
-                event.eventId || '';
-
+            remove.dataset.eventId = event.eventId || '';
             remove.disabled = !event.eventId;
 
-            row.append(
-                time,
-                id,
-                status,
-                remove
-            );
-
-            ui.myPanel.appendChild(row);
+            row.append(remove);
+            ui.myPanel.append(row);
         }
     }
 
@@ -1986,8 +2314,6 @@
         try {
             await action();
 
-            state.dirty = false;
-
             notify(
                 'Изменения сохранены.',
                 'message'
@@ -1995,7 +2321,7 @@
 
             return true;
         } catch (error) {
-            if (error?.code === 'BOOKING_CLOSED') {
+            if (error?.code === 'BOOKING_CLOSED' || error?.code === 'SLOT_TAKEN') {
                 notify(error.message, 'warning');
             } else {
                 console.error(
@@ -2012,15 +2338,39 @@
             return false;
         } finally {
             state.mutationRunning = false;
+            ui.output.classList.remove('is-loading');
 
             mySlotButtons.forEach(button => {
                 if (button.isConnected) {
-                    button.disabled = false;
+                    button.disabled = !button.dataset.eventId;
                 }
             });
 
             updateBookingAvailability();
         }
+    }
+
+    /** Перед записью: место могли занять после последнего обновления сетки. */
+    async function ensureSlotIsFree(date, time) {
+        const response = await request(`/api/main-events/?date=${encodeURIComponent(date)}`);
+        const slot = readCalendar(responseJson(response), date).slots.find(item => item.time === time);
+
+        if (!slot || slot.countEvents >= slot.countSlots) {
+            throw Object.assign(
+                new Error('Это место только что заняли. Выберите другое время, текст подставится сам.'),
+                { code: 'SLOT_TAKEN' }
+            );
+        }
+    }
+
+    /** Перечитывает день, не теряя текст в остальных строках редактора. */
+    async function reloadKeeping(skip = null) {
+        state.pending = editorInputs()
+            .filter(input => input !== skip && inputChanged(input) && input.value.trim())
+            .map(input => ({ eventId: input.dataset.eventId, text: input.value }));
+        state.editorSignature = '';
+
+        await loadSlots({ discardChanges: true });
     }
 
     async function saveSlot(input) {
@@ -2060,7 +2410,9 @@
             return;
         }
 
-        const success = await mutate(() => {
+        let taken = false;
+
+        const success = await mutate(async () => {
             if (eventId) {
                 // Существующее событие редактировать
                 // разрешено независимо от времени.
@@ -2084,6 +2436,13 @@
                 throw error;
             }
 
+            try {
+                await ensureSlotIsFree(slot.date, slot.time);
+            } catch (error) {
+                taken = error.code === 'SLOT_TAKEN';
+                throw error;
+            }
+
             return postForm(
                 '/api/slot-event/add.php',
                 {
@@ -2094,11 +2453,8 @@
             );
         });
 
-        if (success) {
-            await loadSlots({
-                discardChanges: true
-            });
-        }
+        if (success) await reloadKeeping(input);
+        else if (taken) await reloadKeeping();
     }
 
     async function deleteSlot(eventId) {
@@ -2143,9 +2499,9 @@
         );
 
         if (success) {
-            await loadSlots({
-                discardChanges: true
-            });
+            await reloadKeeping(
+                editorInputs().find(input => input.dataset.eventId === String(eventId))
+            );
         }
     }
 
@@ -2155,7 +2511,7 @@
 
     async function getdatsyCalendarButtonPress() {
         if (isVisible()) {
-            hideCalendar();
+            await requestHide();
             return;
         }
 
@@ -2172,7 +2528,12 @@
             ui.autoRefresh.checked = true;
         }
 
+        state.showPast = false;
+        state.slots = [];
+        ui.updatedAt.textContent = '';
         calendarWindow.style.display = 'block';
+        renderWeek();
+        renderSummary();
 
         document
             .getElementById('datsyCalendar')
@@ -2198,6 +2559,13 @@
         getdatsyCalendarButtonPress;
 
     ui.output.addEventListener('click', event => {
+        if (event.target.closest('.af-calendar-past-toggle')) {
+            state.showPast = event.target.closest('button').getAttribute('aria-expanded') !== 'true';
+            renderSlots(state.slots, state.slotsDate);
+            ui.output.querySelector('.af-calendar-past-toggle')?.focus({ preventScroll: true });
+            return;
+        }
+
         const button = event.target.closest(
             '[name="slotRow"]'
         );
@@ -2213,8 +2581,43 @@
                 'input[name="slotInfo"]'
             )
         ) {
-            state.dirty = true;
+            updateDirty();
         }
+    });
+
+    ui.slotList.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && event.target.matches('input[name="slotInfo"]') && !event.isComposing) {
+            event.preventDefault();
+            if (inputChanged(event.target)) void saveSlot(event.target);
+        } else if (event.key === 'Escape') {
+            event.stopPropagation();
+            ui.hideSlot.click();
+        }
+    });
+
+    ui.summary.addEventListener('click', event => {
+        const button = event.target.closest('.af-calendar-nearest');
+        if (button) openSlotByTime(button.dataset.time);
+    });
+
+    ui.week.addEventListener('click', event => {
+        const button = event.target.closest('.af-calendar-day');
+        if (button && button.dataset.date !== ui.date.value) void goToDate(button.dataset.date);
+    });
+
+    calendarWindow.addEventListener('click', event => {
+        const button = event.target.closest('button[name="copyEventId"], button[name="openEventLink"]');
+        if (!button) return;
+
+        if (button.name === 'openEventLink') {
+            openEventUrl(button.dataset.value);
+            return;
+        }
+
+        copyText(button.dataset.value).then(
+            () => notify('ID скопирован.', 'message'),
+            error => notify(`Не удалось скопировать: ${error.message}`, 'error')
+        );
     });
 
     ui.slotData.addEventListener('dblclick', event => {
@@ -2230,22 +2633,7 @@
 
         if (!match) return;
 
-        try {
-            const url = new URL(match[0]);
-
-            if (
-                url.protocol === 'https:' ||
-                url.protocol === 'http:'
-            ) {
-                window.open(
-                    url.href,
-                    '_blank',
-                    'noopener,noreferrer'
-                );
-            }
-        } catch {
-            // Некорректную ссылку не открываем.
-        }
+        openEventUrl(match[0]);
     });
 
     ui.slotData.addEventListener('click', event => {
@@ -2273,6 +2661,9 @@
     });
 
     ui.myPanel.addEventListener('click', event => {
+        const time = event.target.closest('button[name="openMySlot"]');
+        if (time) openSlotByTime(time.dataset.time);
+
         const button = event.target.closest(
             'button[name="deleMySlot"]'
         );
@@ -2309,100 +2700,32 @@
     );
 
     ui.hideSlot.addEventListener('click', async () => {
-        if (
-            state.dirty &&
-            !(await chmafDialog.confirm({
-                title: 'Несохранённые изменения',
-                message: 'Отменить несохранённые изменения?',
-                okText: 'Не сохранять',
-                danger: true
-            }))
-        ) {
-            return;
-        }
-
-        closeEditor();
+        if (await confirmDiscard()) closeEditor();
     });
 
-    async function changeDate(amount) {
-        if (
-            state.dirty &&
-            !(await chmafDialog.confirm({
-                title: 'Несохранённые изменения',
-                message: 'Отменить несохранённые изменения?',
-                okText: 'Не сохранять',
-                danger: true
-            }))
-        ) {
+    async function goToDate(date) {
+        // Во время сохранения день не меняем: загрузка всё равно не начнётся
+        if (state.mutationRunning || !(await confirmDiscard())) {
+            ui.date.value = selectedSlot()?.date || state.slotsDate || ui.date.value;
             return;
         }
 
-        ui.date.value = shiftDate(
-            ui.date.value,
-            amount
-        );
-
+        ui.date.value = date;
+        state.showPast = false;
         closeEditor();
         state.requestVersion++;
 
         void loadSlots();
     }
 
-    ui.date.addEventListener('change', async () => {
-        if (
-            state.dirty &&
-            !(await chmafDialog.confirm({
-                title: 'Несохранённые изменения',
-                message: 'Отменить несохранённые изменения?',
-                okText: 'Не сохранять',
-                danger: true
-            }))
-        ) {
-            const selected = selectedSlot();
-
-            if (selected) {
-                ui.date.value = selected.date;
-            }
-
-            return;
-        }
-
-        closeEditor();
-        state.requestVersion++;
-
-        void loadSlots();
+    ui.date.addEventListener('change', () => {
+        // Кнопка «Очистить» в системном календаре оставляет поле пустым
+        void goToDate(dateIsValid(ui.date.value) ? ui.date.value : moscowNow().date);
     });
 
-    ui.previous.addEventListener(
-        'click',
-        () => changeDate(-1)
-    );
-
-    ui.next.addEventListener(
-        'click',
-        () => changeDate(1)
-    );
-
-    ui.today.addEventListener('click', async () => {
-        if (
-            state.dirty &&
-            !(await chmafDialog.confirm({
-                title: 'Несохранённые изменения',
-                message: 'Отменить несохранённые изменения?',
-                okText: 'Не сохранять',
-                danger: true
-            }))
-        ) {
-            return;
-        }
-
-        ui.date.value = moscowNow().date;
-
-        closeEditor();
-        state.requestVersion++;
-
-        void loadSlots();
-    });
+    ui.previous.addEventListener('click', () => goToDate(shiftDate(ui.date.value, -1)));
+    ui.next.addEventListener('click', () => goToDate(shiftDate(ui.date.value, 1)));
+    ui.today.addEventListener('click', () => goToDate(moscowNow().date));
 
     ui.autoRefresh.addEventListener(
         'change',
@@ -2425,23 +2748,10 @@
         }
     );
 
-    ui.close.addEventListener(
-        'click',
-        hideCalendar
-    );
+    ui.close.addEventListener('click', requestHide);
 
     ui.clear.addEventListener('click', async () => {
-        if (
-            state.dirty &&
-            !(await chmafDialog.confirm({
-                title: 'Несохранённые изменения',
-                message: 'Очистить несохранённые изменения?',
-                okText: 'Очистить',
-                danger: true
-            }))
-        ) {
-            return;
-        }
+        if (!(await confirmDiscard())) return;
 
         state.requestVersion++;
         closeEditor();
@@ -2449,11 +2759,14 @@
         state.events = [];
         state.myEvents = [];
 
-        ui.output.replaceChildren();
-        ui.myPanel.replaceChildren();
+        state.slots = [];
+        state.pending = [];
 
-        ui.myBadge.style.display = 'none';
-        ui.updatedAt.value = '';
+        ui.output.classList.remove('is-loading');
+        showMessage(ui.output, 'Очищено. Нажмите «Обновить», чтобы загрузить слоты.');
+        renderSummary();
+        renderMySlots();
+        ui.updatedAt.textContent = '';
     });
 
     ui.refresh.addEventListener('click', () => {
@@ -2475,8 +2788,9 @@
             getComputedStyle(ui.myPanel).display !==
             'none';
 
-        ui.myPanel.style.display =
-            visible ? 'none' : 'block';
+        keepMainInPlace(() => {
+            ui.myPanel.style.display = visible ? 'none' : 'block';
+        });
 
         ui.myButton.classList.toggle(
             'is-active',
