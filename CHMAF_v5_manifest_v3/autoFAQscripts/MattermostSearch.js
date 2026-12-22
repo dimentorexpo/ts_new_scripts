@@ -633,15 +633,15 @@
         <div class="mms-panel" style="width: 740px;">
             <div class="mms-header chmaf-drag-handle" id="mms_drag">
                 <div class="mms-titleblock">
-                    <span class="mms-icon">🔍</span>
+                    <span class="mms-icon">${cxIcon('search')}</span>
                     <div>
                         <div class="mms-title">Mattermost Search</div>
                         <div class="mms-subtitle">поиск по каналам Skyeng</div>
                     </div>
                 </div>
                 <div style="display:flex; gap:8px;">
-                    <button class="mms-btn" id="mms-clear" title="Очистить запрос и результаты">🧹</button>
-                    <button class="mms-btn mms-btn-danger" id="mms-hide" title="Скрыть окно">✕</button>
+                    <button class="mms-btn" id="mms-clear" title="Очистить запрос и результаты">${cxIcon('clear')}</button>
+                    <button class="mms-btn mms-btn-danger" id="mms-hide" title="Скрыть окно">${cxIcon('close')}</button>
                 </div>
             </div>
 
@@ -650,10 +650,14 @@
                     <option value="">Загрузка команд...</option>
                 </select>
                 <input class="mms-input" id="mms-query" placeholder="Что ищем? (Enter — поиск)" autocomplete="off" style="flex:1;">
-                <button class="mms-btn mms-btn-primary" id="mms-search">🚀 Найти</button>
+                <button class="mms-btn mms-btn-primary" id="mms-search">${cxIcon('search')} Найти</button>
             </div>
 <div class="mms-search-row" style="margin-top:8px;">
-    <span class="mms-status" id="mms-status"></span>
+    <input class="mms-input" id="mms-from" placeholder="От кого: логин" autocomplete="off" style="flex:0 1 170px" title="Логин автора в Mattermost, например ivan.ivanov">
+    <select class="mms-input" id="mms-period" style="flex:0 1 150px" title="За какое время искать">
+        <option value="">За всё время</option><option value="1">За сутки</option><option value="7">За неделю</option><option value="30">За месяц</option>
+    </select>
+    <span class="mms-status" id="mms-status" style="flex:1"></span>
 </div>
 <div class="mms-channel-bar" id="mms-channel-bar" style="display:none;"></div>
 
@@ -670,7 +674,8 @@
     let teamId = '';
     let teamName = '';
     let currentResults = [];   // накопленные посты (все загруженные страницы)
-    let searchTerms = '';      // текущий запрос (для догрузки)
+    let searchTerms = '';      // текущий запрос (для подсветки)
+    let searchQuery = '';      // он же с фильтрами «от кого» и «за период» (уходит в Mattermost)
     let searchPage = 0;        // номер текущей страницы
     let hasMore = false;       // есть ли ещё страницы
     let teamsLoaded = false;
@@ -758,7 +763,7 @@
                 <span class="mms-file-name">${escapeHtml(f.name || '')}</span>
             </a>`;
             }
-            return `<a class="mms-file-link" href="${url}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(f.name || '')}">📎 ${escapeHtml(f.name || f.id)}</a>`;
+            return `<a class="mms-file-link" href="${url}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(f.name || '')}">${cxIcon('file')} ${escapeHtml(f.name || f.id)}</a>`;
         }).join('') + '</div>';
     };
 
@@ -805,7 +810,7 @@
         const inThread = !!post.root_id;
         const hasReplies = (post.reply_count || 0) > 0;
         const threadBtnHtml = (showThreadButton && (inThread || hasReplies))
-            ? `<button class="mms-act-btn" data-action="thread" title="Показать весь тред">🧵 Тред${hasReplies && !inThread ? ' (' + post.reply_count + ')' : ''}</button>`
+            ? `<button class="mms-act-btn" data-action="thread" title="Показать весь тред">${cxIcon('list')} Тред${hasReplies && !inThread ? ' (' + post.reply_count + ')' : ''}</button>`
             : '';
         const item = document.createElement('div');
         item.className = 'mms-item' + (isThreadRoot ? ' mms-item-root' : '');
@@ -820,8 +825,8 @@
         ${filesHtml}
         ${attachmentsHtml}
         <div class="mms-actions">
-            <button class="mms-act-btn" data-action="open" title="Открыть в Mattermost">🔗 Открыть</button>
-            <button class="mms-act-btn" data-action="copy" title="Скопировать ссылку на сообщение">📋 Копировать</button>
+            <button class="mms-act-btn" data-action="open" title="Открыть в Mattermost">${cxIcon('open')} Открыть</button>
+            <button class="mms-act-btn" data-action="copy" title="Скопировать ссылку на сообщение">${cxIcon('copy')} Ссылка</button>
             ${threadBtnHtml}
         </div>
     `;
@@ -833,7 +838,7 @@
                     ? navigator.clipboard.writeText(t)
                     : Promise.reject(new Error('clipboard недоступен')));
             copyText(permalink)
-                .then(() => notify('Ссылка скопирована 💾', 'message'))
+                .then(() => notify('Ссылка скопирована', 'message'))
                 .catch(() => notify('Не удалось скопировать', 'error'));
         };
         const threadBtn = item.querySelector('[data-action="thread"]');
@@ -882,7 +887,7 @@
                 : 'Ошибка загрузки: ' + e.message;
             setStatus(msg, '#f87171');
             if (e.message === AUTH_ERR) {
-                notify('🔐 Откройте https://mm-time.skyeng.tech, войдите — и повторите поиск', 'warning');
+                notify('Откройте https://mm-time.skyeng.tech, войдите — и повторите поиск', 'warning');
             }
         }
     };
@@ -959,7 +964,7 @@
             moreBtn.id = 'mms-more';
             moreBtn.className = 'mms-btn mms-btn-primary';
             moreBtn.style.cssText = 'width:100%;margin-top:10px;';
-            moreBtn.textContent = '📥 Показать ещё';
+            moreBtn.innerHTML = `${cxIcon('down')} Показать ещё`;
             moreBtn.onclick = loadMore;
             dom.results.appendChild(moreBtn);
         }
@@ -1036,7 +1041,7 @@
             const bar = document.createElement('div');
             bar.className = 'mms-thread-bar';
             bar.innerHTML = `<button class="mms-btn" id="mms-thread-back">← К результатам</button>
-            <span class="mms-thread-info">🧵 Тред · ${threadPosts.length} сообщ.</span>`;
+            <span class="mms-thread-info">Тред · ${threadPosts.length} сообщ.</span>`;
             dom.results.appendChild(bar);
             bar.querySelector('#mms-thread-back').onclick = closeThread;
             threadPosts.forEach(p => {
@@ -1061,6 +1066,17 @@
     // ═══════════════════════════════════════════════════════
     // Поиск
     // ═══════════════════════════════════════════════════════
+    /** Дописывает к запросу фильтры самого Mattermost: from:логин и after:дата. */
+    const withFilters = (terms) => {
+        const from = dom.from.value.trim().replace(/^@/, '').split(/\s+/)[0];
+        const days = Number(dom.period.value);
+        if (!days) return from ? `${terms} from:${from}` : terms;
+        const day = new Date();
+        day.setDate(day.getDate() - days - 1); // after: не включает сам указанный день
+        const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+        return `${terms}${from ? ` from:${from}` : ''} after:${date}`;
+    };
+
     const runSearch = async () => {
         const terms = dom.query.value.trim();
 
@@ -1080,6 +1096,7 @@
 
         currentResults = [];
         searchTerms = terms;
+        searchQuery = withFilters(terms);
         searchPage = 0;
         hasMore = false;
         loadingMore = false;
@@ -1094,7 +1111,7 @@
             '</div>';
 
         try {
-            const res = await searchPosts(requestedTeamId, terms, 0);
+            const res = await searchPosts(requestedTeamId, searchQuery, 0);
 
             if (version !== viewVersion) return;
 
@@ -1110,7 +1127,7 @@
             if (e.message === AUTH_ERR) {
                 setStatus('Нужна авторизация в Mattermost', '#ff8496');
                 notify(
-                    '🔐 Откройте https://mm-time.skyeng.tech, войдите — и повторите поиск',
+                    'Откройте https://mm-time.skyeng.tech, войдите — и повторите поиск',
                     'warning'
                 );
             } else {
@@ -1147,7 +1164,7 @@
         try {
             const res = await searchPosts(
                 requestedTeamId,
-                requestedTerms,
+                searchQuery,
                 nextPage
             );
 
@@ -1175,7 +1192,7 @@
             // Старую кнопку оставляем доступной для повторной попытки.
             if (btn?.isConnected) {
                 btn.disabled = false;
-                btn.textContent = '📥 Повторить загрузку';
+                btn.textContent = 'Повторить загрузку';
             }
         } finally {
             loadingMore = false;
@@ -1236,6 +1253,10 @@
         dom.win.dataset.mmsWorld = IS_MAIN_WORLD ? 'main' : 'isolated';
         dom.team = document.getElementById('mms-team');
         dom.query = document.getElementById('mms-query');
+        dom.from = document.getElementById('mms-from');
+        dom.period = document.getElementById('mms-period');
+        dom.from.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
+        dom.period.addEventListener('change', () => { if (searchTerms) runSearch(); });
         dom.status = document.getElementById('mms-status');
         dom.results = document.getElementById('mms-results');
         dom.channelBar = document.getElementById('mms-channel-bar');
@@ -1261,6 +1282,8 @@
             dom.channelBar.style.display = 'none';
             dom.channelBar.innerHTML = '';
             dom.query.value = '';
+            dom.from.value = '';
+            dom.period.value = '';
             hiddenChannels.clear();
             currentResults = [];
             searchTerms = '';

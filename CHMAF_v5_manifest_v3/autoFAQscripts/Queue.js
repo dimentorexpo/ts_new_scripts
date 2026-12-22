@@ -1,10 +1,6 @@
-/**
- * Refactored Chat Queue Module (Premium Edition 5.0)
- * Visual Style: Corporate Graphite Dark
- * Unique Prefix: qg5-
- * Filename: pisa.js
- */
-
+// ============================================================
+// ChMAF — Очередь чатов: кто ждёт, с чем пришёл, забрать чат
+// ============================================================
 (function () {
     let dataChts = [];
 
@@ -17,412 +13,87 @@
         isRendering: false,
         renderAgain: false,
         selectedBadges: new Set(),
+        topic: null,             // выбранная категория обращений или null
+        error: '',               // последнее обновление не удалось — список остаётся на экране
         takingChats: new Set()   // conversationId чатов, которые сейчас «забирают» (защита от гонки с автообновлением)
     };
 
     const BADGE_CONFIG = [
-        { type: "teacher", emoji: "👽", title: "Учитель" },
-        { type: "student", emoji: "👨‍🎓", title: "Ученик" },
-        { type: "parent", emoji: "😵‍💫", title: "Родитель" },
-        { type: "other", emoji: "❓", title: "Другое" }
+        { type: "student", icon: "grad", cls: "cx-st", title: "Ученики" },
+        { type: "teacher", icon: "alien", cls: "cx-te", title: "Преподаватели" },
+        { type: "parent", icon: "users", cls: "cx-pa", title: "Родители" },
+        { type: "other", icon: "help", cls: "cx-m", title: "Остальные" }
     ];
+
+    // ─── Категории обращений ───────────────────────────────────────
+    // Считаем по словам клиента в чате: сами сообщения и так загружаются, чтобы узнать,
+    // ответил ли оператор. Чтобы научить категорию новому слову, допишите его корень в words.
+    const TOPICS = [
+        { id: 'av', icon: 'mic', label: 'Звук и видео', words: /звук|микрофон|камер|наушник|(не|плохо|никто)[а-яё ]{0,12}(слыш|слышн)|(не|меня|друг друга)[а-яё ]{0,14}(видно|видит)|видеосвяз|эхо/g },
+        { id: 'join', icon: 'door', label: 'Вход в урок', words: /(зайти|войти|попасть|подключ|вход)[а-яё]*[а-яё ]{0,14}(урок|заняти|класс|комнат)|(урок|заняти|класс)[а-яё]*[а-яё ]{0,10}не (откр|нач|груз|запуск)|не откр[а-яё]*[а-яё ]{0,10}(урок|заняти|класс)|ссылк[а-яё]* на (урок|заняти)/g },
+        { id: 'hw', icon: 'book', label: 'Домашка и материалы', words: /домашн|домашк|(^|[^а-яё])дз([^а-яё]|$)|задани|упражнен|словар|тетрад|материал|слайд/g },
+        { id: 'plan', icon: 'cal', label: 'Расписание и переносы', words: /перен[её]с|перенос|расписани|отмен(ит|ен|а|я)|замен[а-яё]* преподават|отпуск|заморо|на паузу|время (урок|заняти)/g },
+        { id: 'pay', icon: 'pay', label: 'Оплата', words: /оплат|плат[её]ж|деньг|возврат|списал|баланс|рассрочк|промокод|подписк|стоимост|(^|[^а-яё])чек/g },
+        { id: 'acc', icon: 'key', label: 'Вход в аккаунт', words: /парол|логин|аккаунт|личн[а-яё]+ кабинет|код[а-яё]* не при|смс|(номер|почт)[а-яё]*[а-яё ]{0,10}(смен|помен|измен)|(смен|помен|измен)[а-яё]*[а-яё ]{0,10}(номер|почт)/g },
+        { id: 'teach', icon: 'alien', label: 'Преподаватель', words: /преподават[а-яё]*[а-яё ]{0,10}(не приш|нет|опазд|опозд|не отвеч|не подключ|отсутств)|нет преподават|смен[а-яё]* преподават|друг[а-яё]+ преподават/g },
+        { id: 'site', icon: 'mobile', label: 'Сайт и приложение', words: /завис|тормоз|лага|вылета|не груз|не загруж|бел[а-яё]+ экран|ошибк|приложени|браузер|не работа|обновит/g },
+        { id: 'other', icon: 'chat', label: 'Другое', words: null },
+        { id: 'none', icon: 'pause', label: 'Не описали', words: null }
+    ];
+    const TOPIC_BY_ID = new Map(TOPICS.map((t) => [t.id, t]));
+    const topicCache = new Map(); // conversationId → { id, text }
+
+    const plainText = (html) => {
+        const doc = new DOMParser().parseFromString(String(html ?? '').replace(/<br\s*\/?>|<\/p>/gi, ' '), 'text/html');
+        return doc.body.textContent.replace(/\s+/g, ' ').trim();
+    };
+    const GREETING = /^(здравствуйте|добр(ый|ое|ого) (день|вечер|утро|дня)|привет|hello|hi|ау|алло)[\s!.,)]*$/i;
+
+    /** Категория — та, чьих слов в сообщениях клиента больше; при равенстве выше в списке. */
+    function detectTopic(messages) {
+        const texts = (messages || []).filter((m) => m?.tpe === 'Question').slice(-12).reverse()
+            .map((m) => plainText(m.txt)).filter((t) => t && !GREETING.test(t));
+        if (!texts.length) return { id: 'none', text: '' };
+        const all = texts.join(' . ').slice(0, 2000).toLowerCase();
+        let best = { id: 'other', n: 0 };
+        for (const topic of TOPICS) {
+            const n = topic.words ? new Set(all.match(topic.words) || []).size : 0;
+            if (n > best.n) best = { id: topic.id, n };
+        }
+        // Для подписи берём самое содержательное из первых сообщений
+        const text = texts.slice(0, 4).sort((a, b) => b.length - a.length)[0].slice(0, 220);
+        return { id: best.id, text };
+    }
 
     const normalizeUserType = (type) => {
         if (["teacher", "student", "parent"].includes(type)) return type;
         return "other";
     };
 
-    const injectStyles = () => {
-        if (document.getElementById('qg5-styles')) return;
-        const style = document.createElement('style');
-        style.id = 'qg5-styles';
-        style.innerHTML = `
-            #AF_Queue .qg5-panel {
-                box-sizing: border-box;
-                width: min(650px, calc(100vw - 24px));
-                max-width: 100%;
-                padding: 18px !important;
-                color: #edf2fb;
-                background:
-                    radial-gradient(circle at 95% 0%, rgba(105, 137, 238, .13), transparent 40%),
-                    #111827 !important;
-                border: 1px solid #344258 !important;
-                border-radius: 18px;
-                box-shadow:
-                    0 26px 70px rgba(3, 9, 22, .52),
-                    inset 0 1px rgba(255, 255, 255, .06) !important;
-                font-family: 'Inter', 'SF Pro Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
-                z-index: var(--z-window-raised, 1000100);
-                position: relative;
-            }
-
-            #AF_Queue .qg5-panel,
-            #AF_Queue .qg5-panel * {
-                box-sizing: border-box;
-            }
-
-            #AF_Queue .qg5-header {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                margin-bottom: 14px;
-                padding-bottom: 14px;
-                border-bottom: 1px solid #344258;
-                cursor: move;
-            }
-
-            #AF_Queue .qg5-stats {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                min-width: 0;
-                padding: 7px 12px;
-                color: #a6b4cb;
-                background: #182335;
-                border: 1px solid #364660;
-                border-radius: 10px;
-                letter-spacing: .03em;
-                font-size: 11px;
-                font-weight: 700;
-                text-transform: uppercase;
-            }
-
-            #AF_Queue .qg5-stats b,
-            #AF_Queue #qg5-count,
-            #AF_Queue #qg5-timer-refresh {
-                color: #a9c0ff;
-                font-family: 'JetBrains Mono', 'SF Mono', monospace;
-            }
-
-            /* Интерактивная настройка интервала в блоке таймера */
-            #AF_Queue .qg5-timer-setting {
-                display: inline-flex;
-                align-items: center;
-                gap: 4px;
-                cursor: pointer;
-            }
-            #AF_Queue .qg5-interval-wrapper {
-                display: inline-flex;
-                align-items: center;
-                background: #0d1625;
-                border: 1px solid #3a4961;
-                border-radius: 6px;
-                padding: 1px 4px;
-                margin-left: 2px;
-                transition: border-color 0.2s;
-            }
-            #AF_Queue .qg5-interval-wrapper:hover {
-                border-color: #657caa;
-            }
-            #AF_Queue .qg5-input-compact {
-                width: 32px;
-                background: transparent;
-                border: none;
-                outline: none;
-                color: #f0c674;
-                font-size: 11px;
-                font-weight: 700;
-                text-align: center;
-                font-family: 'JetBrains Mono', monospace;
-                padding: 0;
-            }
-            #AF_Queue .qg5-input-compact::-webkit-inner-spin-button,
-            #AF_Queue .qg5-input-compact::-webkit-outer-spin-button {
-                -webkit-appearance: none;
-                margin: 0;
-            }
-
-            #AF_Queue .qg5-btn {
-                min-height: 36px;
-                padding: 8px 14px;
-                color: #dce5f5;
-                background: #1b283c;
-                border: 1px solid #3c4d68;
-                border-radius: 9px;
-                cursor: pointer;
-                font-size: 13px;
-                font-weight: 600;
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                font-family: inherit;
-                transition: background-color .16s ease, border-color .16s ease, transform .16s ease;
-            }
-
-            #AF_Queue .qg5-btn:hover:not(:disabled) {
-                color: #fff;
-                background: #293b56;
-                border-color: #7799e2;
-                transform: translateY(-1px);
-            }
-
-            #AF_Queue .qg5-btn:disabled {
-                opacity: .55;
-            }
-
-            #AF_Queue #qg5-hide {
-                background: rgba(255, 116, 140, .08) !important;
-                border-color: rgba(255, 116, 140, .3) !important;
-                color: #ffb0be !important;
-                padding: 8px 12px !important;
-            }
-
-            #AF_Queue #qg5-manual-refresh {
-                margin-left: auto;
-                color: #eef3ff;
-                background: #4268c9;
-                border-color: #7293ed;
-                box-shadow: 0 5px 15px rgba(58, 96, 205, .22);
-            }
-
-            #AF_Queue #qg5-manual-refresh:hover:not(:disabled) {
-                background: #547ce1;
-                border-color: #a2b9fa;
-                box-shadow: 0 6px 19px rgba(58, 96, 205, .3);
-            }
-
-            /* Панель фильтров: строго в один ряд */
-            #AF_Queue .qg5-controls {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                margin-bottom: 14px;
-                flex-wrap: nowrap;
-            }
-
-            #AF_Queue .qg5-input {
-                flex: 1 1 auto;
-                min-width: 0;
-                height: 36px;
-                color: #edf2fb;
-                background: #0d1625;
-                border: 1px solid #3a4961;
-                border-radius: 9px;
-                padding: 0 10px;
-                outline: none;
-                font-size: 13px;
-                font-family: inherit;
-                transition: background 0.2s, border-color 0.2s;
-            }
-
-            #AF_Queue .qg5-input:hover {
-                background: #142034;
-                border-color: #657caa;
-            }
-
-            #AF_Queue .qg5-input:focus {
-                background: #142034;
-                border-color: #829fff;
-                box-shadow: 0 0 0 3px rgba(110, 152, 247, .16);
-            }
-
-            #AF_Queue .qg5-input option {
-                background: #111827;
-                color: #edf2fb;
-            }
-
-            /* Фильтр бейджей */
-            #AF_Queue .qg5-badge-filters {
-                display: flex;
-                align-items: center;
-                gap: 4px;
-                background: #0d1625;
-                border: 1px solid #3a4961;
-                border-radius: 9px;
-                padding: 3px 6px;
-                height: 36px;
-                flex-shrink: 0;
-            }
-
-            #AF_Queue .qg5-badge-toggle {
-                font-size: 15px;
-                line-height: 1;
-                padding: 4px 6px;
-                border-radius: 6px;
-                background: #182335;
-                border: 1px solid #364660;
-                cursor: pointer;
-                transition: all 0.15s ease;
-                user-select: none;
-                opacity: 0.55;
-            }
-
-            #AF_Queue .qg5-badge-toggle:hover {
-                background: #23334b;
-                border-color: #6685be;
-                opacity: 0.9;
-                transform: scale(1.05);
-            }
-
-            #AF_Queue .qg5-badge-toggle.is-active {
-                background: #2b4372;
-                border-color: #7093e6;
-                box-shadow: 0 0 8px rgba(112, 147, 230, 0.35);
-                opacity: 1;
-            }
-
-            /* Список чатов */
-            #AF_Queue .qg5-list {
-                max-height: 520px;
-                overflow-y: auto;
-                padding-right: 6px;
-                scrollbar-width: thin;
-                scrollbar-color: #536a8e transparent;
-            }
-
-            #AF_Queue .qg5-list::-webkit-scrollbar { width: 6px; }
-            #AF_Queue .qg5-list::-webkit-scrollbar-track { background: transparent; }
-            #AF_Queue .qg5-list::-webkit-scrollbar-thumb {
-                background: #536a8e;
-                border-radius: 4px;
-            }
-
-            #AF_Queue .qg5-item {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                min-width: 0;
-                margin-bottom: 7px;
-                padding: 9px 12px;
-                background: #1a2536;
-                border: 1px solid #344258;
-                border-left: 3px solid #617fbd;
-                border-radius: 10px;
-                cursor: pointer;
-                transition: background-color .16s ease, border-color .16s ease;
-            }
-
-            #AF_Queue .qg5-item:hover {
-                background: #23334b;
-                border-color: #6685be;
-                border-left-color: #92afff;
-            }
-
-            #AF_Queue .qg5-time {
-                flex: 0 0 68px;
-                color: #b6c9f5;
-                font-family: 'JetBrains Mono', monospace;
-                font-size: 12px;
-                font-weight: 700;
-            }
-
-            #AF_Queue .qg5-badge {
-                font-size: 16px;
-                min-width: 22px;
-                text-align: center;
-            }
-
-            #AF_Queue .qg5-usr-name {
-                flex: 1;
-                font-weight: 600;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                font-size: 13px;
-                color: #f0f4fb;
-            }
-
-            #AF_Queue .qg5-timer {
-                color: #c1ceea;
-                font-family: 'JetBrains Mono', monospace;
-                min-width: 72px;
-                text-align: right;
-                font-size: 12px;
-                font-weight: 700;
-            }
-
-            #AF_Queue .qg5-flag {
-                font-size: 14px;
-                min-width: 20px;
-                text-align: center;
-            }
-
-            #AF_Queue .qg5-country {
-                max-width: 85px;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-                color: #c8d6f4;
-                background: #293a56;
-                border: 1px solid #435b80;
-                font-size: 10px;
-                padding: 2px 6px;
-                border-radius: 6px;
-            }
-
-            #AF_Queue button[name="assignToMe"] {
-                flex: 0 0 auto;
-                min-width: 34px !important;
-                height: 28px !important;
-                color: #cfe0ff !important;
-                background: #293e67 !important;
-                border: 1px solid #536fa7 !important;
-                border-radius: 8px !important;
-                cursor: pointer;
-                font-size: 13px !important;
-                padding: 0 6px !important;
-                transition: all 0.16s ease !important;
-            }
-
-            #AF_Queue button[name="assignToMe"]:hover:not(:disabled) {
-                color: #fff !important;
-                background: #395892 !important;
-                border-color: #87a9ed !important;
-                transform: translateY(-1px) !important;
-            }
-
-            /* «Загрузить ещё» под списком */
-            #AF_Queue .qg5-load-more {
-                display: block;
-                width: 100%;
-                margin: 8px 0 4px;
-                padding: 9px 12px;
-                background: #1b283c;
-                border: 1px dashed #536fa7;
-                border-radius: 9px;
-                color: #cfe0ff;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
-            }
-            #AF_Queue .qg5-load-more:hover:not(:disabled) { background: #293e67; border-style: solid; }
-            #AF_Queue .qg5-load-more:disabled { opacity: .6; cursor: progress; }
-
-            /* Кнопка «кто я» в шапке и окно выбора оператора */
-            #AF_Queue #qg5-whoami.qg5-whoami-unknown { border-color: rgba(255, 116, 140, .5) !important; color: #ffb0be !important; }
-            #AF_Queue .qg5-picker {
-                position: absolute;
-                inset: 0;
-                z-index: 5;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                background: rgba(8, 12, 22, .72);
-                border-radius: inherit;
-            }
-            #AF_Queue .qg5-picker-box {
-                width: min(360px, 92%);
-                padding: 16px;
-                background: #111827;
-                border: 1px solid #3c4d68;
-                border-radius: 14px;
-                box-shadow: 0 18px 50px rgba(0, 0, 0, .5);
-                display: flex;
-                flex-direction: column;
-                gap: 10px;
-                color: #dce5f5;
-                font-size: 12px;
-            }
-            #AF_Queue .qg5-picker-title { font-size: 13px; font-weight: 700; color: #fff; }
-            #AF_Queue .qg5-picker-hint { color: #8e96b8; line-height: 1.4; }
-            #AF_Queue .qg5-picker-actions { display: flex; gap: 8px; justify-content: flex-end; }
-            #AF_Queue #qg5-picker-select { height: auto; min-height: 150px; padding: 4px; }
-            #AF_Queue #qg5-picker-select optgroup { color: #8e96b8; font-style: normal; font-size: 11px; }
-            #AF_Queue #qg5-picker-select option { color: #dce5f5; padding: 4px 6px; border-radius: 6px; font-size: 12px; }
-            #AF_Queue #qg5-picker-select option:checked { background: #395892; color: #fff; }
-        `;
-        document.head.appendChild(style);
-    };
+    const STYLES = `<style>
+        #AF_Queue .qg5-item { cursor: pointer; transition: background-color .15s, border-color .15s; }
+        #AF_Queue .qg5-item:hover { background: #17243b; border-color: #6685be; }
+        #AF_Queue .qg5-usr-name { font-weight: 600; }
+        #AF_Queue .qg5-timer { font-variant-numeric: tabular-nums; }
+        #AF_Queue .qg5-quote { color: #c3cfe4; font-size: 13px; }
+        #AF_Queue .qg5-topics { gap: 6px; }
+        #AF_Queue .qg5-types { gap: 4px; }
+        #AF_Queue .qg5-types button { --q: 56,189,248; padding: 0 10px; font-size: 18px; color: rgba(var(--q), .72); background: rgba(var(--q), .1); transition: background .15s, color .15s, box-shadow .15s; }
+        #AF_Queue .qg5-types [data-badge="student"] { --q: 52,211,153; }
+        #AF_Queue .qg5-types [data-badge="teacher"] { --q: 167,139,250; }
+        #AF_Queue .qg5-types [data-badge="parent"] { --q: 251,191,36; }
+        #AF_Queue .qg5-types button:hover { color: rgb(var(--q)); background: rgba(var(--q), .22); }
+        #AF_Queue .qg5-types button[aria-pressed="true"] { color: #0b1322; background: linear-gradient(180deg, rgba(255,255,255,.28), rgba(255,255,255,0) 60%), rgb(var(--q)); box-shadow: 0 0 12px rgba(var(--q), .45); }
+        #AF_Queue #qg5-interval { width: 38px; flex: none; text-align: center; }
+        #AF_Queue .qg5-int { flex: none; min-height: 34px; }
+        #AF_Queue .qg5-int input { height: 32px; }
+        #AF_Queue #qg5-whoami.unknown { border-color: rgba(255, 116, 140, .5); color: #ffb0be; }
+        #AF_Queue .qg5-picker { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; background: rgba(8, 12, 22, .78); border-radius: inherit; }
+        #AF_Queue .qg5-picker-box { width: min(380px, 92%); display: grid; gap: 10px; padding: 16px; background: #131c2d; border: 1px solid #3c4d68; border-radius: 14px; }
+        #AF_Queue #qg5-picker-select { width: 100%; min-height: 170px; padding: 4px; color: #edf2fb; background: #0d1625; border: 1px solid #3a4961; border-radius: 10px; }
+        #AF_Queue #qg5-picker-select option { padding: 5px 8px; border-radius: 6px; }
+        #AF_Queue #qg5-picker-select option:checked { background: #395892; color: #fff; }
+    </style>`;
 
     // Порция загрузки: 1 страница (100 чатов) — один запрос на обновление. «Загрузить ещё» добавляет порцию.
     const PAGES_PER_PORTION = 1;
@@ -474,24 +145,25 @@
         };
     };
 
-    const getUserTypeEmoji = (type) => {
-        switch (type) {
-            case "teacher": return "👽";
-            case "student": return "👨‍🎓";
-            case "parent": return "😵‍💫";
-            default: return "❓";
-        }
+    // Признак ответа оператора: [иконка, цвет, подпись]
+    const FLAGS = {
+        yes: ['check', 'ok', 'Оператор уже ответил'],
+        no: ['close', 'bd', 'Оператор назначен, но ещё не ответил'],
+        assigned: ['up', 'wr', 'Чат назначен, оператор ещё не заходил'],
+        none: ['off', '', 'Ответа ещё не было'],
+        wait: ['refresh', '', 'Проверяю, был ли ответ'],
+        unknown: ['help', '', 'Ответ не проверялся']
     };
 
     const getFirstAnswerFlag = (stats) => {
-        if (!stats) return "🚫";
-        if (stats.firstOperatorAnswerTime) return "✅";
+        if (!stats) return "none";
+        if (stats.firstOperatorAnswerTime) return "yes";
         const usedStatuses = stats.usedStatuses || [];
         const hasAssignedOnly = usedStatuses.length === 1 && usedStatuses[0] === "AssignedToOperator";
         const hasOperators = stats.participatingOperators && stats.participatingOperators.length > 0;
-        if (hasAssignedOnly && !hasOperators) return "⤴️";
-        if (hasOperators) return "❌";
-        return "🚫";
+        if (hasAssignedOnly && !hasOperators) return "assigned";
+        if (hasOperators) return "no";
+        return "none";
     };
 
     // Признак «оператор ответил». В выдаче history поля firstOperatorAnswerTime больше нет (проверено по ответам API),
@@ -500,9 +172,13 @@
     const answeredCache = new Map(); // conversationId → { v: boolean, at: ms }
     const ANSWER_RECHECK_MS = 30_000;
     const isLiveStatus = (el) => el?.status === 'AssignedToOperator' || el?.status === 'OnOperator';
-    async function loadAnswerFlags(items) {
+    async function loadAnswerFlags(items, everything = false) {
         const now = Date.now();
-        const todo = items.filter(el => isLiveStatus(el) && el.conversationId && !el.stats?.firstOperatorAnswerTime && (() => {
+        const todo = items.filter(el => (everything || isLiveStatus(el)) && el.conversationId && (() => {
+            // Категории ещё нет или клиент так и не описал вопрос — чат нужно прочитать
+            const topic = topicCache.get(el.conversationId);
+            if (!topic) return true;
+            if (everything || el.stats?.firstOperatorAnswerTime) return false;
             const c = answeredCache.get(el.conversationId);
             return !c || (c.v === false && now - c.at > ANSWER_RECHECK_MS);
         })());
@@ -515,22 +191,26 @@
                     const resp = await afApiFetch(`https://skyeng.autofaq.ai/api/conversations/${el.conversationId}`, { method: 'GET' });
                     if (resp && resp.ok === false) continue;
                     const conv = await resp.json();
+                    const topic = detectTopic(conv?.messages);
+                    const known = topicCache.get(el.conversationId);
+                    if (known?.id !== topic.id || known?.text !== topic.text) changed = true;
+                    topicCache.set(el.conversationId, topic);
                     const v = (conv?.messages || []).some(m => /^AnswerOperator/.test(m?.tpe || '')); // AnswerOperator и AnswerOperatorWithBot (ответ оператора от имени бота)
                     const prev = answeredCache.get(el.conversationId);
                     answeredCache.set(el.conversationId, { v, at: Date.now() });
                     if (!prev || prev.v !== v) changed = true;
-                } catch { /* оставим «⏳», проверим в следующий раз */ }
+                } catch { /* проверим при следующем обновлении */ }
             }
         };
         await Promise.all([worker(), worker(), worker(), worker()]);
         return changed;
     }
     function getFlag(el) {
-        if (el?.stats?.firstOperatorAnswerTime) return '✅';
+        if (el?.stats?.firstOperatorAnswerTime) return 'yes';
         const c = answeredCache.get(el?.conversationId);
-        if (c?.v === true) return '✅';
+        if (c?.v === true) return 'yes';
         if (c?.v === false) return getFirstAnswerFlag(el.stats);
-        return isLiveStatus(el) ? '⏳' : '➖';
+        return isLiveStatus(el) ? 'wait' : 'unknown';
     }
 
     // ─── Определение своего ID оператора ───────────────────────────
@@ -648,7 +328,7 @@
         const globalId = typeof operatorId !== 'undefined' && operatorId ? String(operatorId) : null;
         const cached = readCachedOperator();
         const known = globalId || cached?.id;
-        btn.classList.toggle('qg5-whoami-unknown', !known);
+        btn.classList.toggle('unknown', !known);
         btn.title = globalId
             ? `Вы: ID ${globalId} (определён расширением)`
             : cached
@@ -697,17 +377,16 @@
             overlay.className = 'qg5-picker';
             overlay.innerHTML = `
                 <div class="qg5-picker-box">
-                    <div class="qg5-picker-title">Кто вы в AutoFAQ?</div>
-                    <div class="qg5-picker-hint">${manual
-                    ? 'Выберите свою учётку — она будет использоваться для «Забрать чат».'
-                    : 'Не удалось однозначно найти вашу учётку (например, имя без префикса «ТП-»). Выберите себя один раз — выбор запомнится.'}</div>
-                    <input class="qg5-input" id="qg5-picker-filter" type="text" autocomplete="off"
-                           placeholder="🔎 Начните вводить имя…">
-                    <select class="qg5-input" id="qg5-picker-select" size="8"></select>
-                    <div class="qg5-picker-hint" id="qg5-picker-count"></div>
-                    <div class="qg5-picker-actions">
-                        <button type="button" class="qg5-btn" data-act="cancel">Отмена</button>
-                        <button type="button" class="qg5-btn" data-act="ok">Это я</button>
+                    <b>Кто вы в AutoFAQ?</b>
+                    <span class="cx-m cx-sm">${manual
+                    ? 'Выберите свою учётку: на неё будет назначаться чат по кнопке «Забрать».'
+                    : 'Не удалось однозначно найти вашу учётку. Выберите себя один раз, расширение запомнит.'}</span>
+                    ${cxField('search', 'id="qg5-picker-filter" type="text" placeholder="Начните вводить имя"')}
+                    <select id="qg5-picker-select" size="8"></select>
+                    <span class="cx-m cx-sm" id="qg5-picker-count"></span>
+                    <div class="cx-r"><span class="cx-g"></span>
+                        <button type="button" class="cx-b" data-act="cancel">Отмена</button>
+                        <button type="button" class="cx-b p" data-act="ok">Это я</button>
                     </div>
                 </div>`;
             const select = overlay.querySelector('#qg5-picker-select');
@@ -787,10 +466,10 @@
     }
 
     const QUEUE_GROUPS = {
-        TP: { label: '🛡️ ТП', ids: ['c7bbb211-a217-4ed3-8112-98728dc382d8'] },
-        TPOS: { label: '🖥️ ТП ОС', ids: ['8266dbb1-db44-4910-8b5f-a140deeec5c0'] },
-        KC: { label: '📞 КЦ', ids: ['b6f7f34d-2f08-fc19-3661-29ac00842898'] },
-        Prem: { label: '💎 Prem', ids: ['c1262bdf-444a-41e1-974e-03d754dcff25'] }
+        TP: { label: 'ТП', ids: ['c7bbb211-a217-4ed3-8112-98728dc382d8'] },
+        TPOS: { label: 'ТП ОС', ids: ['8266dbb1-db44-4910-8b5f-a140deeec5c0'] },
+        KC: { label: 'КЦ', ids: ['b6f7f34d-2f08-fc19-3661-29ac00842898'] },
+        Prem: { label: 'Prem', ids: ['c1262bdf-444a-41e1-974e-03d754dcff25'] }
     };
 
     const getDefaultGroupKey = () => {
@@ -804,32 +483,39 @@
         return 'KC';
     };
 
-    const getSelectedGroupKey = () =>
-        document.getElementById('qg5-group-type')?.value
-        || localStorage.getItem('qg5_group')
-        || getDefaultGroupKey();
-
-    const isHistoryWindowOpen = () => {
-        const historyWindow = document.getElementById('AF_ChatHis');
-        return !!historyWindow && getComputedStyle(historyWindow).display !== 'none';
+    const getSelectedGroupKey = () => {
+        const saved = localStorage.getItem('qg5_group');
+        return QUEUE_GROUPS[saved] ? saved : getDefaultGroupKey();
     };
 
-    const openHistoryWindow = () => {
-        if (isHistoryWindowOpen()) return;
-        if (typeof getopennewcatButtonPress === 'function') {
-            getopennewcatButtonPress();
-            return;
+    const parseTs = (el) => new Date(String(el?.ts ?? '').replace(/\[.*?\]/g, '').trim());
+    const currentStatus = () => document.getElementById('qg5-status-type')?.value;
+
+    /** Строка категорий: сколько чатов с каким вопросом. Самую частую подсвечиваем, если она заметно впереди. */
+    const renderTopics = (items) => {
+        const box = document.getElementById('qg5-topics');
+        if (!box) return;
+        const counts = new Map();
+        for (const el of items) {
+            const id = topicCache.get(el.conversationId)?.id;
+            if (id) counts.set(id, (counts.get(id) || 0) + 1);
         }
-        document.getElementById('opennewcat')?.click();
-    };
-
-    const openChatInHistory = (conversationId) => {
-        if (!conversationId) return;
-        openHistoryWindow();
-        const hashInput = document.getElementById('hashchathis');
-        if (!hashInput) return;
-        hashInput.value = conversationId;
-        document.getElementById('btn_search_history')?.click();
+        const known = [...counts.values()].reduce((a, b) => a + b, 0);
+        if (state.topic && !counts.has(state.topic)) counts.set(state.topic, 0);
+        const described = known - (counts.get('none') || 0);
+        const chips = [...counts].sort((a, b) => b[1] - a[1]).map(([id, n]) => {
+            const t = TOPIC_BY_ID.get(id);
+            const mass = t.words && n >= 4 && n >= described * .4;
+            return `<button type="button" class="cx-t cx-tb ${mass ? 'wr' : ''}" data-topic="${id}" aria-pressed="${state.topic === id}"
+                title="${mass ? 'Массовое обращение: ' : ''}${t.label}, чатов: ${n}">${cxIcon(mass ? 'warn' : t.icon)}${t.label} <b>${n}</b></button>`;
+        });
+        const left = items.filter((el) => el.conversationId && !topicCache.has(el.conversationId)).length;
+        if (left && !items.some(isLiveStatus)) {
+            chips.push(`<button type="button" class="cx-b s" id="qg5-read-topics" ${state.readingTopics ? 'disabled' : ''}
+                title="Прочитает эти чаты по одному и разложит по категориям">${cxIcon('list')}${state.readingTopics ? 'Читаю чаты…' : `Разобрать темы (${left})`}</button>`);
+        }
+        box.hidden = !chips.length;
+        box.innerHTML = chips.join('');
     };
 
     const renderChatList = () => {
@@ -837,112 +523,96 @@
         const countEl = document.getElementById('qg5-count');
         if (!list) return;
 
-        const isFilterActive = state.selectedBadges.size > 0;
-        const visibleItems = [];
+        const byType = dataChts.map((el, originalIndex) => ({ el, originalIndex }))
+            .filter(({ el }) => !state.selectedBadges.size || state.selectedBadges.has(normalizeUserType(el.channelUser?.payload?.userType)));
+        renderTopics(byType.map((x) => x.el));
+        const visibleItems = byType.filter(({ el }) => !state.topic || topicCache.get(el.conversationId)?.id === state.topic);
 
-        dataChts.forEach((el, index) => {
-            const rawType = el.channelUser?.payload?.userType;
-            const normType = normalizeUserType(rawType);
-            if (!isFilterActive || state.selectedBadges.has(normType)) {
-                visibleItems.push({ el, originalIndex: index });
-            }
-        });
+        const waiting = currentStatus() === 'OnOperator';
+        if (waiting) visibleItems.sort((a, b) => parseTs(a.el) - parseTs(b.el)); // кто дольше ждёт — выше
 
         if (countEl) {
             const truncated = dataChts.total > dataChts.length;
-            countEl.textContent = (isFilterActive
-                ? `${visibleItems.length} / ${dataChts.length}`
-                : `${dataChts.length}`) + (truncated ? ` (из ${dataChts.total})` : '');
-            countEl.title = truncated ? `Загружено ${dataChts.length} из ${dataChts.total} — кнопка «Загрузить ещё» внизу списка` : '';
+            countEl.textContent = (visibleItems.length !== dataChts.length
+                ? `${visibleItems.length} из ${dataChts.length}`
+                : `${dataChts.length}`) + (truncated ? ` (всего ${dataChts.total})` : '');
         }
-
+        const warning = state.error ? `<div class="cx-c cx-note"><span>${cxIcon('warn')} ${esc(state.error)}</span></div>` : '';
         if (visibleItems.length === 0) {
-            list.innerHTML = `<div style="text-align:center; padding:24px; color:#8e96b8;">
-                ${dataChts.length === 0 ? 'Чатов нет' : 'Нет чатов с выбранными бейджами'}
-            </div>`;
-            return;
+            list.innerHTML = warning + (state.error && !dataChts.length ? '' : cxEmpty(dataChts.length ? 'По этому фильтру чатов нет' : waiting ? 'Очередь пуста' : 'Чатов нет'));
+        } else {
+            list.innerHTML = warning + visibleItems.map(({ el, originalIndex }) => {
+                const ts = parseTs(el);
+                const topic = topicCache.get(el.conversationId);
+                const t = topic && TOPIC_BY_ID.get(topic.id);
+                const [icon, tone, tip] = FLAGS[getFlag(el)];
+                const country = el.channelUser?.payload?.country;
+                return `
+                <div class="cx-c qg5-item" name="prosmChat" data-index="${originalIndex}" title="Открыть переписку">
+                    <div class="cx-r nw">
+                        ${cxWho(el.channelUser?.payload?.userType)}
+                        <span class="qg5-usr-name cx-el">${esc(el.channelUser?.fullName || 'Без имени')}</span>
+                        <span class="cx-t qg5-timer" data-start="${ts.getTime()}" data-wait="${waiting ? 1 : ''}" title="Начат в ${ts.toLocaleTimeString('ru-RU')}">—</span>
+                        ${tone ? `<span class="cx-t ${tone}" title="${tip}">${cxIcon(icon)}</span>` : ''}
+                        ${country ? `<span class="cx-m cx-sm cx-el" title="Страна">${esc(country)}</span>` : ''}
+                        <span class="cx-g"></span>
+                        <button type="button" class="cx-b p s" name="assignToMe" ${state.takingChats.has(el.conversationId) ? 'disabled' : ''}
+                            title="Вернуть чат в очередь и сразу назначить на себя">${state.takingChats.has(el.conversationId) ? 'Забираю…' : 'Забрать'}</button>
+                    </div>
+                    ${t ? `<div class="cx-r nw"><span class="cx-t bl">${cxIcon(t.icon)}${t.label}</span><span class="qg5-quote cx-el cx-g" title="${esc(topic.text)}">${esc(topic.text)}</span></div>` : ''}
+                </div>`;
+            }).join('');
         }
-
-        list.innerHTML = visibleItems.map(({ el, originalIndex }) => {
-            const ts = new Date(String(el?.ts ?? '').replace(/\[.*?\]/g, '').trim());
-            const uType = el.channelUser?.payload?.userType;
-            return `
-            <div class="qg5-item" name="prosmChat" data-index="${originalIndex}">
-                <span class="qg5-time">${ts.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-                <span class="qg5-badge" title="${esc(uType || '')}">${getUserTypeEmoji(uType)}</span>
-                <span class="qg5-usr-name">${esc(el.channelUser?.fullName || 'User')}</span>
-                <span class="qg5-timer" data-start="${ts.getTime()}">00:00:00</span>
-                <span class="qg5-flag" title="Флаг ответа">${getFlag(el)}</span>
-                <span class="qg5-country">${esc(el.channelUser?.payload?.country || "➖")}</span>
-                <button class="qg5-btn" name="assignToMe">🫳</button>
-            </div>`;
-        }).join('');
 
         // Загружены не все чаты — кнопка следующей порции под списком
         const remaining = (dataChts.total || 0) - dataChts.length;
         if (remaining > 0) {
             const portion = Math.min(PAGES_PER_PORTION * 100, remaining);
             list.insertAdjacentHTML('beforeend', `
-                <button type="button" class="qg5-load-more" id="qg5-load-more"
+                <button type="button" class="cx-b w" id="qg5-load-more"
                         title="Следующие чаты (более старые). Автообновление будет держать загруженный объём">
-                    ⬇️ Загрузить ещё ${portion} · загружено ${dataChts.length} из ${dataChts.total}
+                    ${cxIcon('down')}Загрузить ещё ${portion}
                 </button>`);
             document.getElementById('qg5-load-more').onclick = (e) => {
                 e.currentTarget.disabled = true;
-                e.currentTarget.textContent = '⏳ Загружаем…';
+                e.currentTarget.textContent = 'Загружаю…';
                 state.pageLimit += PAGES_PER_PORTION;
                 window.QueueModule.render();
             };
         }
-
         window.QueueModule.attachItemHandlers();
+        window.QueueModule.updateTimers();
     };
 
     window.QueueModule = {
         init: () => {
             if (document.getElementById('AF_Queue')) return;
-            injectStyles();
-
-            const badgeButtonsHtml = BADGE_CONFIG.map(b =>
-                `<button type="button" class="qg5-badge-toggle" data-badge="${b.type}" title="${b.title}">${b.emoji}</button>`
+            const types = BADGE_CONFIG.map((b) =>
+                `<button type="button" class="${b.cls}" data-badge="${b.type}" aria-pressed="false" title="${b.title}" aria-label="${b.title}">${cxIcon(b.icon)}</button>`
             ).join('');
 
-            createWindow('AF_Queue', 'winTopQueue', 'winLeftQueue', `
-                <div class="qg5-panel chmaf-drag-handle" id="qg5-container">
-                    <div class="qg5-header chmaf-drag-handle" id="qg5-drag-handle">
-                        <button class="qg5-btn buttonHide" id="qg5-hide">❌</button>
-                        <div class="qg5-stats">
-                            <span>Всего: <b id="qg5-count">0</b></span>
-                            <span style="opacity: 0.3;">|</span>
-                            <span class="qg5-timer-setting" title="Кликните чтобы изменить интервал">
-                                Рефреш: <b id="qg5-timer-refresh">0</b>с
-                                <span class="qg5-interval-wrapper" title="Период автообновления (сек)">
-                                    ⚙️<input class="qg5-input-compact" id="qg5-interval" type="number" min="3" max="999" placeholder="10">с
-                                </span>
-                            </span>
-                        </div>
-                        <button class="qg5-btn" id="qg5-whoami" title="Ваш ID оператора для «Забрать чат»">👤</button>
-                        <button class="qg5-btn" id="qg5-manual-refresh">🔎 Check Queue</button>
+            createWindow('AF_Queue', 'winTopQueue', 'winLeftQueue', `${STYLES}
+                <div class="cx" id="qg5-container" style="--w:620px">
+                    ${cxHead('list', 'Очередь · <span id="qg5-count">0</span>', [
+                        ['qg5-whoami', 'user', 'Ваша учётка для «Забрать»'],
+                        ['qg5-manual-refresh', 'refresh', 'Обновить сейчас']], 'qg5-hide')}
+                    <div class="cx-r">
+                        ${cxSeg('qg5-group', Object.entries(QUEUE_GROUPS).map(([k, g]) => [k, g.label]), getSelectedGroupKey())}
+                        <label class="cx-f"><select id="qg5-status-type" aria-label="Какие чаты показать">
+                            <option value="OnOperator">В очереди</option>
+                            <option value="AssignedToOperator">В работе</option>
+                            <option value="ClosedByOperator">Закрытые</option>
+                            <option value="ClosedByOperatorWithBot">Закрытые с ботом</option>
+                            <option value="ClosedTemporary">На паузе</option>
+                        </select></label>
+                        <div class="cx-seg qg5-types" role="group" aria-label="Кто обратился">${types}</div>
                     </div>
-                    <div class="qg5-controls">
-                        <select class="qg5-input" id="qg5-group-type" style="flex: 1.1;" title="Группа очереди">
-                            <option value="TP">🛡️ ТП</option>
-                            <option value="TPOS">🖥️ ТП ОС</option>
-                            <option value="KC">📞 КЦ</option>
-                            <option value="Prem">💎 Prem</option>
-                        </select>
-                        <select class="qg5-input" id="qg5-status-type" style="flex: 1.3;" title="Статус чатов">
-                            <option value="OnOperator">⌛ В очереди</option>
-                            <option value="AssignedToOperator">🛠️ В работе у оператора</option>
-                            <option value="ClosedByOperator">✅ Закрытые</option>
-                            <option value="ClosedByOperatorWithBot">🤖 Закрытые с ботом</option>
-                            <option value="ClosedTemporary">⏸️ На паузе</option>
-                        </select>
-                        <div class="qg5-badge-filters" title="Фильтр по типу пользователей (можно несколько)">
-                            ${badgeButtonsHtml}
-                        </div>
+                    <div class="cx-r qg5-topics" id="qg5-topics" hidden></div>
+                    <div id="qg5-data-list" class="cx-li cx-scroll" style="--mh:min(520px, 55vh)"></div>
+                    <div class="cx-r nw">
+                        <span class="cx-bar cx-g"><i id="qg5-progress" style="width:0"></i></span>
+                        <label class="cx-f qg5-int" title="Как часто обновлять список, секунд">${cxIcon('clock')}<input id="qg5-interval" type="number" min="3" max="999">с</label>
                     </div>
-                    <div id="qg5-data-list" class="qg5-list"></div>
                 </div>
             `);
             hideWindowOnDoubleClick('AF_Queue');
@@ -951,7 +621,7 @@
         },
 
         render: async () => {
-            // Окно скрыли (❌ или двойной клик) — автообновление больше не нужно.
+            // Окно скрыли — автообновление больше не нужно.
             // Раньше очередь продолжала опрашивать AutoFAQ каждые N секунд в фоне.
             const queueWin = document.getElementById('AF_Queue');
             if (!queueWin || getComputedStyle(queueWin).display === 'none') {
@@ -965,11 +635,13 @@
             state.isRendering = true;
             const btn = document.getElementById('qg5-manual-refresh');
             if (btn) btn.disabled = true;
+            if (!state.loaded) document.getElementById('qg5-data-list').innerHTML = chmafSkeletons(4, { dot: true });
 
             try {
                 const statusToFetch = document.getElementById('qg5-status-type').value;
                 const { tsFrom, tsTo } = getDates();
-                const setgroupList = QUEUE_GROUPS[getSelectedGroupKey()]?.ids || QUEUE_GROUPS.KC.ids;
+                const group = getSelectedGroupKey();
+                const setgroupList = QUEUE_GROUPS[group].ids;
 
                 const initialBodyContent = {
                     serviceId: "361c681b-340a-4e47-9342-c7309e27e7b5",
@@ -986,16 +658,18 @@
                 // «Закрытые с ботом» сервер отдаёт как просто закрытые, поэтому дополнительно отбираем по stats.usedStatuses
                 const onlyBot = statusToFetch === 'ClosedByOperatorWithBot'
                     ? (it) => [].concat(it?.stats?.usedStatuses || []).includes('ClosedByOperatorWithBot') : null;
-                dataChts = await fetchAllPages("https://skyeng.autofaq.ai/api/conversations/history", initialBodyContent, state.pageLimit, onlyBot);
+                const fresh = await fetchAllPages("https://skyeng.autofaq.ai/api/conversations/history", initialBodyContent, state.pageLimit, onlyBot);
+                if (currentStatus() !== statusToFetch || getSelectedGroupKey() !== group) return; // пока ждали, выбрали другое
+                dataChts = fresh;
+                state.loaded = true;
+                state.error = '';
                 renderChatList();
                 // Флаги ответа дозагружаем после показа списка, чтобы он не ждал лишних запросов
                 if (await loadAnswerFlags(dataChts)) renderChatList();
             } catch (e) {
                 console.error('[Queue] Ошибка загрузки очереди:', e);
-                const list = document.getElementById('qg5-data-list');
-                if (list) {
-                    list.innerHTML = '<div style="text-align:center; padding:24px; color:#f87171;">❌ Ошибка загрузки очереди. Попробуй «Check Queue» ещё раз.</div>';
-                }
+                state.error = `Не удалось обновить (${e.message || 'нет связи'})${dataChts.length ? ', показан прошлый список' : ''}`;
+                renderChatList();
             } finally {
                 state.isRendering = false;
                 if (btn) btn.disabled = false;
@@ -1011,7 +685,7 @@
             for (let i = 0; i < allConvs.length; i++) {
                 allConvs[i].onclick = () => {
                     const originalIdx = Number(allConvs[i].dataset.index);
-                    openChatInHistory(dataChts[originalIdx]?.conversationId);
+                    cxOpenChat(dataChts[originalIdx]?.conversationId);
                 };
             }
             const allAssignBtns = document.getElementsByName('assignToMe');
@@ -1027,22 +701,14 @@
 
         updateTimers: () => {
             const now = Date.now();
-            document.querySelectorAll('.qg5-timer').forEach(el => {
+            document.querySelectorAll('#AF_Queue .qg5-timer').forEach((el) => {
                 const start = Number(el.dataset.start);
-                if (!Number.isFinite(start)) {
-                    el.textContent = '—';
-                    el.style.color = '';
-                    el.style.fontWeight = '';
-                    return;
-                }
-                const diff = Math.max(0, now - start);
-                const h = Math.floor(diff / 3600000);
-                const m = Math.floor((diff % 3600000) / 60000);
-                const s = Math.floor((diff % 60000) / 1000);
-                el.textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-                if (diff < 60_000) {
-                    el.style.color = "#f9ff00"; el.style.fontWeight = "800";
-                } else { el.style.color = ""; el.style.fontWeight = ""; }
+                if (!Number.isFinite(start)) { el.textContent = '—'; return; }
+                const sec = Math.max(0, Math.floor((now - start) / 1000));
+                const [h, m, s] = [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60];
+                el.textContent = h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+                // Цвет ожидания нужен только тем, кто сейчас в очереди
+                if (el.dataset.wait) el.className = `cx-t qg5-timer ${sec < 180 ? 'ok' : sec < 600 ? 'wr' : 'bd'}`;
             });
         },
 
@@ -1065,31 +731,41 @@
             };
 
             // Сменили статус или группу — начинаем снова с первой порции
-            document.getElementById('qg5-status-type').onchange = () => {
+            const restart = () => {
                 state.pageLimit = PAGES_PER_PORTION;
-                this.QueueModule.render();
+                state.topic = null;
+                state.loaded = false;
+                state.error = '';
+                dataChts = [];
+                window.QueueModule.render();
+            };
+            document.getElementById('qg5-status-type').onchange = restart;
+            const groups = document.getElementById('qg5-group');
+            groups.onclick = (e) => {
+                const button = e.target.closest('[data-v]');
+                if (!button) return;
+                localStorage.setItem('qg5_group', cxSegSet(groups, button.dataset.v));
+                restart();
+            };
+            document.getElementById('qg5-topics').onclick = async (e) => {
+                const chip = e.target.closest('[data-topic]');
+                if (chip) {
+                    state.topic = state.topic === chip.dataset.topic ? null : chip.dataset.topic;
+                    renderChatList();
+                } else if (e.target.closest('#qg5-read-topics')) {
+                    state.readingTopics = true;
+                    renderChatList();
+                    try { await loadAnswerFlags(dataChts, true); } finally { state.readingTopics = false; }
+                    renderChatList();
+                }
             };
 
-            const groupSel = document.getElementById('qg5-group-type');
-            if (groupSel) {
-                groupSel.value = localStorage.getItem('qg5_group') || getDefaultGroupKey();
-                groupSel.onchange = () => {
-                    localStorage.setItem('qg5_group', groupSel.value);
-                    state.pageLimit = PAGES_PER_PORTION;
-                    this.QueueModule.render();
-                };
-            }
-
-            document.querySelectorAll('.qg5-badge-toggle').forEach(btn => {
+            document.querySelectorAll('#AF_Queue [data-badge]').forEach((btn) => {
                 btn.onclick = () => {
-                    const badgeType = btn.dataset.badge;
-                    if (state.selectedBadges.has(badgeType)) {
-                        state.selectedBadges.delete(badgeType);
-                        btn.classList.remove('is-active');
-                    } else {
-                        state.selectedBadges.add(badgeType);
-                        btn.classList.add('is-active');
-                    }
+                    const type = btn.dataset.badge;
+                    const on = !state.selectedBadges.has(type);
+                    if (on) state.selectedBadges.add(type); else state.selectedBadges.delete(type);
+                    btn.setAttribute('aria-pressed', String(on));
                     renderChatList();
                 };
             });
@@ -1107,11 +783,11 @@
             clearInterval(state.countdownInterval);
             const sec = parseInt(localStorage.getItem("RefreshTimerSeconds")) || 10;
             let current = sec;
-            const el = document.getElementById('qg5-timer-refresh');
+            const bar = document.getElementById('qg5-progress');
             state.countdownInterval = setInterval(() => {
                 current--;
                 if (current <= 0) current = sec;
-                if (el) el.textContent = current;
+                if (bar) bar.style.width = `${Math.round((1 - current / sec) * 100)}%`;
             }, 1000);
             state.refreshInterval = setInterval(() => this.QueueModule.render(), sec * 1000);
         },
@@ -1139,28 +815,49 @@
                     body: JSON.stringify({ command: "DO_ASSIGN_CONVERSATION", conversationId: cid, assignToOperatorId: oid })
                 });
                 if (resp && resp.ok === false) throw new Error(`HTTP ${resp.status}`);
-                return resp;
+            };
+            // Чей чат сейчас: ID оператора, '' — ничей, null — узнать не удалось
+            const owner = async () => {
+                try {
+                    const resp = await afApiFetch(`https://skyeng.autofaq.ai/api/conversations/${cid}`, { method: 'GET' });
+                    if (resp?.ok === false) return null;
+                    const conv = await resp.json();
+                    if (!conv || !('operatorId' in conv)) return null;
+                    const id = String(conv.operatorId ?? '');
+                    return ['autoFAQ', 'null'].includes(id) ? '' : id;
+                } catch { return null; }
             };
 
-            if (button) { button.disabled = true; button.textContent = '⏳'; }
-            let returnedToQueue = false;
+            if (button) { button.disabled = true; button.textContent = 'Забираю…'; }
+            let returned = false;
             try {
-                // API ожидает строку "null" для возврата в очередь
+                const before = await owner();
+                if (before === myId) { notifyQ('Этот чат уже ваш', 'info'); return; }
+
+                // Напрямую с оператора чат не перевести: сначала возвращаем его в очередь
+                // (API ждёт строку "null"), затем сразу и часто пробуем назначить на себя,
+                // чтобы успеть раньше остальных.
                 await assign("null");
-                returnedToQueue = true;
-                await new Promise(r => setTimeout(r, 2000));
-                await assign(myId);
+                returned = true;
+                let error = null;
+                for (const pause of [400, 500, 700, 900, 1200]) {
+                    await delayMs(pause);
+                    try { await assign(myId); error = null; } catch (e) { error = e; }
+                    const now = await owner();
+                    if (now === myId) break;
+                    if (now && now !== before) throw new Error('его уже взял другой оператор');
+                    if (now !== null) error = new Error('AutoFAQ не назначил чат на вас');
+                }
+                if (error) throw error;
                 notifyQ('Чат назначен вам', 'success');
-                window.QueueModule.render();
             } catch (e) {
                 console.error('[Queue] Не удалось забрать чат:', e);
-                notifyQ(returnedToQueue
-                    ? 'Чат вернулся в очередь, но забрать его не удалось — проверьте его статус'
-                    : 'Не удалось забрать чат: ' + (e.message || e), 'error');
+                notifyQ(returned ? `Чат вернулся в очередь, но забрать его не вышло: ${e.message || e}` : `Не удалось забрать чат: ${e.message || e}`, 'error');
             } finally {
                 state.takingChats.delete(cid);
-                // Автообновление могло пересоздать список — detached-кнопку не оживляем
-                if (button && button.isConnected) { button.disabled = false; button.textContent = '🫳'; }
+                // Автообновление могло пересоздать список — старую кнопку не оживляем
+                if (button && button.isConnected) { button.disabled = false; button.textContent = 'Забрать'; }
+                window.QueueModule.render();
             }
         }
     };

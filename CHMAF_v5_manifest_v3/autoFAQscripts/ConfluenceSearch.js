@@ -151,6 +151,20 @@ const cfStyles = `
     #AF_Confluence .cfs-more { width: 100%; height: 36px; margin-top: 2px; color: #dce5f5; background: #1b283c; border: 1px solid #3c4d68; border-radius: 9px; cursor: pointer; font: inherit; }
     #AF_Confluence .cfs-more:hover { background: #293b56; border-color: #7799e2; }
     #AF_Confluence .cfs-more:disabled { opacity: .5; cursor: default; }
+#AF_Confluence [hidden] { display: none !important; }
+#AF_Confluence .cfs-read-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 6px 0 8px; background: #111827; }
+#AF_Confluence .cfs-read-head span { flex: 1; }
+#AF_Confluence .cfs-read-head button { height: 34px; padding: 0 12px; color: #dce5f5; background: #1b283c; border: 1px solid #3c4d68; border-radius: 9px; font: 600 13px var(--font-sans); cursor: pointer; }
+#AF_Confluence .cfs-read-head button:hover { background: #293b56; border-color: #7799e2; }
+#AF_Confluence .cfs-read-open { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: #a9c0ff; font-weight: 600; text-decoration: none; }
+#AF_Confluence .cfs-read-title { margin: 4px 0 10px; font-size: 20px; line-height: 1.25; color: #fff; }
+#AF_Confluence .cfs-read-body { font-size: 14px; line-height: 1.55; color: #dce5f5; overflow-wrap: anywhere; }
+#AF_Confluence .cfs-read-body a { color: #a9c0ff; }
+#AF_Confluence .cfs-read-body :is(h1, h2, h3, h4) { margin: 16px 0 6px; font-size: 16px; color: #fff; }
+#AF_Confluence .cfs-read-body p { margin: 0 0 10px; }
+#AF_Confluence .cfs-read-body table { display: block; overflow-x: auto; border-collapse: collapse; margin: 0 0 12px; }
+#AF_Confluence .cfs-read-body :is(td, th) { padding: 6px 9px; border: 1px solid #344258; vertical-align: top; text-align: left; color: #dce5f5; background: none; }
+#AF_Confluence .cfs-read-body :is(pre, code) { background: #0d1625; border-radius: 6px; padding: 1px 5px; white-space: pre-wrap; }
 </style>`;
 
 const win_Confluence = `
@@ -202,6 +216,7 @@ ${cfStyles}
     <div class="cfs-results" id="cfsResults">
         <div class="cfs-empty">Введите запрос и нажмите Enter.<br>Поиск идёт по вашей учётной записи Confluence.</div>
     </div>
+    <div class="cfs-results cfs-reader" id="cfsReader" hidden></div>
 </div>`;
 
 createWindow('AF_Confluence', 'winTopConfluence', 'winLeftConfluence', win_Confluence);
@@ -310,7 +325,8 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         const dateText = date && !isNaN(date) ? date.toLocaleDateString('ru-RU') : (r.friendlyLastModified || '');
         const space = r.resultGlobalContainer?.title || r.content?.space?.name || '';
         const excerpt = hl(r.excerpt);
-        return `<a class="cfs-item" href="${cfEsc(itemUrl(r))}" target="_blank" rel="noopener noreferrer">
+        const pageId = !isAtt && /^\d+$/.test(String(r.content?.id)) ? r.content.id : '';
+        return `<a class="cfs-item" ${pageId ? `data-page="${pageId}" title="Читать здесь. Ctrl + клик — открыть в Confluence"` : ''} href="${cfEsc(itemUrl(r))}" target="_blank" rel="noopener noreferrer">
             <div class="cfs-item-top"><span class="cfs-item-ico">${cfIco(isAtt ? 'clip' : 'page')}</span><span class="cfs-item-title">${hl(r.title || r.content?.title || 'Без названия')}</span></div>
             <div class="cfs-item-meta">${space ? `<span class="cfs-tag space">${cfEsc(space)}</span>` : ''}${dateText ? `<span class="cfs-tag" title="Дата последнего изменения">Обновлён: ${cfEsc(dateText)}</span>` : ''}</div>
             ${excerpt ? `<div class="cfs-excerpt">${excerpt}</div>` : ''}
@@ -326,16 +342,21 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
 
     async function runSearch(append) {
         const q = (append ? state.q : $('#cfsQuery').value).trim();
-        if (!q || state.loading) return;
+        if (!q || (append && state.loading)) return; // новый поиск отменяет прежний, «ещё» — ждёт
         const box = $('#cfsResults');
         const id = ++state.searchId;
 
+        setLoading(true);
+        if (!append) closeReader();
         if (!state.authorized && !(await checkAuth())) {
+            if (id !== state.searchId) return;
+            setLoading(false);
             box.innerHTML = '<div class="cfs-empty">Нужна авторизация в Confluence — войдите и нажмите «обновить».</div>';
             $('#cfsMeta').textContent = '';
             return;
         }
 
+        if (id !== state.searchId) return; // пока проверяли вход, начали другой поиск
         if (!append) {
             state.q = q; state.start = 0; state.total = 0;
             box.innerHTML = '<div class="cfs-empty">Ищу…</div>';
@@ -368,9 +389,52 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
             if (!append) box.innerHTML = '';
             box.insertAdjacentHTML('beforeend', `<div class="cfs-empty">Ошибка поиска: ${cfEsc(error.message)}</div>`);
         } finally {
-            setLoading(false);
+            if (id === state.searchId) setLoading(false);
         }
     }
+
+    // ---------- Чтение страницы прямо в окне ----------
+    let readerId = 0;
+
+    function closeReader() {
+        readerId++;
+        $('#cfsReader').hidden = true;
+        $('#cfsResults').hidden = false;
+    }
+
+    /** Разметка страницы → безопасный HTML: ссылки ведут в Confluence, картинки заменены ссылками на них. */
+    function readerHtml(html) {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const absolute = (value) => { try { return new URL(value, cfBase() + '/').href; } catch { return ''; } };
+        doc.querySelectorAll('a[href]').forEach((a) => { a.setAttribute('href', absolute(a.getAttribute('href'))); a.setAttribute('target', '_blank'); });
+        doc.querySelectorAll('img').forEach((img) => {
+            const emoji = img.classList.contains('emoticon');
+            const a = doc.createElement(emoji ? 'span' : 'a');
+            a.textContent = emoji ? (img.getAttribute('alt') || '') : 'Картинка';
+            if (!emoji) { a.setAttribute('href', absolute(img.getAttribute('src') || '')); a.setAttribute('target', '_blank'); }
+            img.replaceWith(a);
+        });
+        return sanitizeHTML(doc.body.innerHTML);
+    }
+
+    async function openReader(pageId, url, title) {
+        const id = ++readerId;
+        const box = $('#cfsReader');
+        $('#cfsResults').hidden = true;
+        box.hidden = false;
+        box.innerHTML = `<div class="cfs-read-head"><button type="button" class="mainButton" data-act="back">← К результатам</button><span></span><a class="cfs-read-open" href="${cfEsc(url)}" target="_blank" rel="noopener noreferrer">${cfIco('external')} В Confluence</a></div>
+            <h2 class="cfs-read-title">${cfEsc(title)}</h2><div class="cfs-read-body">${chmafSkeletons(8)}</div>`;
+        box.scrollTop = 0;
+        try {
+            const page = JSON.parse(await cfFetch(`/rest/api/content/${pageId}?expand=body.view`));
+            if (id !== readerId) return;
+            box.querySelector('.cfs-read-body').innerHTML = readerHtml(page.body?.view?.value || '') || '<div class="cfs-empty">На странице нет текста</div>';
+        } catch (error) {
+            if (id !== readerId) return;
+            box.querySelector('.cfs-read-body').innerHTML = `<div class="cfs-empty">Страница не открылась здесь: ${cfEsc(error.message)}. Откройте её в Confluence</div>`;
+        }
+    }
+    $('#cfsReader').addEventListener('click', (e) => { if (e.target.closest('[data-act="back"]')) closeReader(); });
 
     // ---------- События ----------
     $('#cfsGo').addEventListener('click', () => runSearch(false));
@@ -455,7 +519,13 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         $('#cfsQuery').value = chip.dataset.q;
         runSearch(false);
     });
-    $('#cfsResults').addEventListener('click', e => { if (e.target.closest('#cfsMore')) runSearch(true); });
+    $('#cfsResults').addEventListener('click', e => {
+        if (e.target.closest('#cfsMore')) { runSearch(true); return; }
+        const item = e.target.closest('[data-page]');
+        if (!item || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        openReader(item.dataset.page, item.href, item.querySelector('.cfs-item-title').textContent);
+    });
 
     renderHistory();
     root.__cfsOnOpen = () => {

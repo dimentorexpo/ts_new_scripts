@@ -1,0 +1,102 @@
+/* ============================================================================
+   ChMAF ▸ Общие детали окон (cx-*). Разметку собирает autoFAQscripts/UiKit.js.
+   Корень окна — .cx, ширина задаётся переменной --w.
+   ============================================================================ */
+.extwindows:has(> .cx) { background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; border-radius: 18px; min-width: 0; }
+.cx, .cx * { box-sizing: border-box; }
+.cx {
+  --c-line: #344258; --c-field: #0d1625; --c-field-line: #3a4961; --c-card: #0f192a; --c-btn: #1b283c; --c-btn-line: #3c4d68;
+  --c-text: #edf2fb; --c-muted: #a6b4cb; --c-accent: #4268c9; --c-accent-2: #547ce1;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px;
+  width: min(var(--w, 460px), calc(100vw - 16px)); max-height: calc(100vh - 16px); padding: 16px; overflow: hidden auto;
+  color: var(--c-text); background: linear-gradient(160deg, #1a2536, #131c2d); border: 1px solid var(--c-line); border-radius: 18px;
+  box-shadow: 0 26px 70px rgba(3, 9, 22, .52), inset 0 1px rgba(255, 255, 255, .06);
+  font: 400 14px/1.4 var(--font-sans); letter-spacing: 0; text-align: left; text-shadow: none; text-transform: none;
+  scrollbar-width: thin; scrollbar-color: #536a8e transparent; -webkit-font-smoothing: antialiased; cursor: default;
+}
+.cx [hidden] { display: none !important; }
+/* Иконки нужны и в окнах со своей вёрсткой, поэтому без .cx */
+.cx-i { width: 1.15em; height: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.2em; }
+.cx button, .cx input, .cx textarea, .cx select { font: inherit; letter-spacing: 0; margin: 0; text-shadow: none; }
+.cx a { color: #a9c0ff; }
+
+.cx-hd { display: flex; align-items: center; gap: 8px; cursor: grab; user-select: none; }
+.cx-hd:active { cursor: grabbing; }
+.cx-hd > strong { flex: 1; min-width: 0; font-size: 16px; font-weight: 700; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-lg { width: 34px; height: 34px; border-radius: 10px; background: #263b70; color: #c4d2ff; display: grid; place-items: center; font-size: 17px; flex: none; }
+.cx .cx-sq { width: 34px; height: 34px; padding: 0; border-radius: 9px; border: 1px solid var(--c-btn-line); background: var(--c-btn); color: #c9d5ea; display: inline-grid; place-items: center; flex: none; font-size: 15px; line-height: 1; cursor: pointer; transition: background-color .15s, border-color .15s, color .15s; }
+.cx .cx-sq:hover:not(:disabled) { background: #293b56; border-color: #7799e2; color: #fff; }
+.cx .cx-sq.cx-x { color: #ffb0be; background: rgba(255, 116, 140, .08); border-color: rgba(255, 116, 140, .3); }
+.cx .cx-sq.cx-x:hover { color: #fff; background: rgba(255, 116, 140, .2); border-color: rgba(255, 116, 140, .5); }
+.cx .cx-sq.cx-mini { width: 28px; height: 28px; font-size: 13px; }
+.cx .cx-sq.cx-del:hover { color: #ffb0be; border-color: rgba(255, 116, 140, .5); }
+
+.cx-r { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.cx-r.nw { flex-wrap: nowrap; }
+.cx-g { flex: 1; min-width: 0; }
+.cx-el { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-m { color: var(--c-muted); }
+.cx-sm { font-size: 13px; }
+.cx-big { font-size: 26px; font-weight: 800; line-height: 1.1; }
+.cx-st { color: #34d399; } .cx-te { color: #a78bfa; } .cx-pa { color: #fbbf24; }
+
+.cx .cx-f { background: var(--c-field); border: 1px solid var(--c-field-line); border-radius: 10px; padding: 0 12px; flex: 1 1 0; min-width: 0; margin: 0; display: flex; align-items: center; gap: 8px; min-height: 40px; color: var(--c-muted); cursor: text; transition: border-color .15s, box-shadow .15s; }
+.cx .cx-f:hover { border-color: #657caa; }
+.cx .cx-f:focus-within { border-color: #829fff; box-shadow: 0 0 0 3px rgba(110, 152, 247, .16); }
+.cx .cx-f.bad, .cx .cx-ta.bad { border-color: #ff929b; }
+.cx .cx-f input, .cx .cx-f select { flex: 1; min-width: 0; width: 100%; height: 38px; padding: 0; border: 0; outline: 0 !important; background: none; box-shadow: none; color: var(--c-text); font-weight: 500; text-align: left; }
+.cx .cx-f select { cursor: pointer; } .cx .cx-f option { background: #111827; color: var(--c-text); }
+.cx .cx-f input[type="date"] { cursor: pointer; }
+.cx ::placeholder { color: #8493ad; opacity: 1; font-weight: 400; }
+.cx .cx-ta { display: block; width: 100%; min-height: 84px; padding: 10px 12px; resize: vertical; background: var(--c-field); border: 1px solid var(--c-field-line); border-radius: 10px; color: var(--c-text); line-height: 1.45; outline: 0; }
+.cx .cx-ta:hover { border-color: #657caa; } .cx .cx-ta:focus { border-color: #829fff; box-shadow: 0 0 0 3px rgba(110, 152, 247, .16); }
+
+.cx .cx-b { min-height: 40px; border-radius: 10px; padding: 0 14px; font-weight: 600; color: #dce5f5; background: var(--c-btn); border: 1px solid var(--c-btn-line); display: inline-flex; gap: 7px; align-items: center; justify-content: center; white-space: nowrap; text-decoration: none; cursor: pointer; transition: background-color .15s, border-color .15s, color .15s; }
+.cx .cx-b:hover:not(:disabled) { background: #293b56; border-color: #7799e2; color: #fff; }
+.cx .cx-b.p { background: var(--c-accent); border-color: #7293ed; color: #fff; }
+.cx .cx-b.p:hover:not(:disabled) { background: var(--c-accent-2); border-color: #a2b9fa; }
+.cx .cx-b.s { min-height: 32px; padding: 0 10px; font-size: 13px; border-radius: 9px; }
+.cx .cx-b.w { width: 100%; }
+.cx button:disabled { opacity: .55; cursor: default; }
+.cx .cx-b.on { background: #33509c; border-color: #7293ed; color: #fff; }
+
+.cx-seg { display: flex; gap: 2px; padding: 3px; background: var(--c-field); border: 1px solid var(--c-field-line); border-radius: 11px; }
+.cx .cx-seg > button, .cx .cx-seg > label { flex: 1 1 auto; min-height: 32px; margin: 0; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--c-muted); font-weight: 600; display: flex; gap: 6px; align-items: center; justify-content: center; white-space: nowrap; cursor: pointer; transition: background-color .15s, color .15s; }
+.cx .cx-seg > button:hover, .cx .cx-seg > label:hover { background: #17233a; color: #fff; }
+.cx .cx-seg > [aria-pressed="true"], .cx .cx-seg > input:checked + label { background: #33509c; color: #fff; }
+.cx .cx-seg > input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.cx .cx-seg > input:focus-visible + label { outline: 2px solid #9ab5ff; outline-offset: 1px; }
+.cx .cx-seg.bad { border-color: #ff929b; }
+
+.cx-c { background: var(--c-card); border: 1px solid #2d3b54; border-radius: 13px; padding: 11px 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.cx-note { background: #2c2a1c; border-color: #5b5024; }
+.cx-t { padding: 3px 9px; border: 0; border-radius: 99px; font-size: 13px; font-weight: 600; line-height: 1.35; background: #24324a; color: #c9d5ea; display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; }
+.cx-t.ok { background: #123a2c; color: #86efac; } .cx-t.wr { background: #40351a; color: #fde08a; }
+.cx-t.bd { background: #45212b; color: #fca5a5; } .cx-t.bl { background: #22376b; color: #c0d0ff; } .cx-t.pu { background: #35285c; color: #cdbcff; }
+.cx .cx-t.cx-tb { cursor: pointer; border: 1px solid transparent; } .cx .cx-t.cx-tb:hover { filter: brightness(1.2); } .cx .cx-t.cx-tb[aria-pressed="true"] { border-color: currentColor; }
+
+.cx-bar { display: block; height: 7px; border-radius: 9px; background: #26344c; overflow: hidden; }
+.cx-bar > i { display: block; height: 100%; border-radius: 9px; background: #829fff; transition: width .3s; }
+
+.cx-li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; align-content: start; }
+.cx-li > .cx-row { padding: 8px 10px; border-radius: 10px; background: var(--c-card); display: flex; gap: 8px; align-items: center; min-width: 0; }
+.cx-scroll { max-height: var(--mh, 420px); overflow: hidden auto; scrollbar-width: thin; scrollbar-color: #536a8e transparent; }
+.cx-empty { padding: 22px 14px; border: 1px dashed #3a4961; border-radius: 13px; text-align: center; color: var(--c-muted); }
+.cx-empty.bad { color: #fca5a5; border-color: rgba(252, 165, 165, .4); }
+
+.cx .cx-swl { display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer; }
+.cx .cx-sw { appearance: none; -webkit-appearance: none; width: 36px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: 20px; background: #33425c; position: relative; flex: none; cursor: pointer; transition: background-color .15s; }
+.cx .cx-sw::after { content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #c9d5ea; left: 3px; top: 3px; transition: transform .15s; }
+.cx .cx-sw:checked { background: #4f78e0; } .cx .cx-sw:checked::after { transform: translateX(16px); background: #fff; }
+
+.cx :is(button, a, select, textarea, summary, .cx-sw):focus-visible { outline: 2px solid #9ab5ff; outline-offset: 2px; }
+.cx .chmaf-skeletons { padding: 4px; }
+
+/* Статусы занятий: Расписание и Статус уроков */
+.cx .s-plan { --b: #22376b; --t: #c0d0ff; } .cx .s-ok { --b: #123a2c; --t: #86efac; }
+.cx .s-live { --b: #0f4a5c; --t: #7de3f7; } .cx .s-moved { --b: #40351a; --t: #fde08a; }
+.cx .s-cancel { --b: #33303c; --t: #c6bfd0; } .cx .s-gone { --b: #262d3b; --t: #a6b4cb; }
+.cx .s-gone b, .cx .s-cancel b { text-decoration: line-through; text-decoration-color: rgba(255, 255, 255, .45); }
+.cx .s-missS { --b: #45212b; --t: #fca5a5; } .cx .s-missT { --b: #45212b; --t: #ffc9a3; }
+.cx .s-vac { --b: #35285c; --t: #cdbcff; } .cx .s-sub { --b: #35285c; --t: #cdbcff; } .cx .s-none { --b: #3a3526; --t: #e8d9a8; }
+.cx .cx-t.cx-ls { background: var(--b); color: var(--t); }

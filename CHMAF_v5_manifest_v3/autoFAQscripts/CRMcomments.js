@@ -1,581 +1,150 @@
-var win_CRMcommentsUI = `
-<div class="gcrm-container">
-    <div class="gcrm-header chmaf-drag-handle" id="gcrm_header">
-        <span class="gcrm-title">CRM Comments</span>
-        <button class="gcrm-close" id="hideshowcrmcomments" title="Скрыть">&#10005;</button>
-    </div>
+// ============================================================
+// ChMAF — Комментарии CRM: чем закончились задачи по человеку
+// ============================================================
+(function () {
+    'use strict';
 
-    <div class="gcrm-body">
-        <div class="gcrm-input-row">
-            <input id="gcrm-user-id" class="gcrm-input" placeholder="ID пользователя..." autocomplete="off" type="text">
-            <button class="gcrm-launch-btn" id="gcrm-run-btn" title="Запустить">
-                <span class="gcrm-rocket">🚀</span>
-                <span class="gcrm-btn-text">Выполнить</span>
-            </button>
-        </div>
+    const PAGE_SIZE = 50;
+    const TASK_DONE = 'customer_support.common.task_complete';
+    // Группа в тексте записи → короткое имя в фильтре
+    const GROUPS = [['Техподдержка Исход', 'ТП Исход'], ['Техподдержка 2-я линия', '2ЛТП']];
 
-        <div class="gcrm-output-box">
-            <div class="gcrm-output-header">Результат</div>
-            <div id="gcrm-result" class="gcrm-output-content">Ожидание запуска...</div>
-        </div>
-    </div>
-</div>
+    createWindow('AF_CRMComments', 'winTopTCRMComments', 'winLeftCRMComments', `
+        <div class="cx" style="--w:600px">
+            ${cxHead('chat', 'Комментарии CRM', [['gcrm-open', 'open', 'Открыть обращения в CRM']], 'hideshowcrmcomments')}
+            <div class="cx-r nw">
+                ${cxField('search', 'id="gcrm-user-id" inputmode="numeric" placeholder="ID пользователя"')}
+                <button type="button" class="cx-b" id="gcrm-from-chat" title="Взять ID из открытого чата">${cxIcon('user')}Из чата</button>
+                <button type="button" class="cx-b p" id="gcrm-run-btn">Найти</button>
+            </div>
+            <div id="gcrm-filter"></div>
+            <div id="gcrm-result" class="cx-li cx-scroll" style="--mh:min(460px, 55vh); gap:8px"></div>
+            <div class="cx-r" id="gcrm-foot" hidden><span class="cx-m cx-sm cx-g" id="gcrm-count"></span>
+                <button type="button" class="cx-b s" id="gcrm-more">${cxIcon('down')}Загрузить ещё</button></div>
+        </div>`);
+    hideWindowOnClick('AF_CRMComments', 'hideshowcrmcomments');
+    hideWindowOnDoubleClick('AF_CRMComments');
 
-<style>
-/* === Glassmorphism Crystal Dark === */
-.gcrm-container {
-    width: 800px;
-    min-height: 300px;
-    background: rgba(15, 23, 42, 0.55);
-    backdrop-filter: blur(24px) saturate(1.4);
-    -webkit-backdrop-filter: blur(24px) saturate(1.4);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 20px;
-    box-shadow:
-        0 25px 50px -12px rgba(0, 0, 0, 0.5),
-        inset 0 1px 1px rgba(255, 255, 255, 0.06),
-        0 0 0 1px rgba(255, 255, 255, 0.02);
-    overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-    color: #e2e8f0;
-    display: flex;
-    flex-direction: column;
-}
+    const $ = (id) => document.getElementById(id);
+    const guard = cxGuard();
+    const state = { id: '', page: 0, scanned: 0, end: false, items: [], group: GROUPS[0][1] };
 
-.gcrm-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 16px 20px;
-    background: rgba(255, 255, 255, 0.03);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    cursor: move;
-    user-select: none;
-}
-
-.gcrm-title {
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: 0.3px;
-    color: #f8fafc;
-    text-shadow: 0 1px 2px rgba(0,0,0,0.3);
-}
-
-.gcrm-close {
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: rgba(255, 255, 255, 0.04);
-    color: #94a3b8;
-    font-size: 14px;
-    line-height: 1;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.2s ease;
-    -webkit-appearance: none;
-    appearance: none;
-    padding: 0;
-    margin: 0;
-}
-
-.gcrm-close:hover {
-    background: rgba(239, 68, 68, 0.15);
-    color: #fecaca;
-    border-color: rgba(239, 68, 68, 0.3);
-    transform: rotate(90deg);
-}
-
-.gcrm-body {
-    padding: 16px 20px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-
-.gcrm-input-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.gcrm-input {
-    flex: 1;
-    height: 36px;
-    padding: 0 12px;
-    background: rgba(0, 0, 0, 0.25);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
-    color: #f1f5f9;
-    font-size: 13px;
-    font-family: inherit;
-    transition: all 0.2s ease;
-    box-shadow: inset 0 1px 3px rgba(0,0,0,0.2);
-    outline: none;
-    box-sizing: border-box;
-    -webkit-appearance: none;
-    appearance: none;
-    display: block;
-    min-width: 0;
-}
-
-.gcrm-input::placeholder {
-    color: #64748b;
-}
-
-.gcrm-input:focus {
-    border-color: rgba(99, 102, 241, 0.5);
-    background: rgba(0, 0, 0, 0.35);
-    box-shadow:
-        0 0 0 3px rgba(99, 102, 241, 0.1),
-        inset 0 1px 3px rgba(0,0,0,0.2);
-}
-
-.gcrm-launch-btn {
-    height: 36px;
-    padding: 0 14px;
-    border-radius: 10px;
-    border: 1px solid rgba(99, 102, 241, 0.25);
-    background:
-        linear-gradient(145deg, rgba(99, 102, 241, 0.15) 0%, rgba(79, 70, 229, 0.1) 100%),
-        rgba(18, 18, 28, 0.6);
-    color: #c7d2fe;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    transition: all 0.25s ease;
-    position: relative;
-    overflow: hidden;
-    -webkit-appearance: none;
-    appearance: none;
-    font-family: inherit;
-    box-sizing: border-box;
-    white-space: nowrap;
-    flex-shrink: 0;
-}
-
-.gcrm-launch-btn::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(circle at 50% 0%, rgba(255,255,255,0.12) 0%, transparent 60%);
-    pointer-events: none;
-}
-
-.gcrm-launch-btn:hover {
-    background:
-        linear-gradient(145deg, rgba(99, 102, 241, 0.25) 0%, rgba(79, 70, 229, 0.15) 100%),
-        rgba(18, 18, 28, 0.7);
-    border-color: rgba(99, 102, 241, 0.4);
-    color: #e0e7ff;
-    transform: translateY(-1px);
-    box-shadow:
-        0 8px 24px -8px rgba(99, 102, 241, 0.3),
-        0 0 0 1px rgba(99, 102, 241, 0.1);
-}
-
-.gcrm-launch-btn:active {
-    transform: translateY(0) scale(0.97);
-    box-shadow:
-        0 4px 12px -4px rgba(99, 102, 241, 0.2),
-        inset 0 2px 8px rgba(0, 0, 0, 0.3);
-    transition: all 0.1s ease;
-}
-
-.gcrm-launch-btn:active .gcrm-rocket {
-    transform: translateX(3px) translateY(-1px) scale(0.9);
-}
-
-.gcrm-rocket {
-    font-size: 14px;
-    display: inline-block;
-    transition: transform 0.3s ease;
-    pointer-events: none;
-}
-
-.gcrm-btn-text {
-    pointer-events: none;
-}
-
-.gcrm-launch-btn:hover .gcrm-rocket {
-    transform: translateX(2px) translateY(-1px);
-}
-
-.gcrm-output-box {
-    background: rgba(0, 0, 0, 0.2);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 14px;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    min-height: 120px;
-}
-
-.gcrm-output-header {
-    padding: 10px 14px;
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-    color: #64748b;
-    background: rgba(255, 255, 255, 0.02);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-.gcrm-output-content {
-    padding: 14px;
-    font-size: 13px;
-    line-height: 1.6;
-    color: #cbd5e1;
-    flex: 1;
-    overflow-y: auto;
-    max-height: 400px;
-    word-break: break-word;
-}
-
-.gcrm-table-wrap {
-    overflow-x: auto;
-    max-height: 350px;
-    overflow-y: auto;
-}
-
-.gcrm-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
-}
-
-.gcrm-table thead {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-}
-
-.gcrm-table th {
-    background: rgba(99, 102, 241, 0.15);
-    color: #c7d2fe;
-    font-weight: 600;
-    text-align: left;
-    padding: 10px 12px;
-    border-bottom: 1px solid rgba(99, 102, 241, 0.2);
-    white-space: nowrap;
-}
-
-.gcrm-table td {
-    padding: 10px 12px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-    color: #cbd5e1;
-    vertical-align: top;
-}
-
-.gcrm-table tr:hover td {
-    background: rgba(255, 255, 255, 0.03);
-}
-
-.gcrm-td-time {
-    white-space: nowrap;
-    color: #818cf8;
-    font-family: 'SF Mono', Monaco, monospace;
-    font-size: 11px;
-    vertical-align: top;
-    line-height: 1.4;
-}
-    .gcrm-time-str {
-    font-weight: 600;
-    margin-bottom: 4px;
-}
-
-.gcrm-badge {
-    display: inline-block;
-    padding: 2px 7px;
-    border-radius: 6px;
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.3px;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-}
-
-.gcrm-badge-isx {
-    background: rgba(59, 130, 246, 0.15);
-    color: #93c5fd;
-    border: 1px solid rgba(59, 130, 246, 0.3);
-}
-
-.gcrm-badge-2l {
-    background: rgba(168, 85, 247, 0.15);
-    color: #d8b4fe;
-    border: 1px solid rgba(168, 85, 247, 0.3);
-}
-
-/* Адаптация под выделения */
-.gcrm-row-urgent .gcrm-badge-isx {
-    background: rgba(239, 68, 68, 0.25);
-    color: #fecaca;
-    border-color: rgba(239, 68, 68, 0.5);
-}
-
-.gcrm-row-urgent .gcrm-badge-2l {
-    background: rgba(239, 68, 68, 0.25);
-    color: #fecaca;
-    border-color: rgba(239, 68, 68, 0.5);
-}
-
-.gcrm-td-name {
-    white-space: nowrap;
-    color: #a5b4fc;
-}
-
-.gcrm-td-title {
-    color: #e2e8f0;
-    font-weight: 500;
-}
-
-
-.gcrm-count {
-    margin-top: 10px;
-    text-align: right;
-    font-size: 11px;
-    color: #64748b;
-    font-weight: 500;
-}
-
-/* === Выделение строк === */
-.gcrm-row-urgent {
-    background: rgba(239, 68, 68, 0.12) !important;
-    animation: gcrm-pulse-urgent 2s ease-in-out infinite;
-}
-
-.gcrm-row-urgent td {
-    border-bottom: 1px solid rgba(239, 68, 68, 0.3) !important;
-    color: #fecaca !important;
-}
-
-.gcrm-row-urgent .gcrm-td-time {
-    color: #fca5a5 !important;
-    font-weight: 600;
-}
-
-.gcrm-row-urgent .gcrm-td-name {
-    color: #fdb4b4 !important;
-    font-weight: 600;
-}
-
-.gcrm-row-urgent .gcrm-td-msg {
-    color: #fecaca !important;
-}
-
-@keyframes gcrm-pulse-urgent {
-    0%, 100% {
-        background: rgba(239, 68, 68, 0.12);
-        box-shadow: inset 2px 0 0 0 rgba(239, 68, 68, 0.6);
-    }
-    50% {
-        background: rgba(239, 68, 68, 0.22);
-        box-shadow: inset 2px 0 0 0 rgba(239, 68, 68, 1);
-    }
-}
-
-/* Свежие записи (до 24ч) */
-.gcrm-row-recent {
-    background: rgba(34, 197, 94, 0.06);
-}
-
-.gcrm-row-recent td {
-    border-bottom: 1px solid rgba(34, 197, 94, 0.15);
-}
-
-.gcrm-row-recent .gcrm-td-time {
-    color: #86efac;
-}
-
-.gcrm-row-recent .gcrm-td-name {
-    color: #bbf7d0;
-}
-
-.gcrm-row-recent .gcrm-td-msg {
-    color: #dcfce7;
-}
-
-/* Ховер должен работать поверх выделений */
-.gcrm-table tr.gcrm-row-urgent:hover td,
-.gcrm-table tr.gcrm-row-recent:hover td {
-    background: rgba(255, 255, 255, 0.05);
-}
-
-.gcrm-td-result {
-    color: #e2e8f0;
-    font-weight: 500;
-    max-width: 150px;
-    word-break: break-word;
-    white-space: pre-wrap;
-}
-
-.gcrm-td-msg {
-    color: #94a3b8;
-    max-width: 250px;
-    word-break: break-word;
-    white-space: pre-wrap;
-}
-</style>`;
-
-createWindow('AF_CRMComments', 'winTopTCRMComments', 'winLeftCRMComments', win_CRMcommentsUI);
-hideWindowOnClick('AF_CRMComments', 'hideshowcrmcomments');
-
-function getbutCRMCommentsButtonPress() {
-    const win = document.getElementById('AF_CRMComments');
-    if (!win) return;
-    // Реальная видимость: display === '' у открытого окна — это «видно».
-    if (getComputedStyle(win).display === 'none') {
-        win.style.display = 'block';
-    } else {
-        win.style.display = 'none';
-    }
-}
-
-const sendMessageCRM = (message) => chmafBgOk(message, 20_000);
-
-document.getElementById('gcrm-run-btn').addEventListener('click', async () => {
-    const userId = document.getElementById('gcrm-user-id').value.trim();
-    const output = document.getElementById('gcrm-result');
-
-    if (!/^\d+$/.test(userId)) {
-        output.innerHTML = '<span style="color:#f87171;">⚠ Введите числовой ID пользователя</span>';
-        return;
+    function parse(item) {
+        const text = String(item.displayValue || '').replace(/\\n/g, '\n');
+        const part = (re) => text.match(re)?.[1].trim() || '';
+        const full = text.match(/группой «([^»]+)»/)?.[1] || '';
+        return {
+            at: new Date(item.occurredAt),
+            who: `${item.initiatorName || ''} ${item.initiatorSurname || ''}`.trim(),
+            group: GROUPS.find(([name]) => text.includes(name))?.[1] || full || 'Без группы',
+            result: part(/Результат:\s*([\s\S]*?)(?=\nКомментарий:|\nСсылка на задачу|$)/),
+            comment: part(/Комментарий:\s*([\s\S]*?)(?=\nСсылка на задачу|$)/)
+        };
     }
 
-    output.innerHTML = '<span style="color:#94a3b8;">⏳ Загрузка данных...</span>';
+    const resultTone = (result) => (/недозвон|не ответ|не взял|не дозвон|отказ|не реш/i.test(result) ? 'wr' : /реш|успеш|дозвон|выполн|помог/i.test(result) ? 'ok' : 'bl');
 
-    try {
-        const response = await sendMessageCRM({
-            action: 'getFetchRequest',
-            fetchURL: `https://backend.skyeng.ru/api/records/${userId}/?page=0&pageSize=50`,
-            requestOptions: {
-                method: 'GET',
-                headers: {
-                    'accept': 'application/json, text/plain, */*',
-                    'accept-language': 'ru'
-                    // sec-ch-*/sec-fetch-* — запрещённые для ручной установки заголовки,
-                    // браузер их всё равно игнорирует; cookies уходят через credentials
-                },
-                referrer: 'https://crm2.skyeng.ru/',
-                credentials: 'include'
-            }
-        });
+    function whenText(date) {
+        const zone = { timeZone: 'Europe/Moscow' };
+        const day = (d) => d.toLocaleDateString('ru-RU', zone);
+        const time = date.toLocaleTimeString('ru-RU', { ...zone, hour: '2-digit', minute: '2-digit' });
+        if (day(date) === day(new Date())) return `сегодня, ${time}`;
+        if (day(date) === day(new Date(Date.now() - 864e5))) return `вчера, ${time}`;
+        return `${date.toLocaleDateString('ru-RU', { ...zone, day: 'numeric', month: 'short', year: 'numeric' })}, ${time}`;
+    }
 
-        const data = JSON.parse(response.fetchansver);
-        const records = Array.isArray(data) ? data : (data.data || []);
+    function render() {
+        const count = (name) => state.items.filter((i) => i.group === name).length;
+        const names = [...new Set([...GROUPS.map(([, n]) => n), ...state.items.map((i) => i.group)])]
+            .filter((n) => count(n) || n === GROUPS[0][1]);
+        if (state.group && !names.includes(state.group)) state.group = '';
+        $('gcrm-filter').innerHTML = `<div class="cx-r">${[['', `Все · ${state.items.length}`], ...names.map((n) => [n, `${n} · ${count(n)}`])].map(([v, t]) =>
+            `<button type="button" class="cx-t cx-tb ${v === state.group ? 'bl' : ''}" data-group="${chmafEsc(v)}" aria-pressed="${v === state.group}">${chmafEsc(t)}</button>`).join('')}</div>`;
 
-        const allowedGroups = [
-            'группой «Техподдержка Исход»'
-        ];
+        const list = state.items.filter((i) => !state.group || i.group === state.group).sort((a, b) => b.at - a.at);
+        const hourAgo = Date.now() - 36e5;
+        $('gcrm-result').innerHTML = list.length ? list.map((i) => `
+            <div class="cx-c" ${i.at > hourAgo ? 'style="border-color:#829fff"' : ''}>
+                <div class="cx-r">${i.result ? `<span class="cx-t ${resultTone(i.result)}">${chmafEsc(i.result)}</span>` : ''}<b>${chmafEsc(i.group)}</b>
+                    <span class="cx-g"></span><span class="cx-m cx-sm" title="Время московское">${whenText(i.at)}</span></div>
+                ${i.comment ? `<span style="white-space:pre-line;overflow-wrap:anywhere">${chmafEsc(i.comment)}</span>` : '<span class="cx-m">Без комментария</span>'}
+                ${i.who ? `<span class="cx-m cx-sm">${chmafEsc(i.who)}</span>` : ''}
+            </div>`).join('') : cxEmpty(state.end
+            ? `Закрытых задач${state.group ? ` «${state.group}»` : ''} нет`
+            : `Среди последних ${state.scanned} записей закрытых задач${state.group ? ` «${state.group}»` : ''} нет. Нажмите «Загрузить ещё», чтобы посмотреть старее`);
+        $('gcrm-foot').hidden = false;
+        $('gcrm-count').textContent = state.end ? `Проверены все записи: ${state.scanned}` : `Проверено последних записей: ${state.scanned}`;
+        $('gcrm-more').hidden = state.end;
+    }
 
-        const filtered = records.filter(item => {
-            if (item.recordTypeCode !== 'customer_support.common.task_complete') return false;
-            const dv = item.displayValue || '';
-            return allowedGroups.some(group => dv.includes(group));
-        });
-
-        if (filtered.length === 0) {
-            output.innerHTML = '<span style="color:#94a3b8;">Нет записей по Техподдержке Исход</span>';
+    async function load(more) {
+        const id = more ? state.id : $('gcrm-user-id').value.trim();
+        const isMine = guard.next();
+        if (!/^\d+$/.test(id)) {
+            $('gcrm-filter').replaceChildren();
+            $('gcrm-foot').hidden = true;
+            $('gcrm-result').innerHTML = cxEmpty('Введите числовой ID', 'bad');
             return;
         }
-
-        filtered.sort((a, b) => new Date(b.occurredAt) - new Date(a.occurredAt));
-
-        // МСК = UTC+3 без сдвигов, поэтому начало текущего часа МСК совпадает
-        // с началом текущего часа UTC. Раньше «МСК-время» собиралось как локальная
-        // дата, и у оператора не в МСК подсветка «текущего часа» съезжала.
-        const HOUR = 60 * 60 * 1000;
-        const currentHourStart = new Date(Math.floor(Date.now() / HOUR) * HOUR);
-        const currentHourEnd = new Date(currentHourStart.getTime() + HOUR);
-        const dayAgo = new Date(currentHourStart.getTime() - 24 * 60 * 60 * 1000);
-
-        const rows = filtered.map(item => {
-            const name = `${item.initiatorName || ''} ${item.initiatorSurname || ''}`.trim() || '—';
-            const mskTime = new Date(item.occurredAt).toLocaleString('ru-RU', {
-                timeZone: 'Europe/Moscow',
-                year: 'numeric',
-                month: '2-digit',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit'
-            }).replace(',', '');
-
-            const dv = (item.displayValue || '').replace(/\\n/g, '\n');
-
-            // Определяем группу
-            let groupBadge = '';
-            if (dv.includes('Техподдержка Исход')) {
-                groupBadge = '<span class="gcrm-badge gcrm-badge-isx">ТП Исход</span>';
-            } else if (dv.includes('Техподдержка 2-я линия')) {
-                groupBadge = '<span class="gcrm-badge gcrm-badge-2l">ТП 2Л</span>';
-            }
-
-            const resultMatch = dv.match(/Результат:\s*([\s\S]*?)(?=\nКомментарий:|\nСсылка на задачу|$)/);
-            const commentMatch = dv.match(/Комментарий:\s*([\s\S]*?)(?=\nСсылка на задачу|$)/);
-
-            const result = resultMatch ? resultMatch[1].trim() || '—' : '—';
-            const comment = commentMatch ? commentMatch[1].trim() || '—' : '—';
-
-            const itemDate = new Date(item.occurredAt);
-            const inCurrentHour = itemDate >= currentHourStart && itemDate < currentHourEnd;
-            const isRecent = itemDate >= dayAgo;
-
-            let rowClass = '';
-            if (inCurrentHour) {
-                rowClass = 'gcrm-row-urgent';
-            } else if (isRecent) {
-                rowClass = 'gcrm-row-recent';
-            }
-
-            return `
-                <tr class="${rowClass}">
-                    <td class="gcrm-td-time">
-                        <div class="gcrm-time-str">${mskTime}</div>
-                        ${groupBadge}
-                    </td>
-                    <td class="gcrm-td-name">${escapeHtml(name)}</td>
-                    <td class="gcrm-td-result">${escapeHtml(result)}</td>
-                    <td class="gcrm-td-msg">${escapeHtml(comment)}</td>
-                </tr>
-            `;
-        }).join('');
-
-        output.innerHTML = `
-            <div class="gcrm-table-wrap">
-                <table class="gcrm-table">
-                    <thead>
-                        <tr>
-                            <th>Время (МСК)</th>
-                            <th>Оператор</th>
-                            <th>Результат</th>
-                            <th>Комментарий</th>
-                        </tr>
-                    </thead>
-                    <tbody>${rows}</tbody>
-                </table>
-            </div>
-            <div class="gcrm-count">Найдено: ${filtered.length}</div>
-        `;
-
-    } catch (error) {
-        console.error('CRM Comments error:', error);
-        output.innerHTML = `<span style="color:#f87171;">❌ Ошибка: ${escapeHtml(error.message)}</span>`;
+        if (!more) {
+            Object.assign(state, { id, page: 0, scanned: 0, end: false, items: [], group: GROUPS[0][1] });
+            $('gcrm-filter').replaceChildren();
+            $('gcrm-foot').hidden = true;
+            $('gcrm-result').innerHTML = chmafSkeletons(4);
+        }
+        $('gcrm-more').disabled = true;
+        try {
+            const response = await chmafBgOk({
+                action: 'getFetchRequest',
+                fetchURL: `https://backend.skyeng.ru/api/records/${id}/?page=${state.page}&pageSize=${PAGE_SIZE}`,
+                requestOptions: {
+                    method: 'GET',
+                    headers: { accept: 'application/json, text/plain, */*', 'accept-language': 'ru' },
+                    referrer: 'https://crm2.skyeng.ru/',
+                    credentials: 'include'
+                }
+            }, 20_000);
+            if (!isMine()) return; // уже ищут другого человека
+            const data = JSON.parse(response.fetchansver);
+            const records = Array.isArray(data) ? data : (data.data || []);
+            state.page += 1;
+            state.scanned += records.length;
+            state.end = records.length < PAGE_SIZE;
+            state.items.push(...records.filter((r) => r.recordTypeCode === TASK_DONE).map(parse));
+            render();
+        } catch (error) {
+            if (!isMine()) return;
+            console.error('[CRM комментарии]', error);
+            if (more) notify(`Не удалось загрузить ещё: ${error.message}`, 'error');
+            else $('gcrm-result').innerHTML = cxEmpty(`Не удалось загрузить: ${error.message}`, 'bad');
+        } finally {
+            if (isMine()) $('gcrm-more').disabled = false;
+        }
     }
-});
 
-document.getElementById('gcrm-user-id').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') document.getElementById('gcrm-run-btn').click();
-});
+    $('gcrm-run-btn').addEventListener('click', () => load(false));
+    $('gcrm-more').addEventListener('click', () => load(true));
+    $('gcrm-user-id').addEventListener('keydown', (event) => { if (event.key === 'Enter') load(false); });
+    $('gcrm-from-chat').addEventListener('click', () => {
+        const { id } = cxChatUser();
+        if (!id) return notify('В открытом чате нет ID клиента', 'warning');
+        $('gcrm-user-id').value = id;
+        load(false);
+    });
+    $('gcrm-open').addEventListener('click', () => {
+        const id = $('gcrm-user-id').value.trim();
+        if (/^\d+$/.test(id)) window.open(`https://crm2.skyeng.ru/persons/${id}/customer-support/list`, '_blank', 'noopener');
+        else notify('Введите ID пользователя', 'warning');
+    });
+    $('gcrm-filter').addEventListener('click', (event) => {
+        const button = event.target.closest('[data-group]');
+        if (!button) return;
+        state.group = button.dataset.group;
+        render();
+    });
+    $('gcrm-result').innerHTML = cxEmpty('Введите ID или возьмите его из открытого чата');
 
-function escapeHtml(text) {
-    return chmafEsc(text);
-}
+    window.getbutCRMCommentsButtonPress = () => {
+        if (cxToggle('AF_CRMComments')) cxAutofill($('gcrm-user-id'), cxChatUser().id);
+    };
+})();

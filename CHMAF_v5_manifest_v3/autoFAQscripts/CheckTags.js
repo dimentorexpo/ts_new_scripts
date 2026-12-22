@@ -130,21 +130,38 @@
         return Infinity;
     }
 
-    function applyPinVisuals(card, convId) {
-        if (!card.classList.contains('skyeng-mod-pinned')) {
-            card.classList.add('skyeng-mod-pinned');
-        }
-        if (!card.dataset.dblClickInit) {
-            card.dataset.dblClickInit = "true";
-            card.addEventListener('dblclick', function () {
-                pinnedOrder = pinnedOrder.filter(id => id !== convId);
-                savePinned();
-                card.classList.remove('skyeng-mod-pinned');
-                // Используем универсальный селектор контейнера
-                const container = card.closest(SELECTORS.container);
-                if (container) sortDialogs(container);
+    const PIN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4-1-6zM12 15v6"/></svg>';
+
+    /** Закрепляет или открепляет один чат, остальные не трогает. */
+    function togglePin(card) {
+        const id = card.dataset.convId;
+        if (!id) return;
+        pinnedOrder = pinnedOrder.includes(id) ? pinnedOrder.filter((x) => x !== id) : [...pinnedOrder, id];
+        savePinned();
+        const container = card.closest(SELECTORS.container);
+        if (container) sortDialogs(container);
+    }
+
+    /** Булавка на карточке: у закреплённых видна всегда, у остальных — при наведении. */
+    function drawPin(card, pinned) {
+        card.classList.toggle('skyeng-mod-pinned', pinned);
+        let pin = card.querySelector(':scope > .skyeng-mod-pin');
+        if (!pin) {
+            pin = card.ownerDocument.createElement('span');
+            pin.className = 'skyeng-mod-pin';
+            pin.setAttribute('role', 'button');
+            pin.innerHTML = PIN_SVG;
+            pin.addEventListener('click', (e) => {
+                // Клик по булавке не должен открывать чат
+                e.preventDefault();
+                e.stopPropagation();
+                togglePin(card);
             });
+            ['mousedown', 'dblclick'].forEach((type) => pin.addEventListener(type, (e) => e.stopPropagation()));
+            card.append(pin);
         }
+        const title = pinned ? 'Открепить чат' : 'Закрепить чат сверху';
+        if (pin.title !== title) { pin.title = title; pin.setAttribute('aria-label', title); }
     }
 
     function sortDialogs(container) {
@@ -161,10 +178,10 @@
             const convId = dialog.dataset.convId;
             if (convId && pinnedOrder.includes(convId)) {
                 pinnedElements.push(dialog);
-                applyPinVisuals(dialog, convId);
+                drawPin(dialog, true);
             } else {
                 autoDialogs.push(dialog);
-                dialog.classList.remove('skyeng-mod-pinned');
+                drawPin(dialog, false);
             }
         });
 
@@ -203,6 +220,7 @@
 
         card.setAttribute('draggable', 'true');
         card.style.cursor = 'grab';
+        card.style.position = 'relative'; // от карточки отсчитывается место булавки
 
         card.addEventListener('dragstart', function (e) {
             isDragging = true;
@@ -223,30 +241,10 @@
 
             if (hasReordered) {
                 const targetId = this.dataset.convId;
-                const newPinnedOrder = [];
-                const currentNodes = Array.from(currentContainer.children);
-                let foundTarget = false;
-
-                currentNodes.forEach(node => {
-                    const id = node.dataset.convId;
-                    if (!id) return;
-
-                    const isTarget = (id === targetId);
-                    const wasPinned = pinnedOrder.includes(id);
-
-                    if (isTarget) {
-                        foundTarget = true;
-                        newPinnedOrder.push(id);
-                        applyPinVisuals(node, id);
-                    } else if (!foundTarget || wasPinned) {
-                        newPinnedOrder.push(id);
-                        applyPinVisuals(node, id);
-                    } else {
-                        node.classList.remove('skyeng-mod-pinned');
-                    }
-                });
-
-                pinnedOrder = [...new Set(newPinnedOrder)];
+                // Закрепляем только тот чат, который перетащили. Порядок — как на экране
+                const keep = new Set([...pinnedOrder, targetId]);
+                const onScreen = Array.from(currentContainer.children).map((node) => node.dataset.convId).filter((id) => id && keep.has(id));
+                pinnedOrder = [...new Set([...onScreen, ...pinnedOrder])];
                 savePinned();
             }
 
@@ -285,21 +283,31 @@
                 style.textContent = `
 
 	.skyeng-mod-pinned {
-    position: relative !important;
     border-left: 6px solid #ff9800 !important;
     transition: all 0.3s ease;
 }
 
-    .skyeng-mod-pinned::after {
-        content: '📌';
+    .skyeng-mod-pin {
         position: absolute;
-        top: 6px;
-        right: 7px;
+        top: 5px;
+        right: 5px;
         z-index: 10;
-        font-size: 15px;
-        pointer-events: none;
-        filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .3));
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        color: #64748b;
+        background: rgba(255, 255, 255, .92);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, .2);
+        cursor: pointer;
+        opacity: 0;
+        transition: opacity .15s, color .15s;
     }
+    [class*="DialogsCard_Card"]:hover > .skyeng-mod-pin, .skyeng-mod-pinned > .skyeng-mod-pin { opacity: 1; }
+    .skyeng-mod-pinned > .skyeng-mod-pin { color: #e07b00; }
+    .skyeng-mod-pinned > .skyeng-mod-pin svg { fill: rgba(255, 152, 0, .35); }
+    .skyeng-mod-pin:hover { color: #2563eb; }
 
     .skyeng-mod-tag {
         display: inline-flex;
@@ -497,11 +505,11 @@
                     if (tagEmpty) missing.push("тега");
                     if (topicEmpty) missing.push("темы");
 
-                    existing.textContent = `❌ Нет ${missing.join(' и ')}`;
+                    existing.textContent = `Нет ${missing.join(' и ')}`;
                     existing.style.background = `linear-gradient(135deg, ${missingColor}, ${missingColorDark})`;
                     existing.style.boxShadow = `0 0 12px ${missingRgbaGlow}`;
                 } else {
-                    existing.textContent = "☑️ Всё заполнено";
+                    existing.textContent = "Всё заполнено";
                     existing.style.background = "linear-gradient(135deg, #4caf50, #087f23)";
                     existing.style.boxShadow = "0 2px 5px rgba(0,0,0,0.2)";
                 }

@@ -34,19 +34,17 @@ html.chmaf-ui2 {
 }
 
 /* ── Шрифт: одно семейство во всех окнах, поля и кнопки его наследуют ── */
-html.chmaf-ui2 :is(.extwindows, .testuserwindow, .wintInitializeChat, .afg-panel, .af-ns-container, .cyber-ip-container),
-html.chmaf-ui2 :is(.extwindows, .afg-panel, .af-ns-container) > div {
+html.chmaf-ui2 :is(.extwindows, .testuserwindow, .wintInitializeChat, .afg-panel),
+html.chmaf-ui2 :is(.extwindows, .afg-panel) > div {
   font-family: var(--font-sans);
 }
-html.chmaf-ui2 :is(.extwindows, .afg-panel, .af-ns-container) :is(button, select),
-html.chmaf-ui2 :is(#AF_Vimbot, #AF_NaborStatus, #AF_CRMSPecial, #AF_Linksd, #AF_FrozeChat) :is(input, textarea) {
+html.chmaf-ui2 :is(.extwindows, .afg-panel) :is(button, select) {
   font-family: var(--font-sans) !important;
 }
 
 /* ── Крестики: положение у каждого окна своё, вид один ── */
 html.chmaf-ui2 :is(#hidefrozechat, #hideMeSettings, #AF_Grabber .buttonHide, #ngu-hide-btn, #AF_Links #hideMe, #hideMeAlarm,
-  #hidecalendar, #hideCustomTemplates, #hideMeChHis, #hideMej, #mms-hide, #hideMeKnowledge, #cyber-hide-btn, #hideMeLinksd,
-  #hideMeMarks, #hideMeOpSt, #hidestatisticaaf, #hideMeSmartRoomForm, #hideMeCreateForm, #hideMeSpecComm, #hideMetestrooms,
+  #hidecalendar, #hideCustomTemplates, #hideMeChHis, #hideMej, #mms-hide, #hideMeKnowledge, #cyber-hide-btn,   #hideMeMarks, #hidestatisticaaf, #hideMeSmartRoomForm, #hideMeCreateForm, #hideMeSpecComm, #hideMetestrooms,
   #hideMeThemes, #hideMeservice, #hideMeTT, #hideComplecations, #hideshowtimetable, #af-ns-hide, #hideshowcrmcomments,
   #hidecrmsp, #hideVimbot, #hideComp) {
   background: var(--ui-danger-bg) !important;
@@ -57,8 +55,7 @@ html.chmaf-ui2 :is(#hidefrozechat, #hideMeSettings, #AF_Grabber .buttonHide, #ng
   text-shadow: none !important;
 }
 html.chmaf-ui2 :is(#hidefrozechat, #hideMeSettings, #AF_Grabber .buttonHide, #ngu-hide-btn, #AF_Links #hideMe, #hideMeAlarm,
-  #hidecalendar, #hideCustomTemplates, #hideMeChHis, #hideMej, #mms-hide, #hideMeKnowledge, #cyber-hide-btn, #hideMeLinksd,
-  #hideMeMarks, #hideMeOpSt, #hidestatisticaaf, #hideMeSmartRoomForm, #hideMeCreateForm, #hideMeSpecComm, #hideMetestrooms,
+  #hidecalendar, #hideCustomTemplates, #hideMeChHis, #hideMej, #mms-hide, #hideMeKnowledge, #cyber-hide-btn,   #hideMeMarks, #hidestatisticaaf, #hideMeSmartRoomForm, #hideMeCreateForm, #hideMeSpecComm, #hideMetestrooms,
   #hideMeThemes, #hideMeservice, #hideMeTT, #hideComplecations, #hideshowtimetable, #af-ns-hide, #hideshowcrmcomments,
   #hidecrmsp, #hideVimbot, #hideComp):hover {
   background: var(--ui-danger-bg-hover) !important;
@@ -67,7 +64,7 @@ html.chmaf-ui2 :is(#hidefrozechat, #hideMeSettings, #AF_Grabber .buttonHide, #ng
 }
 
 /* ── Окна со своим фоном приводим к общему «графиту» ── */
-html.chmaf-ui2 :is(.aflx-shell, .vimbot-glass, .gcrm-container, .comp-panel, #AF_NaborStatus.af-ns-container, #AF_CRMSPecial) {
+html.chmaf-ui2 .comp-panel {
   background:
     radial-gradient(circle at 95% 0%, var(--ui-panel-glow), transparent 40%),
     var(--ui-panel) !important;
@@ -75,19 +72,12 @@ html.chmaf-ui2 :is(.aflx-shell, .vimbot-glass, .gcrm-container, .comp-panel, #AF
   border-radius: var(--ui-radius) !important;
   color: var(--ui-text);
 }
-html.chmaf-ui2 :is(#AF_Linksd, #AF_CRMComments, #AF_Compensation) {
+html.chmaf-ui2 #AF_Compensation {
   background: transparent !important;
   border-radius: var(--ui-radius) !important;
 }
-html.chmaf-ui2 :is(#af-ns-drag, #gcrm_header, #skyeng-header) {
-  background: transparent !important;
-  border-bottom: 1px solid var(--ui-line) !important;
-}
-html.chmaf-ui2 .aflx-shell::before { opacity: 0; }
-
 /* Поля */
-html.chmaf-ui2 :is(#AF_Vimbot .vimbot-input, #AF_NaborStatus .af-ns-input, #AF_CRMComments input, #AF_CRMSPecial input,
-  #AF_Linksd #WidgetLessonStatus, #AF_Compensation .comp-input) {
+html.chmaf-ui2 #AF_Compensation .comp-input {
   background: var(--ui-field) !important;
   border: 1px solid var(--ui-line-strong) !important;
   border-radius: var(--ui-radius-control) !important;
@@ -95,56 +85,45 @@ html.chmaf-ui2 :is(#AF_Vimbot .vimbot-input, #AF_NaborStatus .af-ns-input, #AF_C
 }
 
 /* Обычные кнопки */
-html.chmaf-ui2 :is(#AF_Linksd .aflx-shell button:not(#hideMeLinksd), #AF_Compensation .comp-btn:not(.comp-btn-primary, #hideComp),
-  #AF_NaborStatus .af-btn:not(.af-btn-primary, #af-ns-hide)) {
+html.chmaf-ui2 #AF_Compensation .comp-btn:not(.comp-btn-primary, #hideComp) {
   background: var(--ui-raised) !important;
   border: 1px solid var(--ui-line-strong) !important;
   border-radius: var(--ui-radius-control) !important;
   color: var(--ui-text-2) !important;
   text-shadow: none !important;
 }
-html.chmaf-ui2 :is(#AF_Linksd .aflx-shell button:not(#hideMeLinksd), #AF_Compensation .comp-btn:not(.comp-btn-primary, #hideComp),
-  #AF_NaborStatus .af-btn:not(.af-btn-primary, #af-ns-hide)):hover:not(:disabled) {
+html.chmaf-ui2 #AF_Compensation .comp-btn:not(.comp-btn-primary, #hideComp):hover:not(:disabled) {
   background: var(--ui-raised-hover) !important;
   border-color: var(--ui-line-hover) !important;
   color: #fff !important;
 }
 
 /* Главная кнопка окна. Кнопка-подтверждение (.is-armed) сохраняет свой жёлтый */
-html.chmaf-ui2 :is(#AF_NaborStatus .af-btn-primary, #AF_CRMComments #gcrm-run-btn, #AF_Vimbot .vimbot-btn.primary,
-  #AF_Compensation .comp-btn-primary:not(.is-armed)) {
+html.chmaf-ui2 #AF_Compensation .comp-btn-primary:not(.is-armed) {
   background: var(--ui-accent) !important;
   border: 1px solid var(--ui-accent-line) !important;
   border-radius: var(--ui-radius-control) !important;
   color: #fff !important;
   text-shadow: none !important;
 }
-html.chmaf-ui2 :is(#AF_NaborStatus .af-btn-primary, #AF_CRMComments #gcrm-run-btn, #AF_Vimbot .vimbot-btn.primary,
-  #AF_Compensation .comp-btn-primary:not(.is-armed)):hover:not(:disabled) {
+html.chmaf-ui2 #AF_Compensation .comp-btn-primary:not(.is-armed):hover:not(:disabled) {
   background: var(--ui-accent-hover) !important;
 }
 
-/* Подзаголовки «Ссылок с доступом» — без неона */
-html.chmaf-ui2 #AF_Linksd .aflx-section {
-  font-family: var(--font-sans) !important;
-  color: var(--ui-muted) !important;
-  text-shadow: none !important;
-}
-
 /* ── Пустые состояния и подсказки: одинаковый приглушённый, но читаемый текст ── */
-html.chmaf-ui2 :is(.op-st-empty, .srv-empty, .srv-hidden-note, .alc-empty, .jiras-empty, .comp-empty, .comp-hint, .cfs-empty,
+html.chmaf-ui2 :is(.srv-empty, .srv-hidden-note, .jiras-empty, .comp-empty, .comp-hint, .cfs-empty,
   .afh-sr-empty, .afh-sr-more, .af-gl-empty-state) {
   font-size: 13px;
   line-height: 1.45;
 }
-html.chmaf-ui2 :is(.op-st-empty, .alc-empty, .jiras-empty, .comp-hint, .cfs-empty) { color: var(--ui-muted); }
+html.chmaf-ui2 :is(.jiras-empty, .comp-hint, .cfs-empty) { color: var(--ui-muted); }
 
 /* ── Мелкий текст: не меньше 11px ── */
-html.chmaf-ui2 :is(.af-ns-subtitle, .vimbot-subtitle, .queue-label, .sum-label, .sum-head, .op-st-toggle, .cyber-ip-subtitle, .cyber-data-label, .cyber-ip-actions-header) { font-size: 11px; }
+html.chmaf-ui2 :is(.queue-label, .sum-label, .sum-head) { font-size: 11px; }
 
 /* ── Видимый фокус с клавиатуры — одинаковый везде ── */
-html.chmaf-ui2 :is(.extwindows, .afg-panel, .af-ns-container, .testuserwindow, #rightPanel, #chmaf-module-menu)
-  :is(button, a, input, select, textarea, summary):focus-visible {
+html.chmaf-ui2 :is(.extwindows, .afg-panel, .testuserwindow, #rightPanel, #chmaf-module-menu)
+  :is(button, a, input, select, textarea, summary):not(.cx-f > *):focus-visible {
   outline: 2px solid var(--ui-focus) !important;
   outline-offset: 2px;
 }

@@ -1,4 +1,11 @@
 (() => {
+    const PS_ICONS = {
+        search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M20 20l-4-4', close: 'M6 6l12 12M18 6 6 18', card: 'M3 6h18v12H3zM3 10h18M7 15h3',
+        list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', repeat: 'M20 11a8 8 0 1 0-2 6M20 5v6h-6', check: 'm5 12 5 5 9-10',
+        warn: 'M12 4 2.500 20h19zM12 10v4M12 17h.01', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2', bank: 'M3 10 12 4l9 6M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18'
+    };
+    const psIcon = (name) => `<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-.2em;flex:none" aria-hidden="true"><path d="${PS_ICONS[name]}"/></svg>`;
+
     // 1. Очистка предыдущих элементов и снятие подсветки
     const existingFab = document.getElementById('ps-fab-btn');
     const existingPanel = document.getElementById('ps-checker-panel');
@@ -165,7 +172,7 @@
             font-weight: 900 !important; border: 2px dashed #eab308 !important;
         }
         .ps-recurrent-highlight::before {
-            content: "🔄 "; font-size: 1.2em; vertical-align: middle;
+            content: "↻ "; font-weight: 700;
         }
 
         /* Стили для overpay + failed */
@@ -211,7 +218,7 @@
     fabBtn.id = 'ps-fab-btn';
     fabBtn.title = 'Проверить платежи и автоплатежи';
     fabBtn.type = 'button';
-    fabBtn.textContent = '🔍';
+    fabBtn.innerHTML = psIcon('search');
     fabBtn.setAttribute('aria-label', 'Проверить платежи и автоплатежи');
     document.body.appendChild(fabBtn);
 
@@ -221,8 +228,8 @@
     panel.style.display = 'none';
     panel.innerHTML = `
         <div id="ps-checker-header">
-            <span>💳 Анализ платежей</span>
-            <span id="ps-checker-close">✕</span>
+            <span>${psIcon('card')} Анализ платежей</span>
+            <span id="ps-checker-close" role="button" tabindex="0" title="Закрыть">${psIcon('close')}</span>
         </div>
 <div id="ps-checker-body">
             <div id="ps-verdict" class="verdict-box verdict-no">Нажмите для сканирования</div>
@@ -230,7 +237,7 @@
             <div id="ps-legend" style="margin-bottom: 12px; padding: 10px; background: #fff; border-radius: 6px; border: 1px solid #e5e7eb;"></div>
             <div id="ps-details" style="font-size: 13px; color: #4b5563; line-height: 1.5;"></div>
             <button class="ps-btn ps-btn-reset" id="ps-reset-btn">Сбросить подсветку</button>
-            <button class="ps-btn ps-btn-list" id="ps-toggle-systems-btn">📋 Список систем с автоплатежами</button>
+            <button class="ps-btn ps-btn-list" id="ps-toggle-systems-btn">${psIcon('list')} Список систем с автоплатежами</button>
             <div id="ps-systems-list-container" style="display: none;"></div>
         </div>
 
@@ -269,19 +276,19 @@
                 if (statusText.includes('failed')) {
                     failedCount++;
                     statusCell.classList.add('ps-status-failed');
-                    statusCell.title = '❌ Платеж не прошел';
+                    statusCell.title = 'Платёж не прошёл';
                     row.classList.add('ps-highlighted-row-failed');
 
                     // Проверка на overpay при ошибке
                     if (isOverpay) {
                         overpayFailedCount++;
                         psCell.classList.add('ps-overpay-failed');
-                        psCell.title = '💡 Ошибка Overpay: рекомендуется использовать платежную систему "Белорусский банк"';
+                        psCell.title = 'Ошибка Overpay: рекомендуется использовать платежную систему "Белорусский банк"';
 
                         if (!psCell.querySelector('.ps-overpay-badge')) {
                             const badge = document.createElement('div');
                             badge.className = 'ps-overpay-badge';
-                            badge.innerHTML = '🇧🇾 Предложить "Белорусский банк"';
+                            badge.innerHTML = `${psIcon('bank')} Предложить «Белорусский банк»`;
                             psCell.appendChild(badge);
                         }
                     }
@@ -290,14 +297,14 @@
                 else if (statusText.includes('processing')) {
                     processingCount++;
                     statusCell.classList.add('ps-status-processing');
-                    statusCell.title = '⏳ Платеж в обработке';
+                    statusCell.title = 'Платёж в обработке';
                     row.classList.add('ps-highlighted-row-processing');
                 }
                 // 3. COMPLETED
                 else if (statusText.includes('completed')) {
                     completedCount++;
                     statusCell.classList.add('ps-status-completed');
-                    statusCell.title = '✅ Платеж успешно завершен';
+                    statusCell.title = 'Платёж прошёл';
                     row.classList.add('ps-highlighted-row-completed');
 
                     // Проверка на рекуррент (без ложных срабатываний)
@@ -306,7 +313,7 @@
                     if (isRecurrent) {
                         recurrentCount++;
                         psCell.classList.add('ps-recurrent-highlight');
-                        psCell.title = '🔔 ВНИМАНИЕ: Эта платежная система поддерживает автоплатежи (рекуррент)!';
+                        psCell.title = 'Внимание: эта платежная система поддерживает автоплатежи (рекуррент)!';
                     }
                 }
             });
@@ -317,23 +324,23 @@
         legendBox.innerHTML = `
             <div class="legend-item">
                 <div class="legend-color" style="background: #fef08a; border: 2px dashed #eab308;"></div>
-                <span>🔄 Completed + возможен автоплатеж</span>
+                <span>${psIcon('repeat')} Completed, возможен автоплатёж</span>
             </div>
             <div class="legend-item">
                 <div class="legend-color" style="background: #f3e8ff; border: 2px dashed #9333ea;"></div>
-                <span>🇧🇾 Failed Overpay ➔ Белорусский банк</span>
+                <span>${psIcon('bank')} Failed Overpay: предложить Белорусский банк</span>
             </div>
             <div class="legend-item">
                 <div class="legend-color" style="background: #d1fae5; border-color: #10b981;"></div>
-                <span>✅ Просто Completed (успешно)</span>
+                <span>${psIcon('check')} Completed</span>
             </div>
             <div class="legend-item">
                 <div class="legend-color" style="background: #fee2e2; border-color: #ef4444;"></div>
-                <span>❌ Failed</span>
+                <span>${psIcon('close')} Failed</span>
             </div>
             <div class="legend-item">
                 <div class="legend-color" style="background: #fef3c7; border-color: #f59e0b;"></div>
-                <span>⏳ Processing</span>
+                <span>${psIcon('clock')} Processing</span>
             </div>
         `;
 
@@ -342,7 +349,7 @@
         if (overpayFailedCount > 0) {
             recommendationBox.innerHTML = `
                 <div class="ps-recommendation-box">
-                    <b>💡 Рекомендация по оплате:</b><br>
+                    <b>${psIcon('warn')} Рекомендация по оплате:</b><br>
                     Обнаружено платежей с ошибкой <b>overpay: ${overpayFailedCount}</b>.<br>
                     Предложите клиенту провести оплату через <b>«Белорусский банк»</b>.
                 </div>
@@ -356,21 +363,21 @@
         const detailsBox = document.getElementById('ps-details');
 
         let summaryHTML = `<b>Статистика по таблице:</b><br>`;
-        if (recurrentCount > 0) summaryHTML += `🔄 С возможными автоплатежами: <b>${recurrentCount}</b><br>`;
-        if (completedCount > 0) summaryHTML += `✅ Всего Completed: ${completedCount}<br>`;
-        if (failedCount > 0) summaryHTML += `❌ Failed: ${failedCount}<br>`;
-        if (overpayFailedCount > 0) summaryHTML += `🟣 Из них Overpay: <b>${overpayFailedCount}</b><br>`;
-        if (processingCount > 0) summaryHTML += `⏳ Processing: ${processingCount}<br>`;
+        if (recurrentCount > 0) summaryHTML += `${psIcon('repeat')} С возможными автоплатежами: <b>${recurrentCount}</b><br>`;
+        if (completedCount > 0) summaryHTML += `${psIcon('check')} Всего Completed: ${completedCount}<br>`;
+        if (failedCount > 0) summaryHTML += `${psIcon('close')} Failed: ${failedCount}<br>`;
+        if (overpayFailedCount > 0) summaryHTML += `${psIcon('bank')} Из них Overpay: <b>${overpayFailedCount}</b><br>`;
+        if (processingCount > 0) summaryHTML += `${psIcon('clock')} Processing: ${processingCount}<br>`;
 
         if (recurrentCount > 0) {
             verdictBox.className = 'verdict-box verdict-yes';
-            verdictBox.innerHTML = `✅ Найдено ${recurrentCount} платежей, где возможны автоплатежи`;
+            verdictBox.innerHTML = `${psIcon('check')} Найдено ${recurrentCount} платежей, где возможны автоплатежи`;
         } else if (failedCount > 0 && completedCount === 0) {
             verdictBox.className = 'verdict-box verdict-warning';
-            verdictBox.innerHTML = `⚠️ Все платежи failed (${failedCount})`;
+            verdictBox.innerHTML = `${psIcon('warn')} Все платежи failed (${failedCount})`;
         } else if (completedCount > 0 && recurrentCount === 0) {
             verdictBox.className = 'verdict-box verdict-info';
-            verdictBox.innerHTML = `ℹ️ Завершено: ${completedCount}, но для этих ПС автоплатежи не предусмотрены`;
+            verdictBox.innerHTML = `Завершено: ${completedCount}, но для этих ПС автоплатежи не предусмотрены`;
         } else {
             verdictBox.className = 'verdict-box verdict-no';
             verdictBox.innerHTML = `Платежи не найдены`;
@@ -448,7 +455,7 @@
             `;
         } else {
             systemsListContainer.style.display = 'none';
-            toggleSystemsBtn.textContent = '📋 Список систем с автоплатежами';
+            toggleSystemsBtn.innerHTML = `${psIcon('list')} Список систем с автоплатежами`;
         }
     });
 

@@ -2885,7 +2885,7 @@ async function init_settings() {
             #AF_Settings .set-glass-panel, #AF_Settings .set-glass-panel * { box-sizing: border-box; }
 
             #AF_Settings .set-glass-panel {
-                width: min(500px, calc(100vw - 16px));
+                width: min(680px, calc(100vw - 16px));
                 padding: 0 !important;
                 overflow: hidden;
                 color: #e2e8f0;
@@ -2920,16 +2920,28 @@ async function init_settings() {
             }
             #AF_Settings .set-title { flex: 1; color: #fefefe; font-size: 15px; font-weight: 700; letter-spacing: .01em; text-shadow: 0 1px 2px rgba(0, 0, 0, .5); }
 
-            #AF_Settings .set-glass-content {
-                max-height: 78vh;
-                padding: 14px 18px 18px;
-                overflow-y: auto;
-                overscroll-behavior: contain;
-                scrollbar-width: thin;
-                scrollbar-color: rgba(66, 104, 201, .4) transparent;
-            }
-            #AF_Settings .set-glass-content::-webkit-scrollbar { width: 4px; }
-            #AF_Settings .set-glass-content::-webkit-scrollbar-thumb { background: rgba(66, 104, 201, .3); border-radius: 8px; }
+#AF_Settings .set-glass-content { display: grid; grid-template-columns: 158px minmax(0, 1fr); gap: 14px; padding: 14px 18px 0; }
+            #AF_Settings .set-nav { display: grid; gap: 3px; align-content: start; }
+            #AF_Settings .set-nav-btn { display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 0 11px; border: 0; border-radius: 10px; background: none; color: #a6b4cb; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+            #AF_Settings .set-nav-btn:hover { background: #17233a; color: #fff; }
+            #AF_Settings .set-nav-btn.active { background: #263b70; color: #fff; }
+            #AF_Settings .cx-i { width: 1.15em; height: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+            #AF_Settings .set-pages { height: min(430px, 60vh); overflow: hidden auto; padding-right: 4px; scrollbar-width: thin; scrollbar-color: #536a8e transparent; }
+            #AF_Settings .set-page:not(.active) { display: none; }
+            #AF_Settings .set-page .set-section-title { display: none; }
+            #AF_Settings .searching .set-page { display: block; }
+            #AF_Settings .searching .set-page .set-section-title { display: flex; }
+            #AF_Settings .set-miss, #AF_Settings .searching .set-page.set-miss { display: none !important; }
+            #AF_Settings .set-none { display: none; padding: 22px; border: 1px dashed #3a4961; border-radius: 13px; text-align: center; color: #a6b4cb; }
+            #AF_Settings .set-logo { width: 34px; height: 34px; border-radius: 10px; background: #263b70; color: #c4d2ff; display: grid; place-items: center; font-size: 17px; }
+            #AF_Settings .set-find { display: flex; align-items: center; gap: 8px; width: 210px; height: 34px; padding: 0 10px; background: #0d1625; border: 1px solid #3a4961; border-radius: 9px; color: #a6b4cb; }
+            #AF_Settings .set-find:focus-within { border-color: #829fff; }
+            #AF_Settings .set-find input { flex: 1; min-width: 0; border: 0; outline: 0 !important; background: none; color: #edf2fb; font: inherit; }
+            #AF_Settings .set-with-play { display: flex; align-items: center; gap: 6px; }
+            #AF_Settings .set-with-play .set-toggle { flex: 1; min-width: 0; }
+            #AF_Settings .set-play { width: 26px; height: 26px; flex: none; display: grid; place-items: center; padding: 0; border: 1px solid #3c4d68; border-radius: 8px; background: #1b283c; color: #c9d5ea; font-size: 12px; cursor: pointer; }
+            #AF_Settings .set-play:hover { background: #293b56; border-color: #7799e2; color: #fff; }
+            @media (max-width: 560px) { #AF_Settings .set-glass-content { grid-template-columns: minmax(0, 1fr); } #AF_Settings .set-nav { display: flex; flex-wrap: wrap; } #AF_Settings .set-find { width: 130px; } }
 
             /* Секции */
             #AF_Settings .set-section-title {
@@ -3138,7 +3150,7 @@ async function init_settings() {
             /* Подвал */
             #AF_Settings .set-footer {
                 display: flex; gap: 8px;
-                margin-top: 12px; padding-top: 12px;
+                margin: 12px 18px 0; padding: 12px 0 18px;
                 border-top: 1px solid rgba(66, 104, 201, .15);
             }
             #AF_Settings .set-footer .set-btn { flex: 1; }
@@ -3152,14 +3164,16 @@ async function init_settings() {
     const win_Settings = `
         <div class="set-glass-panel" id="settings_container">
             <div class="set-glass-header chmaf-drag-handle" id="settings_head">
-                <button id="hideMeSettings" class="buttonHide" title="Скрыть окно" aria-label="Закрыть окно">❌</button>
-                <span class="set-title">⚙️ Настройки ChMAF</span>
+                <span class="set-logo">${cxIcon('gear')}</span>
+                <span class="set-title">Настройки</span>
+                <label class="set-find">${cxIcon('search')}<input id="set-search" type="search" placeholder="Найти настройку" autocomplete="off"></label>
+                <button id="hideMeSettings" class="buttonHide" title="Скрыть окно" aria-label="Скрыть окно">${cxIcon('close')}</button>
             </div>
 
             <div class="set-glass-content">
 
-                <!-- 🔔 Звук и окно -->
-                <div class="set-section-title">🔔 Звук и окно</div>
+                <!-- Звук и окно -->
+                <div class="set-section-title" data-section="sound" data-icon="bell">Звук и окно</div>
                 <div class="set-group">
                     <div class="set-row">
                         <span class="set-label">Звук</span>
@@ -3167,7 +3181,7 @@ async function init_settings() {
                             <option selected disabled>Выберите звук</option>
                             <option value="othersound">Свой звук...</option>
                         </select>
-                        <button class="set-btn set-icon" id="sound_test" title="Проверить звук">▶</button>
+                        <button class="set-btn set-icon" id="sound_test" title="Проверить звук">${cxIcon('play')}</button>
                         <label class="checkbox-audio" title="Звук включён / выключен">
                             <input id="audioswitcher" type="checkbox">
                             <span class="checkbox-audio-switch"></span>
@@ -3177,7 +3191,7 @@ async function init_settings() {
                     <div class="set-row" id="custom_sound_row" style="display: none;">
                         <span class="set-label">Ссылка на звук</span>
                         <input class="set-input set-fill" id="sound_adr" placeholder="https://…/sound.mp3">
-                        <button class="set-btn set-icon" id="sound_save" title="Сохранить">💾</button>
+                        <button class="set-btn set-icon" id="sound_save" title="Сохранить">${cxIcon('save')}</button>
                     </div>
 
                     <div class="set-row">
@@ -3188,7 +3202,7 @@ async function init_settings() {
                     <div class="set-row">
                         <span class="set-label" title="Через сколько секунд повторять звук уведомления">Повтор, сек</span>
                         <input class="set-input set-num" id="soundplayinterval" type="number" min="1">
-                        <button class="set-btn set-icon" id="setsoundplayinterval" title="Сохранить интервал">💾</button>
+                        <button class="set-btn set-icon" id="setsoundplayinterval" title="Сохранить интервал">${cxIcon('save')}</button>
                     </div>
 
                     <div class="set-row">
@@ -3198,8 +3212,8 @@ async function init_settings() {
                     </div>
                 </div>
 
-                <!-- 🎄 Новый год -->
-                <div class="set-section-title">🎄 Новый год</div>
+                <!-- Новый год -->
+                <div class="set-section-title" data-section="ny" data-icon="snow">Новый год</div>
                 <div class="set-group">
                     <div class="set-toggles">
                         <label class="set-toggle" title="Главный переключатель новогоднего оформления"><input type="checkbox" id="nyMaster"> Новогоднее оформление</label>
@@ -3208,27 +3222,21 @@ async function init_settings() {
                     <div class="set-toggles" id="nyParts">
                         <label class="set-toggle" title="Мигающая гирлянда сверху на всё окно AutoFAQ"><input type="checkbox" id="nyGarland"> Гирлянда сверху</label>
                         <label class="set-toggle" title="Иней, мягкий снегопад и свечение у панели статусов операторов слева"><input type="checkbox" id="nyOps"> Панель операторов</label>
-                        <label class="set-toggle" title="Сугроб, снеговик с подарками, ёлка и праздничная рамка в окне шаблонов, кнопка «Send»"><input type="checkbox" id="nyWin"> Окно шаблонов</label>
+                        <label class="set-toggle" title="Сугроб, снеговик с подарками, ёлка и праздничная рамка в окне шаблонов, кнопка «Отправить»"><input type="checkbox" id="nyWin"> Окно шаблонов</label>
                         <label class="set-toggle" title="Шапка Деда Мороза, снежинки и ёлочки у кнопок справа"><input type="checkbox" id="nyMenu"> Меню и кнопки</label>
                         <label class="set-toggle" title="Праздничная полоска на панели «Вспомогательная информация по У»"><input type="checkbox" id="nyPanel"> Панель по ученику</label>
                         <label class="set-toggle" title="Снежинки у заголовков и праздничная рамка в окне настроек"><input type="checkbox" id="nySet"> Окно настроек</label>
                         <label class="set-toggle" title="Лёгкие снежинки тянутся за курсором"><input type="checkbox" id="nySnow"> Снег за курсором</label>
                         <label class="set-toggle" title="Чип «До Нового года» в шапке; клик — конфетти, в полночь 31 декабря — салют"><input type="checkbox" id="nyCount"> Отсчёт до Нового года</label>
-                        <label class="set-toggle" title="Раз в 10–15 минут пролетают сани Деда Мороза с оленями; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз на санях</label>
-                        <label class="set-toggle" title="Раз в 8–12 минут по экрану пробегает снеговик с ёлкой, подарком или санками; клик — конфетти"><input type="checkbox" id="nySnowman"> Бегущий снеговик</label>
-                        <label class="set-toggle" title="Раз в 20–30 минут снеговики сбегаются, кидаются снежками, а потом и в экран. Кликать и печатать не мешают, Esc — прекратить"><input type="checkbox" id="nyFight"> Битва снеговиков</label>
+                        <div class="set-with-play"><label class="set-toggle" title="Раз в 10–15 минут пролетают сани Деда Мороза с оленями; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз на санях</label><button class="set-play" id="nyShowSanta" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
+                        <div class="set-with-play"><label class="set-toggle" title="Раз в 8–12 минут по экрану пробегает снеговик с ёлкой, подарком или санками; клик — конфетти"><input type="checkbox" id="nySnowman"> Бегущий снеговик</label><button class="set-play" id="nyShowSnowman" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
+                        <div class="set-with-play"><label class="set-toggle" title="Раз в 20–30 минут снеговики сбегаются, кидаются снежками, а потом и в экран. Кликать и печатать не мешают, Esc — прекратить"><input type="checkbox" id="nyFight"> Битва снеговиков</label><button class="set-play" id="nyShowFight" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
                         <label class="set-toggle" title="🎄 перед названием вкладки и ёлочка вместо значка"><input type="checkbox" id="nyTab"> Заголовок и значок вкладки</label>
-                    </div>
-                    <div class="set-row">
-                        <span class="set-label" title="Запустить сейчас, не дожидаясь своего времени">Посмотреть</span>
-                        <button class="set-btn" id="nyShowSanta" type="button">Дед Мороз</button>
-                        <button class="set-btn" id="nyShowSnowman" type="button">Снеговик</button>
-                        <button class="set-btn" id="nyShowFight" type="button">Битва снеговиков</button>
                     </div>
                 </div>
 
-                <!-- 🎨 Оформление -->
-                <div class="set-section-title">🎨 Оформление</div>
+                <!-- Оформление -->
+                <div class="set-section-title" data-section="look" data-icon="palette">Оформление</div>
                 <div class="set-group">
                     <div class="set-row">
                         <span class="set-label" title="Выключите, чтобы вернуть прежние эмодзи">Новые иконки</span>
@@ -3302,15 +3310,15 @@ async function init_settings() {
                     <div class="set-row">
                         <span class="set-label">Статус при входе</span>
                         <select id="defaultStatusAfterLogin" class="set-select set-fill">
-                            <option value="Online">🟢 Онлайн</option>
-                            <option value="Busy">🟡 Занят</option>
-                            <option value="Offline">🔴 Офлайн</option>
+                            <option value="Online">Онлайн</option>
+                            <option value="Busy">Занят</option>
+                            <option value="Offline">Офлайн</option>
                         </select>
                     </div>
                 </div>
 
-                <!-- 🧩 Поведение (только ТП) -->
-                <div class="set-section-title onlyfortp">🧩 Поведение</div>
+                <!-- Поведение (только ТП) -->
+                <div class="set-section-title onlyfortp" data-section="behave" data-icon="list">Поведение</div>
                 <div class="set-group onlyfortp">
                     <div class="set-toggles">
                         <label class="set-toggle"><input type="checkbox" id="hidelpmwindow"> Скрыть окно У/П</label>
@@ -3322,11 +3330,11 @@ async function init_settings() {
                     </div>
                 </div>
 
-                <!-- 🏢 Отдел -->
-                <div class="set-section-title">🏢 Отдел</div>
+                <!-- Отдел -->
+                <div class="set-section-title" data-section="dept" data-icon="users">Отдел</div>
                 <div class="set-group">
                     <div class="set-row">
-                        <span class="set-label" style="white-space:normal;line-height:1.25" title="Панель под кнопками тикета и полоса на странице пользователя в CRM. Краткая: КМ, рассрочка, уроки сегодня, задачи Исход / 2ЛТП">🧑‍🎓 Панель ученика: ТП</span>
+                        <span class="set-label" style="white-space:normal;line-height:1.25" title="Панель под кнопками тикета и полоса на странице пользователя в CRM. Краткая: КМ, рассрочка, уроки сегодня, задачи Исход / 2ЛТП">Панель ученика: ТП</span>
                         <select class="set-input" id="afSthModeTP">
                             <option value="tp">Краткая</option>
                             <option value="full">Полная</option>
@@ -3334,7 +3342,7 @@ async function init_settings() {
                         </select>
                     </div>
                     <div class="set-row">
-                        <span class="set-label" style="white-space:normal;line-height:1.25" title="Для КЦ, Prem, Sales. Teachers Care панель не видит">🧑‍🎓 Панель ученика: КЦ / Prem / Sales</span>
+                        <span class="set-label" style="white-space:normal;line-height:1.25" title="Для КЦ, Prem, Sales. Teachers Care панель не видит">Панель ученика: КЦ / Prem / Sales</span>
                         <select class="set-input" id="afSthModeOther">
                             <option value="full">Полная</option>
                             <option value="tp">Краткая</option>
@@ -3342,7 +3350,7 @@ async function init_settings() {
                         </select>
                     </div>
                     <div class="set-row">
-                        <span class="set-label" style="white-space:normal;line-height:1.25" title="Оформление панели «Вспомогательная информация по У» в AutoFAQ и в CRM">🎨 Тема панели ученика</span>
+                        <span class="set-label" style="white-space:normal;line-height:1.25" title="Оформление панели «Вспомогательная информация по У» в AutoFAQ и в CRM">Тема панели ученика</span>
                         <select class="set-input" id="afSthTheme">
                             <option value="dark">Тёмная</option>
                             <option value="light">Светлая</option>
@@ -3361,19 +3369,19 @@ async function init_settings() {
                         <span class="set-label">Тестовые ID</span>
                         <div class="set-test-ids">
                             <input class="set-input" id="test_std" placeholder="Ученик">
-                            <button class="set-btn set-icon" id="setteststd" title="Сохранить ID ученика">💾</button>
+                            <button class="set-btn set-icon" id="setteststd" title="Сохранить ID ученика">${cxIcon('save')}</button>
                             <input class="set-input" id="test_teach" placeholder="Препод">
-                            <button class="set-btn set-icon" id="settestteach" title="Сохранить ID преподавателя">💾</button>
+                            <button class="set-btn set-icon" id="settestteach" title="Сохранить ID преподавателя">${cxIcon('save')}</button>
                         </div>
                     </div>
                 </div>
 
                 <!-- Резервная копия -->
                 <div class="set-footer">
-                    <button class="set-btn" id="savesettingstofile" title="Сохранить все настройки в файл">💾 Экспорт</button>
-                    <label class="set-btn" for="fileinput" title="Загрузить настройки из файла">⤵ Импорт</label>
+                    <button class="set-btn" id="savesettingstofile" title="Сохранить все настройки в файл">${cxIcon('export')} В файл</button>
+                    <label class="set-btn" for="fileinput" title="Загрузить настройки из файла">${cxIcon('import')} Из файла</label>
                     <input type="file" id="fileinput" style="display:none;">
-                    <button class="set-btn" id="chmaf_copy_diag_btn" title="Скопировать диагностический отчёт для поддержки">🩺 Диагностика</button>
+                    <button class="set-btn" id="chmaf_copy_diag_btn" title="Скопировать диагностический отчёт для поддержки">${cxIcon('help')} Диагностика</button>
                 </div>
             </div>
         </div>
@@ -3385,6 +3393,69 @@ async function init_settings() {
     createWindow('AF_Settings', 'winTopSettings', 'winLeftSettings', win_Settings);
     hideWindowOnDoubleClick('AF_Settings');
     hideWindowOnClick('AF_Settings', 'hideMeSettings');
+
+    // Разделы слева, на экране — один. Поиск показывает совпадения сразу из всех разделов
+    (function buildSettingsNav() {
+        const content = document.querySelector('#AF_Settings .set-glass-content');
+        const footer = content.querySelector('.set-footer');
+        const nav = document.createElement('nav');
+        nav.className = 'set-nav';
+        const pages = document.createElement('div');
+        pages.className = 'set-pages';
+
+        content.querySelectorAll('[data-section]').forEach((title) => {
+            const tp = title.classList.contains('onlyfortp') ? ' onlyfortp' : '';
+            const page = document.createElement('section');
+            page.className = `set-page${tp}`;
+            page.dataset.page = title.dataset.section;
+            const group = title.nextElementSibling;
+            page.append(title, group);
+            pages.append(page);
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = `set-nav-btn${tp}`;
+            button.dataset.go = title.dataset.section;
+            button.innerHTML = `${cxIcon(title.dataset.icon)}<span>${title.textContent}</span>`;
+            nav.append(button);
+        });
+        content.prepend(nav, pages);
+        content.after(footer);
+
+        const search = document.getElementById('set-search');
+        const none = document.createElement('div');
+        none.className = 'cx-empty set-none';
+        none.textContent = 'Такой настройки нет';
+        pages.append(none);
+
+        const show = (key) => {
+            search.value = '';
+            filter();
+            nav.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.go === key));
+            pages.querySelectorAll('.set-page').forEach((p) => p.classList.toggle('active', p.dataset.page === key));
+            pages.scrollTop = 0;
+        };
+        const textOf = (el) => `${el.textContent} ${[el, ...el.querySelectorAll('[title]')].map((x) => x.title || '').join(' ')}`.toLowerCase();
+        function filter() {
+            const query = search.value.trim().toLowerCase();
+            pages.classList.toggle('searching', Boolean(query));
+            let found = 0;
+            pages.querySelectorAll('.set-page').forEach((page) => {
+                const whole = query && page.querySelector('.set-section-title').textContent.toLowerCase().includes(query);
+                let here = 0;
+                page.querySelectorAll('.set-row, .set-toggles > *').forEach((el) => {
+                    const hit = !query || whole || textOf(el).includes(query);
+                    el.classList.toggle('set-miss', !hit);
+                    if (hit) here++;
+                });
+                page.classList.toggle('set-miss', Boolean(query) && !here);
+                if (here && getComputedStyle(page).display !== 'none') found++;
+            });
+            none.style.display = query && !found ? 'block' : 'none';
+        }
+        search.addEventListener('input', filter);
+        nav.addEventListener('click', (e) => { const key = e.target.closest('[data-go]')?.dataset.go; if (key) show(key); });
+        show('sound');
+    })();
 
     // Тёмная тема TroubleShooter. Хранится в chrome.storage (а не в localStorage),
     // потому что TroubleShooter — другой сайт и localStorage AutoFAQ ему не виден.
@@ -3654,16 +3725,26 @@ async function init_settings() {
         }
     };
 
+    /** Галочка на кнопке «Сохранить» на две секунды. */
+    const flashSaved = (id) => {
+        const button = document.getElementById(id);
+        button.innerHTML = cxIcon('check');
+        setTimeout(() => { button.innerHTML = cxIcon('save'); }, 2000);
+    };
+
     document.getElementById('sound_test').onclick = function () {
-        const isPlay = this.innerText === '▶';
-        this.innerText = isPlay ? '⏹' : '▶';
-        if (isPlay && typeof audio !== 'undefined' && audio) {
-            audio.play().catch(e => console.error('Audio play error:', e));
-            setTimeout(() => { if (this.innerText === '⏹') this.innerText = '▶'; }, (audio.duration || 2) * 1000);
-        } else if (typeof audio !== 'undefined' && audio) {
+        if (typeof audio === 'undefined' || !audio) return;
+        const stop = () => { this.dataset.playing = ''; this.innerHTML = cxIcon('play'); };
+        if (this.dataset.playing) {
             audio.pause();
             audio.currentTime = 0;
+            stop();
+            return;
         }
+        this.dataset.playing = '1';
+        this.innerHTML = cxIcon('pause');
+        audio.play().catch((e) => { console.error('Audio play error:', e); stop(); });
+        setTimeout(stop, (audio.duration || 2) * 1000);
     };
 
     document.getElementById('sound_save').onclick = () => {
@@ -3672,8 +3753,7 @@ async function init_settings() {
         Settings.set('sound_str', url);
         audio = new Audio(url);
         audio.volume = parseFloat(Settings.get('audiovol'));
-        document.getElementById('sound_save').innerText = '✅';
-        setTimeout(() => document.getElementById('sound_save').innerText = '💾', 2000);
+        flashSaved('sound_save');
     };
 
     if (ui.soundList.length < 3) {
@@ -3693,13 +3773,11 @@ async function init_settings() {
     // --- Save IDs ---
     document.getElementById('setteststd').onclick = () => {
         Settings.set('test_stud', document.getElementById('test_std').value);
-        document.getElementById('setteststd').innerText = '✅';
-        setTimeout(() => document.getElementById('setteststd').innerText = '💾', 2000);
+        flashSaved('setteststd');
     };
     document.getElementById('settestteach').onclick = () => {
         Settings.set('test_teach', document.getElementById('test_teach').value);
-        document.getElementById('settestteach').innerText = '✅';
-        setTimeout(() => document.getElementById('settestteach').innerText = '💾', 2000);
+        flashSaved('settestteach');
     };
 
     // --- Department Switchers ---
@@ -3732,6 +3810,7 @@ async function init_settings() {
     const isPrivateBackupKey = (key) =>
         key === 'token_global' ||
         key === 'ext_id' ||
+        key === 'ipGeoKey' || key === 'ipHistory' || // ключ сервиса и IP клиентов
         key === BACKUP_META_KEY ||
         /token|csrf|session|auth|jwt|passw|secret|cookie/i.test(key) ||
         /^(persist:|SMART_TABLE\.|messageContent\.)/.test(key);

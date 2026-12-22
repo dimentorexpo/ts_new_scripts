@@ -8,17 +8,14 @@ const COMPENSATION_INFO_ID = 'chmaf-compensation-info';
 // Функция для создания окна с информацией о компенсациях
 function createInfoWindow() {
     const infoContent = `
-        <div style="max-width: 800px; width: 100%; font-size: 0.8rem; margin: 5px; min-height: 140px; display: flex;">
-            <div style="flex: 1 1 49%; min-width: 280px;">
-                <p><b>
-                    Компенсации делаются даже, если неполадки были со стороны ученика. Бонусными рублями можем компенсировать при некритичном баге, который не срывает урок и как минимум при третьем обращении по одному и тому же багу либо треду, где вопрос решается, но еще не решен и баг не заведен.
-                </b></p>
-                <p style="color:red">
-                    <b>• Добавь ссылку на баг или ссылку на тред, где передавалось обращение юзера, но еще не заведен баг.</b>
-                </p>
-                <p><b>Вся информация о компенсациях находится <a href="https://confluence.skyeng.tech/pages/viewpage.action?pageId=144871997" target="_blank" rel="noopener">тут</a>.</b></p>
-                <p><b>Если у ученика нет честных оплат, то следует передавать через <a href="https://docs.google.com/forms/d/e/1FAIpQLSdXG9mi6xWtjdWos5-Cki47ZGpJdpATvdEXnNQMgcfQWg6QDA/viewform" target="_blank" rel="noopener">форму</a>.</b></p>
-            </div>
+        <div style="max-width:800px;margin:0 0 14px;padding:12px 16px;border:1px solid #f0d58a;border-radius:10px;background:#fffaeb;color:#3b3420;font-size:14px;line-height:1.5">
+            <p style="margin:0 0 8px;color:#b42318;font-weight:700">Добавьте ссылку на баг. Если баг ещё не заведён, ссылку на тред, куда передали обращение.</p>
+            <ul style="margin:0 0 8px;padding-left:20px">
+                <li>Компенсируем, даже если неполадки были у ученика.</li>
+                <li>Некритичный баг, который не срывает урок: бонусными рублями и не раньше третьего обращения по одному и тому же багу или треду, где вопрос ещё решается, а баг не заведён.</li>
+                <li>У ученика нет честных оплат: передайте через <a href="https://docs.google.com/forms/d/e/1FAIpQLSdXG9mi6xWtjdWos5-Cki47ZGpJdpATvdEXnNQMgcfQWg6QDA/viewform" target="_blank" rel="noopener">форму</a>.</li>
+            </ul>
+            <a href="https://confluence.skyeng.tech/pages/viewpage.action?pageId=144871997" target="_blank" rel="noopener">Все правила компенсаций</a>
         </div>
     `;
 

@@ -1,225 +1,149 @@
+// ============================================================
+// ChMAF — Vimbot: сообщение ученику в чат Vimbox от бота
+// ============================================================
 (function () {
     'use strict';
 
-    const WINDOW_ID = 'AF_Vimbot';
-    const MAX_WAIT_TIME = 5000;
-    const CHECK_INTERVAL = 100;
+    const API = 'https://communications.skyeng.ru/gateway/widget/vimbot';
 
-    function notify(message, type = 'info') {
-        if (typeof createAndShowButton === 'function') {
-            // Тип передаём дальше: раньше ошибки показывались обычным серым сообщением
-            createAndShowButton(message, type);
-        } else {
-            console.log(`[Vimbot] ${message}`);
+    createWindow('AF_Vimbot', 'winTopVimbot', 'winLeftVimbot', `
+        <div class="cx" style="--w:430px">
+            ${cxHead('bot', 'Сообщение в Vimbox', [['clearVimbotMenu', 'clear', 'Очистить']], 'hideVimbot')}
+            <div class="cx-r nw">
+                ${cxField('user', 'id="uIdToVimbot" inputmode="numeric" placeholder="ID получателя"')}
+                <button type="button" class="cx-b" id="vimbot-from-chat" title="Взять ID из открытого чата">Из чата</button>
+            </div>
+            <div class="cx-c" id="chattype" hidden></div>
+            <textarea class="cx-ta" id="textToVimbotSend" style="min-height:110px" placeholder="Текст сообщения"></textarea>
+            <div class="cx-r nw">
+                <span class="cx-m cx-sm cx-g" id="vimbot-len"></span>
+                <button type="button" class="cx-b" id="GetTexttmplt" title="Взять текст из поля ответа">${cxIcon('copy')}Из ответа</button>
+                <button type="button" class="cx-b p" id="sendToVimbotFromCRM">${cxIcon('send')}<span>Отправить</span></button>
+            </div>
+        </div>`);
+    hideWindowOnClick('AF_Vimbot', 'hideVimbot');
+    hideWindowOnDoubleClick('AF_Vimbot');
+
+    const $ = (id) => document.getElementById(id);
+    const win = $('AF_Vimbot');
+    const input = $('uIdToVimbot');
+    const text = $('textToVimbotSend');
+    const guard = cxGuard();
+    let timer = 0;
+    let target = null; // { id, ready: Promise<{ chat: true|false|null, person }> } — всегда про ID, который в поле
+
+    async function request(path, requestOptions) {
+        return (await chmafBgOk({ action: 'getFetchRequest', fetchURL: `${API}${path}`, requestOptions: { credentials: 'include', ...requestOptions } })).fetchansver;
+    }
+
+    /** Есть ли у человека чат поддержки. null — узнать не удалось. */
+    async function hasSupportChat(id) {
+        try {
+            const { data } = JSON.parse(await request(`/users/${id}/channels`, { method: 'GET' }));
+            return Boolean(data?.some?.((item) => item.label === 'Support chat'));
+        } catch (error) {
+            console.warn('[Vimbot] Чат не проверен:', error);
+            return null;
         }
     }
 
-    function initVimbot() {
-        if (typeof createWindow !== 'function') return;
+    function draw(state) {
+        const box = $('chattype');
+        box.hidden = !state;
+        if (!state) return;
+        const { person, chat } = state;
+        const tag = state.loading ? '<span class="cx-t">Проверяю…</span>'
+            : chat ? '<span class="cx-t ok">Чат есть</span>'
+                : chat === false ? '<span class="cx-t bd">Чата нет</span>' : '<span class="cx-t wr">Чат не проверен</span>';
+        box.innerHTML = `<div class="cx-r nw">${cxWho(person?.type)}<b class="cx-el cx-g">${chmafEsc(person?.name || (state.loading ? 'Ищу имя…' : 'Имя не найдено'))}</b>${tag}</div>`;
+    }
 
-        const win_VimbotMenu = `
-        <div class="vimbot-glass">
-            <div class="vimbot-warning-bar chmaf-drag-handle"></div>
-
-            <div class="chmaf-drag-handle" style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 15px; margin-top: 5px;">
-                <div style="display:flex; align-items:center; gap:10px;">
-                    <div class="vimbot-icon-chip">💬</div>
-                    <div>
-                        <div class="vimbot-title">Vimbot</div>
-                        <div class="vimbot-subtitle">Chat Support Integration</div>
-                    </div>
-                </div>
-                <div style="display:flex; gap: 8px;">
-                    <button class="vimbot-btn" id="clearVimbotMenu" title="Очистить всё">🧹</button>
-                    <button class="vimbot-btn vimbot-btn-danger" id="hideVimbot" title="Закрыть">✕</button>
-                </div>
-            </div>
-
-            <input class="vimbot-input" id="uIdToVimbot" placeholder="Введите ID студента" style="text-align: center; margin-bottom: 12px;">
-
-            <div style="display:flex; gap: 8px; margin-bottom: 12px;">
-                <button class="vimbot-btn primary" id="sendToVimbotFromCRM" style="flex: 1;">
-                    <span style="font-size:16px">💬</span> Отправить сообщение
-                </button>
-                <button class="vimbot-btn" id="GetTexttmplt" title="Вставить текст из CRM" style="width: 45px; font-size: 16px;">⤵️</button>
-            </div>
-
-            <div id="chattype" class="vimbot-status"></div>
-
-            <textarea class="vimbot-input" id="textToVimbotSend"
-                style="height: 110px; resize: none; line-height: 1.5;"
-                placeholder="Текст сообщения..."></textarea>
-
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-top: 10px;">
-                <div style="font-size: 10px; letter-spacing: 1px; color: rgba(255,255,255,0.35); text-transform: uppercase;">Vimbot Integration</div>
-                <div class="vimbot-version">v2.0</div>
-            </div>
-        </div>`;
-
-        let wintVimbot = document.getElementById(WINDOW_ID);
-        if (!wintVimbot) {
-            wintVimbot = createWindow(WINDOW_ID, 'winTopVimbot', 'winLeftVimbot', win_VimbotMenu);
-        }
-
-        if (!wintVimbot) return;
-        wintVimbot.style.display = 'none';
-        wintVimbot.style.background = 'transparent';
-        wintVimbot.style.border = 'none';
-
-        const UI = {
-            win: wintVimbot,
-            hideBtn: wintVimbot.querySelector('#hideVimbot'),
-            clearBtn: wintVimbot.querySelector('#clearVimbotMenu'),
-            sendBtn: wintVimbot.querySelector('#sendToVimbotFromCRM'),
-            getTmpltBtn: wintVimbot.querySelector('#GetTexttmplt'),
-            uIdInput: wintVimbot.querySelector('#uIdToVimbot'),
-            textArea: wintVimbot.querySelector('#textToVimbotSend'),
-            chatStatus: wintVimbot.querySelector('#chattype'),
-            idStudentInput: document.getElementById('idstudent'),
-            tmpltInput: document.getElementById('inp'),
-            openUserBtn: document.getElementById('openVimbotWindowsUserinfo'),
-            openWinBtn: document.getElementById('openVimbotWindows')
-        };
-
-        const setStatus = (text, color = '#feca57') => {
-            if (!text) {
-                UI.chatStatus.style.display = 'none';
-                return;
-            }
-            UI.chatStatus.style.display = 'block';
-            UI.chatStatus.textContent = text;
-            UI.chatStatus.style.color = color;
-            UI.chatStatus.style.border = `1px solid ${color}44`;
-        };
-
-        let checkTimeout;
-        let checkRequestId = 0;
-        let chatAvailable = null; // true / false / null — неизвестно
-        const checkChatStatus = (userId) => {
-            if (!userId || userId.length < 4) return;
-            setStatus("🔍 Проверка каналов связи...", "#feca57");
-            chatAvailable = null;
-
-            // Ответ проверки предыдущего ID не должен перетереть статус нового
-            const requestId = ++checkRequestId;
-
-            const fetchURL = `https://communications.skyeng.ru/gateway/widget/vimbot/users/${userId}/channels`;
-            chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL, requestOptions: { method: "GET", credentials: "include" } }, (response) => {
-                if (requestId !== checkRequestId) return;
-                if (!response?.success) return setStatus("❌ Ошибка соединения", "#ff6b6b");
-                try {
-                    const data = JSON.parse(response.fetchansver);
-                    const hasSupport = data.data?.some(item => item.label === "Support chat");
-                    chatAvailable = !!hasSupport;
-                    if (hasSupport) {
-                        setStatus("Чат доступен ✅", "#1dd1a1");
-                    } else {
-                        setStatus("Чат не найден ❌", "#ff6b6b");
-                    }
-                } catch (e) {
-                    setStatus("⚠️ Ошибка данных", "#ff6b6b");
-                }
-            });
-        };
-
-        const sendMessage = async () => {
-            const userId = UI.uIdInput.value.trim();
-            const text = UI.textArea.value.trim();
-
-            if (!userId || userId.length < 4) return notify('Введите ID пользователя', 'error');
-            if (!text) return notify('Введите текст сообщения', 'error');
-            if (chatAvailable === false &&
-                !(await chmafDialog.confirm({
-                    title: 'Нет чата поддержки',
-                    message: 'У пользователя не найден чат поддержки. Всё равно отправить?',
-                    okText: 'Отправить',
-                    danger: true
-                }))) return;
-
-            UI.sendBtn.disabled = true;
-            UI.sendBtn.style.opacity = "0.6";
-            UI.sendBtn.textContent = "Отправка...";
-
-            const fetchURL = `https://communications.skyeng.ru/gateway/widget/vimbot/send/from-bot`;
-            const requestOptions = {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                credentials: "include",
-                body: JSON.stringify({
-                    chatType: "customer_support",
-                    recipientId: Number(userId),
-                    text: text,
-                    attachments: []
-                })
-            };
-
-            chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL, requestOptions }, (response) => {
-                void chrome.runtime.lastError; // гасим «Unchecked runtime.lastError»
-                UI.sendBtn.disabled = false;
-                UI.sendBtn.style.opacity = "1";
-                UI.sendBtn.textContent = "💬 Отправить сообщение";
-                if (response?.success) {
-                    notify('✅ Успешно отправлено!', 'success');
-                    UI.textArea.value = '';
-                } else {
-                    notify('❌ Ошибка при отправке', 'error');
-                }
-            });
-        };
-
-        UI.uIdInput.addEventListener('input', () => {
-            UI.uIdInput.value = UI.uIdInput.value.replace(/\D/g, '');
-            clearTimeout(checkTimeout);
-            if (UI.uIdInput.value.length > 3) {
-                checkTimeout = setTimeout(() => checkChatStatus(UI.uIdInput.value), 800);
-            } else {
-                setStatus(null);
-            }
+    /** Проверяет получателя. Прошлая проверка сбрасывается сразу, поэтому к новому ID не относится. */
+    function check(id) {
+        clearTimeout(timer);
+        const isMine = guard.next();
+        target = null;
+        if (id.length < 4) return draw(null);
+        draw({ loading: true });
+        const ready = Promise.all([hasSupportChat(id), cxPerson(id).catch(() => null)]).then(([chat, person]) => {
+            if (isMine()) draw({ chat, person });
+            return { chat, person };
         });
+        target = { id, ready };
+    }
 
-        UI.getTmpltBtn.addEventListener('click', () => {
-            if (UI.tmpltInput?.value) {
-                UI.textArea.value = UI.tmpltInput.value;
-            } else {
-                notify('Поле шаблона в CRM пустое', 'info');
-            }
-        });
+    async function send() {
+        const id = input.value.trim();
+        const body = text.value.trim();
+        if (id.length < 4) return notify('Введите ID получателя', 'warning');
+        if (!body) return notify('Введите текст сообщения', 'warning');
 
-        UI.clearBtn.addEventListener('click', () => {
-            UI.uIdInput.value = '';
-            UI.textArea.value = '';
-            setStatus(null);
-        });
-
-        UI.sendBtn.addEventListener('click', sendMessage);
-        UI.hideBtn.addEventListener('click', () => UI.win.style.display = 'none');
-
-        if (UI.openWinBtn) UI.openWinBtn.addEventListener('click', () => UI.win.style.display = 'block');
-
-        if (UI.openUserBtn) {
-            UI.openUserBtn.addEventListener('click', () => {
-                const sId = UI.idStudentInput?.value.trim();
-                UI.win.style.display = 'block';
-                if (sId) {
-                    UI.uIdInput.value = sId;
-                    checkChatStatus(sId);
-                } else {
-                    // Раньше без ID в поле услуг кнопка молча ничего не делала
-                    UI.uIdInput.focus();
-                }
+        const button = $('sendToVimbotFromCRM');
+        const label = button.querySelector('span');
+        button.disabled = true;
+        label.textContent = 'Проверяю…';
+        try {
+            if (target?.id !== id) check(id);
+            const { chat, person } = await target.ready;
+            if (input.value.trim() !== id) return; // пока проверяли, ID поменяли
+            if (!chat && !(await chmafDialog.confirm({
+                title: chat === false ? 'Чата поддержки нет' : 'Не удалось проверить чат',
+                message: `Всё равно отправить: ${person?.name || `ID ${id}`}?`,
+                okText: 'Отправить',
+                danger: true
+            }))) return;
+            label.textContent = 'Отправляю…';
+            await request('/send/from-bot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chatType: 'customer_support', recipientId: Number(id), text: body, attachments: [] })
             });
+            notify(`Отправлено: ${person?.name || `ID ${id}`}`, 'success');
+            text.value = '';
+            count();
+        } catch (error) {
+            console.error('[Vimbot] Не отправлено:', error);
+            notify(error.isTimeout ? 'Ответа нет: проверьте чат, прежде чем отправлять ещё раз' : `Не отправлено: ${error.message}`, 'error');
+        } finally {
+            button.disabled = false;
+            label.textContent = 'Отправить';
         }
     }
 
-    let attempts = 0;
-    const intervalId = setInterval(() => {
-        attempts++;
-        if (typeof createWindow === 'function') {
-            clearInterval(intervalId);
-            initVimbot();
-        } else if (attempts * CHECK_INTERVAL > MAX_WAIT_TIME) {
-            clearInterval(intervalId);
-        }
-    }, CHECK_INTERVAL);
+    const count = () => { $('vimbot-len').textContent = text.value ? `Знаков: ${text.value.length}` : ''; };
 
+    function open(id) {
+        win.style.display = 'block';
+        if (id) { input.value = id; check(id); } else input.focus();
+    }
+
+    input.addEventListener('input', () => {
+        input.value = input.value.replace(/\D/g, '');
+        clearTimeout(timer);
+        guard.cancel();
+        target = null;
+        draw(null);
+        if (input.value.length > 3) timer = setTimeout(() => check(input.value), 600);
+    });
+    text.addEventListener('input', count);
+    $('sendToVimbotFromCRM').addEventListener('click', send);
+    $('GetTexttmplt').addEventListener('click', () => {
+        const from = $('inp')?.value;
+        if (!from) return notify('Поле ответа пустое', 'info');
+        text.value = from;
+        count();
+    });
+    $('vimbot-from-chat').addEventListener('click', () => {
+        const { id } = cxChatUser();
+        if (id) open(id); else notify('В открытом чате нет ID клиента', 'warning');
+    });
+    $('clearVimbotMenu').addEventListener('click', () => {
+        input.value = text.value = '';
+        check('');
+        count();
+    });
+    $('openVimbotWindows')?.addEventListener('click', () => {
+        if (cxToggle('AF_Vimbot') && cxAutofill(input, cxChatUser().id)) check(input.value);
+    });
+    $('openVimbotWindowsUserinfo')?.addEventListener('click', () => open($('idstudent')?.value.trim()));
 })();

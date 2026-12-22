@@ -97,10 +97,10 @@
     const WIN_HTML = `
 <div class="comp-panel">
     <div class="comp-header chmaf-drag-handle">
-        <span class="comp-title" title="Компенсация из бюджета ТП, когда у ученика нет честных оплат">🎁 Компенсация · нет честных оплат</span>
+        <span class="comp-title" title="Компенсация из бюджета ТП, когда у ученика нет честных оплат">${cxIcon('pay')} Компенсация · нет честных оплат</span>
         <span class="comp-spacer"></span>
-        <button type="button" class="comp-btn comp-btn-icon" id="compRefresh" title="Проверить вход и обновить варианты">♻</button>
-        <button type="button" class="comp-btn comp-btn-icon" id="hideComp" title="Скрыть" aria-label="Скрыть">✕</button>
+        <button type="button" class="comp-btn comp-btn-icon" id="compRefresh" title="Проверить вход и обновить варианты">${cxIcon('refresh')}</button>
+        <button type="button" class="comp-btn comp-btn-icon" id="hideComp" title="Скрыть" aria-label="Скрыть">${cxIcon('close')}</button>
     </div>
 
     <div class="comp-auth" id="compAuth" data-state="loading">
@@ -113,7 +113,7 @@
         <div class="comp-check-row">
             <span class="comp-label">Проверка честных оплат</span>
             <input id="compCheckId" class="comp-input comp-check-input" inputmode="numeric" autocomplete="off" placeholder="ID ученика">
-            <button type="button" class="comp-btn" id="compCheckBtn">🔎 Проверить</button>
+            <button type="button" class="comp-btn" id="compCheckBtn">${cxIcon('search')} Проверить</button>
         </div>
     </div>
     <div class="comp-check-result" id="compCheckResult" hidden></div>
@@ -133,7 +133,7 @@
         </label>
         <label class="comp-field">
             <span class="comp-label">ID услуги</span>
-            <input id="compService" class="comp-input" inputmode="numeric" autocomplete="off" placeholder="только цифры">
+            <input id="compService" class="comp-input" inputmode="numeric" autocomplete="off" list="compServiceList" placeholder="только цифры">
         </label>
         <label class="comp-field">
             <span class="comp-label">Вид бонуса</span>
@@ -155,8 +155,9 @@
             <input id="compBudget" class="comp-input" inputmode="numeric" autocomplete="off">
         </label>
         <span class="comp-spacer"></span>
-        <button type="button" class="comp-btn" id="compAddLink" title="Вставить ссылку на текущий чат в комментарий">🔗 Ссылка на чат</button>
+        <button type="button" class="comp-btn" id="compAddLink" title="Вставить ссылку на текущий чат в комментарий">${cxIcon('chat')} Ссылка на чат</button>
     </div>
+    <datalist id="compServiceList"></datalist>
     <textarea id="compComment" class="comp-input comp-comment" placeholder="Обращение — ссылка на тред/баг, что произошло: урок списан, преподаватель не вышел…"></textarea>
 
     <div class="comp-actions">
@@ -395,7 +396,7 @@
             btn.classList.add('is-armed');
             btn.textContent = 'Точно отправить?';
             armedKey = payloadKey;
-            toast(`${warnings.map(w => `⚠️ ${w}\n`).join('')}Ученик ${s.student}, услуга ${s.service}: ${s.amount} — ${s.bonus}. ${s.op}. Нажмите «Точно отправить?» для подтверждения.`, warnings.length ? 'warning' : 'info');
+            toast(`${warnings.map(w => `${w}\n`).join('')}Ученик ${s.student}, услуга ${s.service}: ${s.amount} — ${s.bonus}. ${s.op}. Нажмите «Точно отправить?» для подтверждения.`, warnings.length ? 'warning' : 'info');
             confirmTimer = setTimeout(resetConfirm, 5000);
             return;
         }
@@ -494,10 +495,10 @@
             compLastCheck = { id, honest };
             box.dataset.state = honest ? 'honest' : 'nohonest';
             box.innerHTML = `
-                <button type="button" class="comp-check-close" title="Скрыть">✕</button>
+                <button type="button" class="comp-check-close" title="Скрыть">${cxIcon('close')}</button>
                 <div class="comp-check-verdict">${honest
-                    ? '✅ Есть честная оплата — компенсация через эту форму не нужна'
-                    : '⚠️ Нет честных оплат — можно оформлять компенсацию'}</div>
+                    ? 'Есть честная оплата — компенсация через эту форму не нужна'
+                    : 'Нет честных оплат — можно оформлять компенсацию'}</div>
                 <div class="comp-check-grid">
                     <span>Имя</span><span>${esc(d.name || '—')}</span>
                     <span>Тип ученика</span><span>${esc(d.type || '—')}</span>
@@ -571,9 +572,13 @@
                 : 'Число без единиц: «500», а не «500 рублей».';
         });
 
+        $('compStudent').addEventListener('change', compLoadServices);
         $('compAddLink').addEventListener('click', () => {
             const ta = $('compComment');
-            const link = location.href;
+            let chatId = '';
+            try { chatId = getChatId() || ''; } catch { /* чат не выбран */ }
+            if (!chatId) { notify('Сначала откройте чат', 'warning'); ta.focus(); return; }
+            const link = `https://skyeng.autofaq.ai/tickets/assigned/${chatId}`;
             if (!ta.value.includes(link)) ta.value = `Обращение — ${link}\n${ta.value}`.trimEnd() + (ta.value ? '' : '\n');
             ta.focus();
         });
@@ -613,6 +618,39 @@
 
     /* ---------- Точка входа из меню ---------- */
 
+    /* ---------- Ученик и услуга из открытого чата ---------- */
+    let servicesFor = ''; // для какого ученика загружены услуги
+
+    async function compFillFromChat() {
+        cxAutofill($('compStudent'), cxChatUser().studentId);
+        await compLoadServices();
+    }
+
+    /** Рабочие услуги ученика: одна — подставляем сами, несколько — предлагаем списком. */
+    async function compLoadServices() {
+        const id = $('compStudent').value.trim();
+        if (!/^\d{4,}$/.test(id) || id === servicesFor) return;
+        servicesFor = id;
+        const list = $('compServiceList');
+        const service = $('compService');
+        list.replaceChildren();
+        if (service.value && service.value === service.dataset.auto) service.value = ''; // это услуга прошлого ученика
+        try {
+            const response = await chmafBgOk({
+                action: 'getFetchRequest',
+                fetchURL: `https://backend.skyeng.ru/api/persons/${id}/education-services/`,
+                requestOptions: { method: 'GET' }
+            }, 15_000);
+            if ($('compStudent').value.trim() !== id) return; // ученика успели сменить
+            const open = (JSON.parse(response.fetchansver)?.data || []).filter((s) => s?.id && s.stage !== 'lost' && !s.incorrectnessReason);
+            list.replaceChildren(...open.map((s) => new Option(s.serviceTypeKey || '', s.id)));
+            if (open.length === 1) cxAutofill(service, String(open[0].id));
+        } catch (error) {
+            servicesFor = '';
+            console.warn('[Компенсация] Услуги не загрузились:', error);
+        }
+    }
+
     window.getCompensationPress = () => {
         if (!win) build();
 
@@ -626,6 +664,7 @@
         if (!$('compBudget').value) $('compBudget').value = lsGet(COMP_LS.budget) || COMP_FORM.budgetDefault;
         if (!compOptions.department.length) compApplyOptions(null);
         if (compAuthorized !== true) compCheckAuth(false);
+        compFillFromChat();
     };
     console.log('[ChMAF] Компенсация загружена, press-функция:', typeof window.getCompensationPress);
 })();

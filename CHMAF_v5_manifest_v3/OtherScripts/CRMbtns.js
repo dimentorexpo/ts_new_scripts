@@ -1,5 +1,5 @@
 // ============================================================
-// CRM: кнопки 👁️ «Открыть задачу» в списке обращений
+// CRM: кнопки «Открыть задачу» в списке обращений
 // ============================================================
 (function initCrmTaskButtons() {
 	'use strict';
@@ -62,7 +62,7 @@
 		btn.className = 'crm-task-btn';
 		btn.dataset.taskId = String(task.id);
 		btn.title = 'Открыть задачу для просмотра (Ctrl/колесо мыши — в новой вкладке)';
-		btn.textContent = '👁️';
+		btn.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6"/></svg>';
 		btn.setAttribute('role', 'link');
 		btn.setAttribute('tabindex', '0');
 		btn.style.cursor = 'pointer';
@@ -86,7 +86,7 @@
 	 * 1) Если ID задачи виден в тексте строки — точное совпадение.
 	 * 2) Иначе по порядку, НО только если число строк совпадает с числом задач.
 	 * Раньше сопоставление шло только по порядку: при фильтре, пагинации
-	 * или другой сортировке 👁️ открывал ЧУЖУЮ задачу. Лучше без кнопки, чем не та задача.
+	 * или другой сортировке кнопка открывала ЧУЖУЮ задачу. Лучше без кнопки, чем не та задача.
 	 */
 	function decorate(userId) {
 		const groupGrids = Array.from(document.getElementsByTagName('crm-grid')).filter(isGroupGrid);
@@ -117,7 +117,7 @@
 				if (!mismatchWarned) {
 					mismatchWarned = true;
 					console.warn(`[ChMAF:CRM] Строк «Группа»: ${groupGrids.length}, задач: ${tasksData.length}. ` +
-						'Для строк без ID задачи в тексте кнопка 👁️ не добавлена, чтобы не открыть чужую задачу.');
+						'Для строк без ID задачи в тексте кнопка не добавлена, чтобы не открыть чужую задачу.');
 				}
 				return;
 			}

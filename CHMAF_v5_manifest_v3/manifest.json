@@ -1,7 +1,7 @@
 {
 	"manifest_version": 3,
 	"name": "ChMAF",
-	"version": "5.0.211",
+	"version": "5.0.212",
 	"description": "Твой мультитул в работе с чатами",
 	"background": {
 		"service_worker": "bg.js"
@@ -15,6 +15,7 @@
 			"js": [
 				"/autoFAQscripts/Selectors.js",
 				"/autoFAQscripts/utils.js",
+				"/autoFAQscripts/UiKit.js",
 				"/autoFAQscripts/NewYear.js",
 				"/autoFAQscripts/Settings.js",
 				"/autoFAQscripts/AutoRespond.js",
@@ -36,7 +37,6 @@
 				"/autoFAQscripts/Link2Lesson.js",
 				"/autoFAQscripts/Linksdostup.js",
 				"/autoFAQscripts/Marks.js",
-				"/autoFAQscripts/OperatorStatuse.js",
 				"/autoFAQscripts/Statistica.js",
 				"/autoFAQscripts/Smartroom.js",
 				"/autoFAQscripts/TaskCreate.js",
@@ -63,7 +63,8 @@
 				"/CSS/style.css",
 				"/CSS/compensation.css",
 				"/CSS/newyear.css",
-				"/CSS/unified.css"
+				"/CSS/unified.css",
+				"/CSS/uikit.css"
 			],
 			"matches": [
 				"*://skyeng.autofaq.ai/*"

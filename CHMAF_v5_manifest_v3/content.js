@@ -1065,6 +1065,7 @@ function uiTick() {
     ensureMaskButtonsPlacement();
     updateContactPlaceholders();
     updateRecipientLabel();
+    window.afSyncDraft?.();
     applyLoginStatus();
     injectChatCardStyle();
 }

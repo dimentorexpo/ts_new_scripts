@@ -378,14 +378,6 @@ const MODULE_MENU_CONFIG = Object.freeze([
         tp: false
     }),
     Object.freeze({
-        id: 'crmopersstatuses',
-        text: 'Статусы CRM2',
-        icon: 'headset',
-        color: '#60a5fa',
-        fn: () => window.getcrmopersstatusesButtonPress?.(),
-        tp: true
-    }),
-    Object.freeze({
         id: 'butMarks',
         text: 'Оценки',
         icon: 'star',
@@ -1721,56 +1713,54 @@ function addFabButton(
 }
 
 /**
- * Ставит меню слева от кнопки 👺 и выравнивает
- * центры меню и кнопки по вертикали.
+ * Ставит меню слева от панели кнопок, верхом вровень с ней.
+ * Меряем саму панель, а не кнопку: кнопка увеличивается при наведении.
  */
 function positionModuleMenu(menu) {
-    const trigger = document.getElementById('MainMenuBtn');
     const panel = document.getElementById('rightPanel');
 
-    if (!menu || !trigger) return;
-
-    const buttonRect = trigger.getBoundingClientRect();
-    const menuRect = menu.getBoundingClientRect();
+    if (!menu || !panel) return;
 
     const margin = 12;
     const gap = 14;
+    const panelRect = panel.getBoundingClientRect();
+    const setPx = (name, value) =>
+        menu.style.setProperty(name, `${Math.round(value)}px`, 'important');
 
-    const left = Math.max(
-        margin,
-        buttonRect.left - menuRect.width - gap
-    );
+    // На узком экране меню сжимается, а не заезжает на кнопки
+    setPx('max-width', Math.max(200, panelRect.left - gap - margin));
 
-    // Выравниваем по верхнему краю первой кнопки панели
-    let desiredTop = buttonRect.top;
+    const menuRect = menu.getBoundingClientRect();
+    const lowest = Math.max(margin, window.innerHeight - menuRect.height - margin);
 
-    if (panel) {
-        const firstButton = panel.querySelector('.fab-premium');
+    setPx('left', Math.max(margin, panelRect.left - menuRect.width - gap));
+    setPx('top', Math.min(Math.max(margin, panelRect.top), lowest));
+}
 
-        if (firstButton) {
-            desiredTop = firstButton.getBoundingClientRect().top;
+/**
+ * Пока меню открыто, держит его рядом с панелью: она плавно
+ * отъезжает, когда открывают или скрывают историю чатов.
+ */
+function followModuleMenu(menu) {
+    let last = '';
+
+    const step = () => {
+        const panel = document.getElementById('rightPanel');
+
+        if (!panel || !menu.isConnected || menu.style.display === 'none') return;
+
+        const { left, top } = panel.getBoundingClientRect();
+        const now = `${left}|${top}`;
+
+        if (now !== last) {
+            last = now;
+            positionModuleMenu(menu);
         }
-    }
 
-    const top = Math.min(
-        Math.max(margin, desiredTop),
-        Math.max(
-            margin,
-            window.innerHeight - menuRect.height - margin
-        )
-    );
+        requestAnimationFrame(step);
+    };
 
-    menu.style.setProperty(
-        'left',
-        `${Math.round(left)}px`,
-        'important'
-    );
-
-    menu.style.setProperty(
-        'top',
-        `${Math.round(top)}px`,
-        'important'
-    );
+    step();
 }
 
 function closeModuleMenu() {
@@ -2437,7 +2427,7 @@ async function move_again_AF() {
                         'important'
                     );
 
-                    positionModuleMenu(menu);
+                    followModuleMenu(menu);
                 } else {
                     closeModuleMenu();
                 }

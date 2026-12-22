@@ -428,8 +428,15 @@ function toggleAndDeactivateQueries(currentId) {
     });
 }
 
+// Ответы Jira приходят не по порядку: показываем только на последний поиск или страницу
+let jiraRequestId = 0;
+// «iOS» и «Android» сами подставляют слово поиска. Своё, набранное руками, не стираем
+let jiraAutoText = '';
+
 function showelemonpages() {
-    document.getElementById('testJira').value = "";
+    const field = document.getElementById('testJira');
+    if (field.value === jiraAutoText) field.value = '';
+    jiraAutoText = '';
     document.getElementById('fields_jira_search').style.display = "";
     document.getElementById('issuetable').style.display = "";
     document.getElementById('foundIssuesAmount').style.display = "";
@@ -746,7 +753,12 @@ function addRefreshIssueOnClickEvent(refreshissuesarr, issueIds) {
 
 function getJiraTask(requestOptions) {
     const fetchURL = 'https://jira.skyeng.link/rest/issueNav/1/issueTable';
+    const requestId = ++jiraRequestId;
+    document.getElementById('foundIssuesAmount').textContent = '';
+    document.getElementById('issuetable').innerHTML = chmafSkeletons(6, { dot: true });
     chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL, requestOptions }, tasksresponse => {
+        const runtimeError = chrome.runtime.lastError?.message;
+        if (requestId !== jiraRequestId) return;
         if (tasksresponse?.success) {
             // Jira может вернуть HTML (страница логина/502): без try/catch
             // JSON.parse ронял обработчик и оставлял таблицу пустой навсегда.
@@ -794,7 +806,7 @@ function getJiraTask(requestOptions) {
 
             switchJiraPages();
         } else {
-            createAndShowButton('Не удалось получить задачи: ' + (tasksresponse?.error || chrome.runtime.lastError?.message || 'неизвестная ошибка'), 'error');
+            document.getElementById('issuetable').innerHTML = `<div class="jiras-empty">Не удалось получить задачи: ${jiraEsc(tasksresponse?.error || runtimeError || 'неизвестная ошибка')}</div>`;
         }
     });
 }
@@ -815,7 +827,9 @@ function switchJiraPages() {
 
                 const requestOptions = optionsforfetch(requesttojiratext, page.getAttribute('value'));
 
+                const requestId = ++jiraRequestId;
                 chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL, requestOptions }, response => {
+                    if (requestId !== jiraRequestId) return;
                     if (response?.success) {
                         // Ответ может быть HTML (логин/502) — снимаем скелетон
                         // и показываем понятное сообщение вместо вечной загрузки.
@@ -875,6 +889,7 @@ function ClearPages() {
 }
 
 document.getElementById('ClearJiraData').addEventListener('click', () => {
+    jiraRequestId++;
     document.getElementById('testJira').value = '';
     document.getElementById('issuetable').innerHTML = '';
     document.getElementById('foundIssuesAmount').innerText = '';
@@ -1015,7 +1030,7 @@ function getJiraOpenFormPress() {
                     const getJiraTasks = document.getElementById('getJiraTasks');
 
                     if (testJira) {
-                        testJira.value = btn.val();
+                        testJira.value = jiraAutoText = btn.val();
                     }
 
                     getJiraTasks?.click();

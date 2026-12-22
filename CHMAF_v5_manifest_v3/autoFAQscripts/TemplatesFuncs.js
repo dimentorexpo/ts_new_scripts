@@ -447,7 +447,10 @@ function newTags(tagName, chatId = getChatId()) {
         tplLog('newTags: нет чата или тегов', { chatId, tagName });
         return Promise.resolve(false);
     }
-    return setChatPayload(chatId, [{ name: 'tags', value: tags }], 'Теги не поставлены');
+    return setChatPayload(chatId, [{ name: 'tags', value: tags }], 'Теги не поставлены').then((ok) => {
+        if (ok) quickTagsSet.set(chatId, new Set(tags)); // новые теги заменяют прежние
+        return ok;
+    });
 }
 
 /** Красная плашка «идёт урок» на активной карточке чата. */
@@ -893,8 +896,15 @@ function ConvAudio(triger) {
 // ============================================================
 // Быстрые теги в чате
 // ============================================================
-const QUICK_TAG_BASE_STYLE = 'float:left;margin-right:5px;margin-top:10px;cursor:pointer;';
-
+const QUICK_TAGS_CSS = `
+#quickTagsdiv { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+#quickTagsdiv button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border: 1px solid; border-color: color-mix(in srgb, var(--qt) 40%, transparent); border-radius: 99px; background: color-mix(in srgb, var(--qt) 9%, transparent); color: var(--qt); font-size: 12px; font-weight: 600; line-height: 1.4; cursor: pointer; transition: background-color .15s; }
+#quickTagsdiv button:hover { background: color-mix(in srgb, var(--qt) 22%, transparent); }
+#quickTagsdiv button:focus-visible { outline: 2px solid #4268c9; outline-offset: 1px; }
+#quickTagsdiv button[aria-pressed="true"] { background: #15803d; border-color: #15803d; color: #fff; }
+#quickTagsdiv button[aria-pressed="true"]::before { content: '✓'; }`;
+// Какие теги расширение поставило в чатах: в карточке AutoFAQ они появляются не сразу
+const quickTagsSet = new Map(); // chatId → Set(тегов)
 const QUICK_TAG_BUTTONS = [
     { id: 'continue_chat_button', label: 'Дубль', tag: 'double' },
     { id: 'refuse', label: 'Отказ', tag: 'refusal_of_help' },
@@ -911,8 +921,21 @@ const QUICK_TAG_BUTTONS = [
     { id: 'UNO', label: 'У НО', comment: 'Крит Н.О. У', color: '#c92e52' }
 ];
 
+/** Отмечает теги, которые в чате уже стоят: по тексту поля тегов и по тому, что поставили сами. */
+function markQuickTags(iframeDoc) {
+    const field = [...iframeDoc.querySelectorAll('[class*="conversation-payload-form_fieldsList"] div[class*="List_ListWrapper"]')]
+        .find((el) => !el.querySelector('div[class*="List_ListWrapper"]') && el.textContent.includes('Выбор тегов'));
+    const text = field?.textContent || '';
+    const own = quickTagsSet.get(getChatId());
+    iframeDoc.querySelectorAll('#quickTagsdiv [data-tag]').forEach((btn) => {
+        const { tag } = btn.dataset;
+        const on = new RegExp(`(^|[^a-z_0-9])${tag}([^a-z_0-9]|$)`, 'i').test(text) || Boolean(own?.has(tag));
+        if (btn.getAttribute('aria-pressed') !== String(on)) btn.setAttribute('aria-pressed', String(on));
+    });
+}
+
 function showTaggs(iframeDoc) {
-    if (iframeDoc.getElementById('quickTagsdiv')) return;
+    if (iframeDoc.getElementById('quickTagsdiv')) { markQuickTags(iframeDoc); return; }
 
     const fieldToTags = iframeDoc.querySelectorAll('[class^="conversation-payload-form"]')[0];
     if (!fieldToTags) {
@@ -932,32 +955,30 @@ function showTaggs(iframeDoc) {
     quickTagsDiv.id = 'quickTagsdiv';
     host.append(quickTagsDiv);
 
-    for (const cfg of QUICK_TAG_BUTTONS) {
-        const btn = iframeDoc.createElement('span');
-        btn.id = cfg.id;
-
-        const accentStyle = cfg.color
-            ? `color:${cfg.color};cursor:pointer;font-weight:700;`
-            : 'color:black;cursor:pointer;';
-        btn.innerHTML = `<a style="${QUICK_TAG_BASE_STYLE}${accentStyle}">${cfg.label}</a>`;
-
-        if (cfg.tag) btn.setAttribute('data-tagname', cfg.tag);
-        if (cfg.comment) btn.setAttribute('comment-text', cfg.comment);
-        quickTagsDiv.append(btn);
-
-        btn.addEventListener('click', function () {
-            const tagName = this.getAttribute('data-tagname');
-            const comment = this.getAttribute('comment-text');
-
-            // События обрабатываются в основном документе (слушатели внизу файла)
-            if (tagName) {
-                window.dispatchEvent(new CustomEvent('callNewTaggg', { detail: { tagName } }));
-            }
-            if (comment) {
-                window.dispatchEvent(new CustomEvent('CallNewComment', { detail: { comment } }));
-            }
-        });
+    if (!iframeDoc.getElementById('chmaf-quick-tags-css')) {
+        const style = iframeDoc.createElement('style');
+        style.id = 'chmaf-quick-tags-css';
+        style.textContent = QUICK_TAGS_CSS;
+        iframeDoc.head.append(style);
     }
+    // На светлой теме тёмный текст, на тёмной — светлый
+    const [r, g, b] = (iframeDoc.defaultView.getComputedStyle(host).color.match(/\d+/g) || [0, 0, 0]).map(Number);
+    const plain = r + g + b > 380 ? '#cbd5e1' : '#334155';
+    for (const cfg of QUICK_TAG_BUTTONS) {
+        const btn = iframeDoc.createElement('button');
+        btn.type = 'button';
+        btn.id = cfg.id;
+        btn.textContent = cfg.label;
+        btn.title = cfg.tag ? `Поставить тег ${cfg.tag.trim()}` : `Оставить заметку «${cfg.comment}»`;
+        btn.style.setProperty('--qt', cfg.color || plain);
+        if (cfg.tag) btn.dataset.tag = cfg.tag.trim();
+        btn.addEventListener('click', () => {
+            if (cfg.tag) window.dispatchEvent(new CustomEvent('callNewTaggg', { detail: { tagName: cfg.tag } }));
+            if (cfg.comment) window.dispatchEvent(new CustomEvent('CallNewComment', { detail: { comment: cfg.comment } }));
+        });
+        quickTagsDiv.append(btn);
+    }
+    markQuickTags(iframeDoc);
 }
 
 // ============================================================
@@ -1701,7 +1722,11 @@ async function sendAnswer(txt, flag = 1, ctx = makeSendContext()) {
 // ============================================================
 // Мост событий из iframe (быстрые теги)
 // ============================================================
-window.addEventListener('callNewTaggg', (event) => newTaggg(event.detail.tagName));
+window.addEventListener('callNewTaggg', async (event) => {
+    const chatId = getChatId();
+    const { tagName } = event.detail;
+    if (await newTaggg(tagName)) quickTagsSet.set(chatId, new Set([tagName.trim()])); // тег заменяет прежние
+});
 window.addEventListener('CallNewComment', (event) => sendCommentQuiet(event.detail.comment));
 
 // Явные экспорты в window (content.js вызывает их через window.*)
