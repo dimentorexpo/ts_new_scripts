@@ -356,17 +356,9 @@ document.getElementById('ngu-input-id')?.addEventListener('keydown', (e) => {
 });
 
 // === API ===
-const fetchViaBackground = (payload) => new Promise((resolve) => {
-    try {
-        chrome.runtime.sendMessage(payload, (response) => {
-            const lastError = chrome.runtime.lastError;
-            if (lastError) resolve({ success: false, error: lastError.message });
-            else resolve(response);
-        });
-    } catch (e) {
-        resolve({ success: false, error: e.message });
-    }
-});
+// Ошибка связи возвращается так же, как ошибка запроса: { success: false, error }
+const fetchViaBackground = (payload) => chmafBg(payload)
+    .catch((error) => ({ success: false, error: error.message }));
 
 // Счётчик запросов: устаревший ответ конкурентного клика «Найти» не перетирает свежий
 let nguRequestId = 0;
@@ -381,11 +373,7 @@ const nguFormatDate = (value) => {
 };
 
 // Экранирование данных API перед вставкой в innerHTML
-const nguEsc = (s) => String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+const nguEsc = chmafEsc;
 
 document.getElementById('ngu-get-btn')?.addEventListener('click', async function () {
     const container = document.getElementById('ngu-results');

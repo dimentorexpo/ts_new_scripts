@@ -26,8 +26,8 @@
         { id: 'freshQuery', icon: '🍀', label: 'Свежие', jql: (t) => `issuetype in (Bug, Task) AND status != closed AND Reports >= 0${textClause(t)} ORDER BY Created` },
         { id: 'ZBPQuery', icon: '🙅', label: 'Zero Bug', jql: (t) => `issuetype in (Bug, Task) AND status = closed AND resolution in ("Won't Fix", "Won't Do") AND Reports >= 0 AND created >= 2022-01-01${textClause(t)} ORDER BY updated` },
         { id: 'PSquery', icon: '🧩', label: 'PS', jql: (t) => `project = PS${textClause(t)} ORDER BY Created` },
-        { id: 'getiosbugs', icon: '🍏', label: 'iOS', fixedText: 'ios', jql: (t) => `issuetype in (Bug, Task) AND status != closed AND Reports > 0${textClause(t)} ORDER BY updated` },
-        { id: 'getandroidbugs', icon: '🤖', label: 'Android', fixedText: 'android', jql: (t) => `issuetype in (Bug, Task) AND status != closed AND Reports > 0${textClause(t)} ORDER BY updated` },
+        { id: 'getiosbugs', icon: '🍏', label: 'iOS', runNow: true, jql: (t) => `issuetype in (Bug, Task) AND status != closed AND Reports > 0${textClause('ios')}${textClause(t)} ORDER BY updated` },
+        { id: 'getandroidbugs', icon: '🤖', label: 'Android', runNow: true, jql: (t) => `issuetype in (Bug, Task) AND status != closed AND Reports > 0${textClause('android')}${textClause(t)} ORDER BY updated` },
         { id: 'customQuery', icon: '📝', label: 'Свой JQL', custom: true },
         { id: 'favouriteBugs', icon: '★', label: 'Избранное', favourites: true }
     ];
@@ -277,7 +277,6 @@
         if (preset.custom) {
             els.jql.value = localStorage.getItem('customquery') || '';
         } else {
-            if (preset.fixedText) els.text.value = preset.fixedText;
             els.jql.value = currentJql();
         }
         if (run) search(0);
@@ -417,16 +416,29 @@
         }
     }
 
-    /** Support Tab +1: читаем текущее значение и токен, затем сохраняем поле. */
-    async function increaseSupportTab(issueId) {
-        const page = await crmRequest(`${JIRA}/secure/AjaxIssueEditAction!default.jspa?decorator=none&issueId=${encodeURIComponent(issueId)}`, { method: 'GET', credentials: 'include' });
-        const tokenMatch = page.match(/"atl_token":"([^"]+)"/);
-        if (!tokenMatch) throw new Error('нет токена — войдите в Jira');
-        let token = tokenMatch[1];
-        try { token = JSON.parse(`"${token}"`); } catch (_) { /* уже чистая строка */ }
+    const SUPPORT_FIELD = 'customfield_15410';
 
-        const countMatch = page.match(/customfield_15410.*?value=.*?(\d+)/);
-        const next = (countMatch ? parseInt(countMatch[1], 10) : 0) + 1;
+    /** Форма правки задачи: { value, token }. Поле не нашлось или в нём не число — ошибка, записывать нельзя. */
+    async function readSupportTab(issueId) {
+        const form = await crmRequestJson(`${JIRA}/secure/AjaxIssueEditAction!default.jspa?decorator=none&issueId=${encodeURIComponent(issueId)}`, { method: 'GET', credentials: 'include' })
+            .catch((e) => { throw e.status ? e : new Error('Jira не отдала форму — проверьте вход'); });
+
+        const field = (Array.isArray(form.fields) ? form.fields : []).find((x) => x && x.id === SUPPORT_FIELD);
+        const doc = new DOMParser().parseFromString(String((field && field.editHtml) || ''), 'text/html');
+        const input = doc.getElementById(SUPPORT_FIELD) || doc.querySelector(`[name="${SUPPORT_FIELD}"]`);
+        if (!input) throw new Error('поле Support Tab не найдено, значение не менялось');
+        if (!form.atl_token) throw new Error('нет токена — войдите в Jira');
+
+        const raw = (input.getAttribute('value') || '').replace(/\s/g, '');
+        const number = /^(\d+)(?:[.,]0+)?$/.exec(raw);
+        if (raw && !number) throw new Error(`в поле Support Tab не число («${raw}»), значение не менялось`);
+        return { value: number ? Number(number[1]) : 0, token: form.atl_token };
+    }
+
+    /** Support Tab +1: читаем поле, сохраняем и перечитываем — успех только если Jira действительно записала. */
+    async function increaseSupportTab(issueId) {
+        const { value, token } = await readSupportTab(issueId);
+        const next = value + 1;
 
         await crmRequest(`${JIRA}/secure/AjaxIssueAction.jspa?decorator=none`, {
             method: 'POST',
@@ -436,15 +448,18 @@
                 'x-sitemesh-off': 'true'
             },
             body: new URLSearchParams({
-                customfield_15410: String(next),
+                [SUPPORT_FIELD]: String(next),
                 issueId: String(issueId),
                 atl_token: token,
                 singleFieldEdit: 'true',
-                fieldsToForcePresent: 'customfield_15410'
+                fieldsToForcePresent: SUPPORT_FIELD
             }).toString(),
             credentials: 'include'
         });
-        return next;
+
+        const saved = (await readSupportTab(issueId)).value;
+        if (saved < next) throw new Error(`Jira не сохранила значение (сейчас ${saved})`);
+        return saved;
     }
 
     async function onRowAction(e) {
@@ -498,7 +513,7 @@
         const btn = e.target.closest('button');
         if (!btn) return;
         const preset = presetById.get(btn.id);
-        selectPreset(btn.id, { run: !!(preset && preset.fixedText) });
+        selectPreset(btn.id, { run: !!(preset && preset.runNow) });
     });
 
     els.text.addEventListener('input', () => {

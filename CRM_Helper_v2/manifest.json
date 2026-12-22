@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "CRMHelper",
-    "version": "2.0.51",
+    "version": "2.0.52",
     "description": "Твой мультитул в работе с обращениями",
     "background": {
         "service_worker": "bg.js"
@@ -43,7 +43,8 @@
                 "/Modules/Templates.js"
             ],
             "css": [
-                "/CSS/styles.css"
+                "/CSS/styles.css",
+                "/CSS/student-helper.css"
             ],
             "matches": [
                 "*://crm2.skyeng.ru/*"
@@ -62,6 +63,9 @@
         },
         {
             "js": [
+                "/Modules/TroubleshooterUsers.js",
+                "/Modules/TroubleshooterTheme.js",
+                "/Modules/TroubleshooterStats.js",
                 "/Modules/Troubleshooter.js"
             ],
             "matches": [
@@ -98,6 +102,14 @@
             "matches": [
                 "*://video-trouble-shooter.skyeng.ru/*"
             ]
+        },
+        {
+            "resources": [
+                "Sounds/*"
+            ],
+            "matches": [
+                "*://crm2.skyeng.ru/*"
+            ]
         }
     ],
     "permissions": [
@@ -106,13 +118,11 @@
     ],
     "host_permissions": [
         "https://*.skyeng.ru/*",
-        "https://skyeng.autofaq.ai/*",
-        "https://jira.skyeng.tech/*",
         "https://jira.skyeng.link/*",
         "https://mm-time.skyeng.tech/*",
         "https://confluence.skyeng.link/*",
         "https://confluence.skyeng.tech/*",
-        "https://*.datsy.ru/*",
         "https://docs.google.com/forms/*"
-    ]
+    ],
+    "minimum_chrome_version": "103"
 }

@@ -147,11 +147,14 @@
 
         crmSetBusy(btn, true);
         try {
-            await crmRequest(FORM_URL, {
+            const res = await crmRequestFull(FORM_URL, {
                 method: 'POST',
                 headers: { 'content-type': 'application/x-www-form-urlencoded' },
                 body
             });
+            if (crmIsLoginPage(res)) throw new Error('Google просит войти в аккаунт');
+            // Форма вернулась вместо подтверждения — ответ не принят.
+            if (/<form[^>]+action="[^"]*formResponse/i.test(res.text)) throw new Error('Google-форма не приняла ответ');
             crmToast('Пожелание записано в документ Smartroom', 'success', { title: 'Smartroom' });
             clearForm();
             crmHideWindow(win);

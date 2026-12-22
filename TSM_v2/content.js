@@ -59,6 +59,22 @@ document.querySelectorAll = (selector) => {
     return found.length || !tsmSpecificSelector.test(selector) ? found : tsmShadowRoot.querySelectorAll(selector);
 };
 
+/* Свои элементы модули ищут ТОЛЬКО внутри TSM: одинаковый id на странице Skyeng
+   (mainmenu, addChat…) больше не может перехватить нашу кнопку. Подмена document.* выше
+   остаётся лишь для совместимости — в новом коде используйте эти функции. */
+const tsmById = (id) => tsmShadowRoot.getElementById(id);
+const tsmQuery = (selector) => tsmShadowRoot.querySelector(selector);
+const tsmQueryAll = (selector) => tsmShadowRoot.querySelectorAll(selector);
+
+/* Набор текста в окнах TSM не должен задевать горячие клавиши страницы.
+   Escape и сочетания с Alt/Ctrl/Meta пропускаем: на них завязаны и TSM, и браузер. */
+["keydown", "keypress", "keyup"].forEach((type) => {
+    tsmShadowHost.addEventListener(type, (event) => {
+        if (event.key === "Escape" || event.altKey || event.ctrlKey || event.metaKey) return;
+        event.stopPropagation();
+    });
+});
+
 /* Фокус внутри shadow-retarget'ится на хост — для диалогов нужен настоящий элемент */
 function tsmActiveElement() {
     let active = document.activeElement;
@@ -76,6 +92,15 @@ function escapeHTML(str) {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#039;");
+}
+
+/* 1 ученик, 2 ученика, 5 учеников */
+function tsmPlural(count, one, few, many) {
+    const n = Math.abs(count) % 100;
+    const n1 = n % 10;
+    if (n > 10 && n < 20) return many;
+    if (n1 === 1) return one;
+    return n1 >= 2 && n1 <= 4 ? few : many;
 }
 
 /* ---------- Иконки ---------- */
@@ -115,6 +140,8 @@ const TSM_ICONS = {
     "package": ["amber", '<path class="fs" d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline class="a" points="3.27 6.96 12 12.01 20.73 6.96"/><line class="a" x1="12" y1="22.08" x2="12" y2="12"/>'],
     "tool": ["teal", '<path class="fs" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>'],
     "arrow-left": ["blue", '<line x1="19" y1="12" x2="5" y2="12"/><polyline class="a" points="12 19 5 12 12 5"/>'],
+    "eraser": ["blue", '<path class="fs" d="M8.5 20l-5-5a2 2 0 0 1 0-2.8l8.7-8.7a2 2 0 0 1 2.8 0l5.5 5.5a2 2 0 0 1 0 2.8L12.3 20z"/><line class="a" x1="8" y1="8" x2="16" y2="16"/><line class="a" x1="8" y1="20" x2="21" y2="20"/>'],
+    "stop": ["red", '<rect class="fs" x="5" y="5" width="14" height="14" rx="2.5"/>'],
     "pause": ["amber", '<rect class="fs" x="6" y="4" width="4" height="16" rx="1"/><rect class="fs" x="14" y="4" width="4" height="16" rx="1"/>'],
     "play": ["green", '<polygon class="fs" points="5 3 19 12 5 21 5 3"/>'],
     "check-circle": ["green", '<circle class="fs" cx="12" cy="12" r="10"/><polyline class="a" points="16.5 9 10.5 15 7.5 12"/>'],
@@ -276,7 +303,7 @@ async function copyWithNotify(text, label = "Скопировано") {
 /* FIX: раньше все тосты висели в одной точке и перекрывали друг друга.
    Теперь они складываются в стопку снизу справа. */
 function getToastStack() {
-    let stack = document.getElementById("tsm-toast-stack");
+    let stack = tsmById("tsm-toast-stack");
     if (!stack) {
         stack = document.createElement("div");
         stack.id = "tsm-toast-stack";
@@ -495,9 +522,15 @@ function tsmConfirm({ title = "", message = "", okText = "OK", cancelText = "О�
                 close(false);
             } else if (event.key === "Tab") {
                 cycleDialogFocus(event, overlay);
-            } else if (event.key === "Enter" && tsmActiveElement() !== cancelBtn) {
-                event.preventDefault();
-                close(true);
+            } else if (event.key === "Enter") {
+                /* Enter срабатывает только на кнопке в фокусе (нативный клик). Если фокус ушёл
+                   с кнопок — например, кликнули по тексту диалога, — возвращаем его, но ничего не
+                   подтверждаем. Удержание Enter с кнопки, открывшей диалог, тоже не считается. */
+                const active = tsmActiveElement();
+                if (event.repeat || (active !== okBtn && active !== cancelBtn)) {
+                    event.preventDefault();
+                    if (active !== okBtn && active !== cancelBtn) (danger ? cancelBtn : okBtn).focus();
+                }
             }
         };
 
@@ -512,7 +545,7 @@ function tsmConfirm({ title = "", message = "", okText = "OK", cancelText = "О�
     });
 }
 
-function tsmPrompt({ title = "", message = "", value = "", placeholder = "", okText = "OK", cancelText = "Отмена", multiline = false, danger = false } = {}) {
+function tsmPrompt({ title = "", message = "", value = "", placeholder = "", okText = "OK", cancelText = "Отмена", multiline = false, danger = false, minLength = 0 } = {}) {
     return new Promise((resolve) => {
         const opener = tsmActiveElement();
         const overlay = buildTsmDialog({ title, message, okText, cancelText, inputMode: multiline ? "multiline" : "text" });
@@ -537,7 +570,22 @@ function tsmPrompt({ title = "", message = "", value = "", placeholder = "", okT
                 cycleDialogFocus(event, overlay);
             }
         };
-        const submit = () => close(input.value);
+        const submit = () => {
+            /* Слишком короткий текст не отправляем и не теряем: диалог остаётся открытым */
+            if (input.value.trim().length < minLength) {
+                let error = overlay.querySelector(".tsm-dialog-error");
+                if (!error) {
+                    error = document.createElement("div");
+                    error.className = "tsm-dialog-error";
+                    error.setAttribute("role", "alert");
+                    input.after(error);
+                }
+                error.textContent = `Слишком короткий текст — нужно не меньше ${minLength} символов`;
+                input.focus();
+                return;
+            }
+            close(input.value);
+        };
 
         okBtn.onclick = submit;
         cancelBtn.onclick = () => close(null);
@@ -587,12 +635,15 @@ function keepInViewport(win) {
 
 /* Синхронизация расположения окон через chrome.storage.local (с памятью и fallback в localStorage) */
 const tsmWindowPositionsCache = {};
+let tsmResolveSettings;
+/* Готово, когда прочитан chrome.storage: до этого доступны только значения из localStorage */
+const tsmSettingsReady = new Promise((resolve) => { tsmResolveSettings = resolve; });
 
 if (chrome?.storage?.local) {
     chrome.storage.local.get(null, (items) => {
         if (!chrome.runtime.lastError && items) {
             Object.assign(tsmWindowPositionsCache, items);
-            document.querySelectorAll(".tsm-window").forEach((win) => {
+            tsmQueryAll(".tsm-window").forEach((win) => {
                 if (win._tsmTopKey && win._tsmLeftKey) {
                     const top = parseInt(tsmWindowPositionsCache[win._tsmTopKey], 10);
                     const left = parseInt(tsmWindowPositionsCache[win._tsmLeftKey], 10);
@@ -604,7 +655,28 @@ if (chrome?.storage?.local) {
                 }
             });
         }
+        tsmResolveSettings();
     });
+    /* Настройка, изменённая в другой вкладке, сразу действует и здесь */
+    chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area !== "local") return;
+        for (const [key, change] of Object.entries(changes)) tsmWindowPositionsCache[key] = change.newValue;
+    });
+} else {
+    tsmResolveSettings();
+}
+
+/* Настройки интерфейса — общие для всех сайтов Skyeng (раньше запоминались на каждом отдельно).
+   Старое значение из localStorage подхватывается, пока общее не задано. */
+function tsmGetSetting(key, defaultVal = null) {
+    if (tsmWindowPositionsCache[key] != null) return String(tsmWindowPositionsCache[key]);
+    try { return localStorage.getItem(key) ?? defaultVal; } catch { return defaultVal; }
+}
+
+function tsmSetSetting(key, value) {
+    tsmWindowPositionsCache[key] = String(value);
+    try { localStorage.setItem(key, String(value)); } catch { /* localStorage недоступен */ }
+    if (chrome?.storage?.local) chrome.storage.local.set({ [key]: String(value) }, () => void chrome.runtime.lastError);
 }
 
 function getWindowCoord(key, defaultVal) {
@@ -688,11 +760,21 @@ function createTSMWindow(id, topKey, leftKey, content) {
 }
 
 window.addEventListener("resize", () => {
-    document.querySelectorAll(".tsm-window").forEach(keepInViewport);
+    tsmQueryAll(".tsm-window").forEach(keepInViewport);
 });
+
+function isTopTSMWindow(win) {
+    const z = (el) => parseInt(window.getComputedStyle(el).zIndex, 10) || 0;
+    return !Array.from(tsmQueryAll(".tsm-window")).some((other) => other !== win && other.style.display !== "none" && z(other) > z(win));
+}
 
 /* Переключение видимости окна: возвращает true, если окно стало видимым */
 function toggleTSMWindow(win, forceShow) {
+    /* Открытое, но перекрытое другим окно не прячем, а поднимаем наверх */
+    if (forceShow === undefined && win.style.display !== "none" && !isTopTSMWindow(win)) {
+        bringToFront(win);
+        return false;
+    }
     const show = forceShow ?? win.style.display === "none";
     win.style.display = show ? "" : "none";
     return show;
@@ -748,9 +830,9 @@ function makeDraggable(windowEl, handleEl = windowEl) {
 
 /* Закрытие верхнего активного окна TSM по Escape */
 function closeTopTSMWindow() {
-    if (document.querySelector(".tsm-dialog-overlay")) return false;
+    if (tsmQuery(".tsm-dialog-overlay")) return false;
 
-    const visibleWindows = Array.from(document.querySelectorAll(".tsm-window"))
+    const visibleWindows = Array.from(tsmQueryAll(".tsm-window"))
         .filter((win) => win.style.display !== "none" && (win.offsetWidth > 0 || win.offsetHeight > 0));
 
     if (!visibleWindows.length) return false;
@@ -772,7 +854,7 @@ function closeTopTSMWindow() {
 }
 
 document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !document.querySelector(".tsm-dialog-overlay")) {
+    if (event.key === "Escape" && !tsmQuery(".tsm-dialog-overlay")) {
         if (closeTopTSMWindow()) {
             event.stopPropagation();
         }
@@ -802,6 +884,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             createNotify(message.text, message.type === "error" ? "error" : "message");
             break;
 
+        /* Клик по иконке расширения */
+        case "toggleMenu":
+            if (typeof openMainMenu !== "function") {
+                createNotify("Меню TSM доступно в личных кабинетах: vimbox, teachers, student, ttc. Здесь работает контекстное меню по правой кнопке мыши");
+            } else if (wintAddMenu.style.display === "none") {
+                openMainMenu();
+            } else {
+                closeMainMenu();
+            }
+            break;
+
         case "CallMMComment":
             if (SERVICE_HOSTS.includes(location.host)) handleMMComment(message.Chatid);
             break;
@@ -829,7 +922,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     title: "🆘 #dev-disaster",
                     message: "Опишите проблему: что не работает, у кого и с какого времени.",
                     okText: "Отправить",
-                    multiline: true
+                    multiline: true,
+                    minLength: 4
                 });
                 sendResponse({ confirmed: typeof textmsg === "string", textmsg });
             })();
@@ -841,7 +935,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     title: "💬 Сообщение в #techsupport",
                     message: "Текст будет отправлен вместе со ссылкой на задачу.",
                     okText: "Отправить",
-                    multiline: true
+                    multiline: true,
+                    minLength: 4
                 });
                 sendResponse({
                     textmsg,

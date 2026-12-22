@@ -15,6 +15,13 @@ const win_studentsSkysmart = `
         <select id="listofsubjects" class="tsm-select" title="Раздел"><option value="all">Все разделы</option></select>
         <button type="button" class="tsm-btn" id="actualizestudreportkids" title="Заполняет отчёт каждого показанного ученика символами «--»">${tsmIcon("clipboard", 14)} Актуализировать отчёты</button>
     </div>
+    <div id="reportProgressBox" class="tsm-flex-row tsm-mb-8 tsm-hidden">
+        <div class="tsm-progress-wrapper" id="reportProgressWrap">
+            <div id="reportProgressBar" class="tsm-progress-base" style="width:0%;"></div>
+            <span id="reportProgressLabel" class="tsm-progress-label"></span>
+        </div>
+        <button type="button" class="tsm-btn tsm-hidden" id="reportRetry">Повторить ошибки</button>
+    </div>
     <div id="infobarskysmart" class="tsm-info-bar-kids"></div>
 </div>`;
 
@@ -50,16 +57,8 @@ const KID_CARD_LINKS = {
 
 const studentsState = { data: {}, loaded: false };
 
-function restoreMainMenu() {
-    /* Возвращаем всё окно меню целиком, иначе остаётся «шапка» без пунктов */
-    const mainWin = document.getElementById("AFMS_addMenu");
-    if (mainWin) mainWin.style.display = "block";
-    if (typeof showMainMenuSection === "function") showMainMenuSection("mainmenu");
-}
-
 function closeStudentsWindow() {
     wintStudSkysmart.style.display = "none";
-    restoreMainMenu();
 }
 
 /* API может завернуть данные в обёртку ({data: {...}} / {result: {...}}) */
@@ -121,18 +120,18 @@ function buildSectionHTML(key, kids) {
 }
 
 function renderKids(html, animate = false) {
-    const container = document.getElementById("infobarskysmart");
+    const container = tsmById("infobarskysmart");
     container.innerHTML = html;
     container.classList.toggle("tsm-cards-enter", animate);
     container.querySelectorAll(".tsm-id-badge[data-copy]").forEach((badge) => {
         markCopyable(badge, badge.dataset.copy);
     });
     const shown = container.querySelectorAll(".tsm-kid-card").length;
-    document.getElementById("studentsCounter").textContent = shown ? String(shown) : "";
+    tsmById("studentsCounter").textContent = shown ? String(shown) : "";
 }
 
 /* Один делегированный обработчик вместо обработчика на каждую кнопку */
-document.getElementById("infobarskysmart").addEventListener("click", (event) => {
+tsmById("infobarskysmart").addEventListener("click", (event) => {
     const hwButton = event.target.closest("[data-hw]");
     if (hwButton) {
         const card = hwButton.closest(".tsm-kid-card");
@@ -148,8 +147,8 @@ document.getElementById("infobarskysmart").addEventListener("click", (event) => 
 });
 
 function renderStudentsView(animate = false) {
-    const query = document.getElementById("usersearchskysmart").value.toLowerCase().trim();
-    const selected = document.getElementById("listofsubjects").value;
+    const query = tsmById("usersearchskysmart").value.toLowerCase().trim();
+    const selected = tsmById("listofsubjects").value;
     const sections = kidSections(studentsState.data)
         .filter(([key]) => selected === "all" || key === selected)
         .map(([key, kids]) => [key, query
@@ -168,7 +167,7 @@ function renderStudentsView(animate = false) {
 
 async function loadStudents() {
     renderKids(tsmSkeleton(8));
-    const select = document.getElementById("listofsubjects");
+    const select = tsmById("listofsubjects");
     select.length = 1;
     select.value = "all";
 
@@ -198,14 +197,29 @@ async function loadStudents() {
     } catch (err) {
         console.error("[TSM Ученики] ошибка загрузки:", err);
         renderKids(tsmEmptyState("alert", "Не удалось загрузить учеников", `Проверьте, что вы вошли в ЛКП (${err.message})`, tsmRetryButton()));
-        document.querySelector("#infobarskysmart .tsm-empty-retry")?.addEventListener("click", loadStudents);
+        tsmQuery("#infobarskysmart .tsm-empty-retry")?.addEventListener("click", loadStudents);
     }
 }
 
-async function actualizeReports(button) {
-    const studentIds = Array.from(document.querySelectorAll("#infobarskysmart .tsm-kid-card"))
+const REPORT_BUTTON_HTML = `${tsmIcon("clipboard", 14)} Актуализировать отчёты`;
+const reportState = { running: false, stopRequested: false, failedIds: [] };
+
+function renderReportProgress(done, total, failed, label = "") {
+    const bar = tsmById("reportProgressBar");
+    bar.style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
+    bar.dataset.tone = failed ? "warn" : (done === total ? "ok" : "");
+    tsmById("reportProgressLabel").textContent = label || `${done} / ${total}${failed ? ` — ошибок: ${failed}` : ""}`;
+}
+
+async function actualizeReports() {
+    if (reportState.running) {
+        reportState.stopRequested = true;
+        return;
+    }
+    /* Один ученик может быть сразу в двух разделах — отчёт у него общий */
+    const studentIds = [...new Set(Array.from(tsmQueryAll("#infobarskysmart .tsm-kid-card"))
         .map((card) => card.dataset.kidId)
-        .filter((id) => /^\d+$/.test(id || ""));
+        .filter((id) => /^\d+$/.test(id || "")))];
 
     if (!studentIds.length) {
         createNotify("Нет учеников для актуализации отчётов", "error");
@@ -213,23 +227,37 @@ async function actualizeReports(button) {
     }
 
     /* FIX: массовая перезапись отчётов раньше запускалась без подтверждения */
+    const count = studentIds.length;
     const confirmed = await tsmConfirm({
         title: "Актуализировать отчёты",
-        message: `Поля школьного отчёта будут перезаписаны символами «--» у ${studentIds.length} учеников, показанных в списке.`,
+        message: `Поля школьного отчёта будут перезаписаны символами «--» у ${count} ${tsmPlural(count, "ученика", "учеников", "учеников")} из показанного списка.\n\nПрежний текст отчётов восстановить нельзя.`,
         okText: "Перезаписать",
         danger: true
     });
-    if (!confirmed) return;
+    if (confirmed) await runReports(studentIds);
+}
 
-    setBusy(button, true);
-    let failed = 0;
+async function runReports(studentIds) {
+    if (reportState.running) return;
+    const button = tsmById("actualizestudreportkids");
+    const total = studentIds.length;
+    reportState.running = true;
+    reportState.stopRequested = false;
+    reportState.failedIds = [];
+    button.textContent = "Остановить";
+    tsmById("reportRetry").classList.add("tsm-hidden");
+    tsmById("reportProgressBox").classList.remove("tsm-hidden");
+    tsmById("reportProgressWrap").classList.add("is-running");
+    renderReportProgress(0, total, 0);
+
+    let done = 0;
     const BATCH_SIZE = 5;
     const reportBody = JSON.stringify({
         student_level: "--", materials_used: "--", endurance: "--", distraction: "--", difficulties: "--",
         activities: "--", skills_to_develop: "--", technical_problems: "--", homework: "--"
     });
 
-    for (let i = 0; i < studentIds.length; i += BATCH_SIZE) {
+    for (let i = 0; i < total && !reportState.stopRequested; i += BATCH_SIZE) {
         const batch = studentIds.slice(i, i + BATCH_SIZE);
         const results = await Promise.all(batch.map((studentId) =>
             fetch(`https://api-profile.skyeng.ru/api/v1/students/${studentId}/school-report`, {
@@ -239,19 +267,34 @@ async function actualizeReports(button) {
                 body: reportBody
             }).then((res) => res.ok).catch(() => false)
         ));
-        failed += results.filter((ok) => !ok).length;
-        if (i + BATCH_SIZE < studentIds.length) await new Promise((r) => setTimeout(r, 150));
+        reportState.failedIds.push(...batch.filter((id, k) => !results[k]));
+        done += batch.length;
+        renderReportProgress(done, total, reportState.failedIds.length);
+        if (i + BATCH_SIZE < total) await new Promise((r) => setTimeout(r, 150));
     }
-    setBusy(button, false);
 
-    if (failed) createNotify(`Отчёты обновлены: ${studentIds.length - failed} из ${studentIds.length}. Ошибок: ${failed}`, "error");
-    else createNotify(`Отчёты актуализированы у ${studentIds.length} учеников`);
+    const failed = reportState.failedIds.length;
+    const stopped = done < total;
+    reportState.running = false;
+    button.innerHTML = REPORT_BUTTON_HTML;
+    tsmById("reportProgressWrap").classList.remove("is-running");
+    tsmById("reportRetry").classList.toggle("tsm-hidden", !failed);
+    if (stopped) {
+        renderReportProgress(done, total, failed, `Остановлено: ${done} из ${total}${failed ? ` — ошибок: ${failed}` : ""}`);
+        createNotify(`Остановлено: обработано отчётов ${done} из ${total}`, "error");
+    } else if (failed) {
+        console.warn("[TSM Ученики] Отчёт не обновлён у учеников:", reportState.failedIds.join(", "));
+        createNotify(`Отчёты обновлены: ${total - failed} из ${total}. Ошибок: ${failed}`, "error");
+    } else {
+        createNotify(`Отчёты актуализированы у ${total} ${tsmPlural(total, "ученика", "учеников", "учеников")}`);
+    }
 }
 
-document.getElementById("hidestudentsSkysmartMenu").onclick = closeStudentsWindow;
-document.getElementById("usersearchskysmart").addEventListener("input", renderStudentsView);
-document.getElementById("listofsubjects").addEventListener("change", renderStudentsView);
-document.getElementById("actualizestudreportkids").addEventListener("click", function () { actualizeReports(this); });
+tsmById("reportRetry").onclick = () => runReports(reportState.failedIds);
+tsmById("hidestudentsSkysmartMenu").onclick = closeStudentsWindow;
+tsmById("usersearchskysmart").addEventListener("input", () => renderStudentsView());
+tsmById("listofsubjects").addEventListener("change", () => renderStudentsView());
+tsmById("actualizestudreportkids").addEventListener("click", actualizeReports);
 
 /* =========================================================
    Домашние задания ученика — открываются в новой вкладке
@@ -447,7 +490,7 @@ function studHwRowHTML(item, subject) {
     ${item.startingAt ? `<div class="dates">${escapeHTML(studFmtRange(item.startingAt, item.endAt) + teacher)}</div>` : ""}
     ${metrics ? `<div class="metrics">${metrics}</div>` : ""}
     <div class="actions">
-      ${room.link ? `<a class="btn primary" href="${escapeHTML(room.link)}" target="_blank" rel="noopener">Открыть комнату</a>` : ""}
+      ${/^https?:\/\//i.test(room.link || "") ? `<a class="btn primary" href="${escapeHTML(room.link)}" target="_blank" rel="noopener">Открыть комнату</a>` : ""}
     </div>
     ${audio}
   </div></div>`;
@@ -475,7 +518,8 @@ function studCopyInDoc(doc, text) {
 }
 
 /* Фильтры вкладки ДЗ живут в localStorage её origin (наследуется от страницы-родителя)
-   и переживают закрытие вкладки — у всех учеников общие настройки */
+   и переживают закрытие вкладки — у всех учеников общие настройки.
+   Поиск не запоминаем: запрос от прошлого ученика выглядел бы как пустой список. */
 const STUD_HW_FILTERS_KEY = "tsm_hw_filters_v1";
 
 function studHwMonthLabel(iso) {
@@ -503,12 +547,11 @@ function setupStudentHomework(doc, items, subject) {
     const saveFilters = () => {
         try {
             doc.defaultView.localStorage.setItem(STUD_HW_FILTERS_KEY, JSON.stringify({
-                query: $("q").value, type: $("typef").value, hash: $("hashf").value,
+                type: $("typef").value, hash: $("hashf").value,
                 undone: $("undonef").checked, group: $("groupf").value
             }));
         } catch {}
     };
-    if (typeof saved.query === "string") $("q").value = saved.query;
     if (saved.type === "hw" || saved.type === "tests") $("typef").value = saved.type;
     if (saved.hash && hashes.includes(saved.hash)) $("hashf").value = saved.hash;
     $("undonef").checked = saved.undone === true;
@@ -578,9 +621,11 @@ async function openStudentHomework(kid, sectionKey) {
     tab.document.close();
     try {
         const items = await fetchStudentHomework(kid, subject);
+        if (tab.closed) return;
         setupStudentHomework(tab.document, items, subject);
     } catch (err) {
         console.error("[TSM Ученики] ошибка загрузки ДЗ:", err);
+        if (tab.closed) return;
         const list = tab.document.getElementById("list");
         if (list) list.innerHTML = `<div class="empty">Не удалось загрузить ДЗ: ${escapeHTML(err.message)}</div>`;
         createNotify(`ДЗ ученика ${name}: ${err.message}`, "error");
@@ -588,13 +633,10 @@ async function openStudentHomework(kid, sectionKey) {
 }
 
 function OpenStudentsMenu() {
-    if (!toggleTSMWindow(wintStudSkysmart)) {
-        restoreMainMenu();
-        return;
-    }
+    if (!toggleTSMWindow(wintStudSkysmart)) return;
     /* Главное меню скрываем целиком — окно учеников занимает его место */
-    const mainWin = document.getElementById("AFMS_addMenu");
+    const mainWin = tsmById("AFMS_addMenu");
     if (mainWin) mainWin.style.display = "none";
-    document.getElementById("usersearchskysmart").value = "";
+    tsmById("usersearchskysmart").value = "";
     loadStudents();
 }

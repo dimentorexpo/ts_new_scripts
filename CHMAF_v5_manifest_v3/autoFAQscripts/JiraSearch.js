@@ -525,9 +525,7 @@ function hydratePriorityImages(rootEl) {
 
 // Экранирование для вставки в innerHTML (раньше использовалась addsEsc из Addstat.js, которой в этом контексте нет)
 function jiraEsc(value) {
-    return String(value ?? '').replace(/[&<>"']/g, ch => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    })[ch]);
+    return chmafEsc(value);
 }
 
 function formatIssue(item, currentNumber, issueKey, searchText, currentpic, currentIds) {
@@ -572,22 +570,65 @@ function addJiraIssueOnClickEvent(barray, issueKeys) {
             // Ключ ИМЕННО отображаемой строки: на страницах ≥2 полный issueKeys
             // имеет сдвиг, и issueKeys[j] отправлял бы в чат чужую задачу.
             const issueKey = el.closest('.jiras-glass-issue-row')?.dataset.issueKey || issueKeys[j];
-            const chatId = getChatId();
-            if (chatId) {
-                if (window.location.href.includes('tickets/assigned')) {
-                    sendComment(`https://jira.skyeng.link/browse/${issueKey}`);
-                }
-                afApiFetch(`https://skyeng.autofaq.ai/api/conversation/${chatId}/payload`, {
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({
-                        conversationId: chatId,
-                        elements: [{ name: "taskUrl", value: `https://jira.skyeng.link/browse/${issueKey}` }]
-                    }),
-                    method: "POST"
-                });
-            }
+            sendIssueToChat(`https://jira.skyeng.link/browse/${issueKey}`);
         });
     });
+}
+
+/** Ссылка на задачу: заметкой в открытый чат и в поле «Ссылка на Jira». Об ошибках скажут тосты. */
+function sendIssueToChat(issueUrl) {
+    const chatId = getChatId();
+    if (!chatId) {
+        createAndShowButton('Сначала откройте чат', 'warning');
+        return;
+    }
+    if (window.location.href.includes('tickets/assigned')) sendCommentQuiet(issueUrl, chatId);
+    setChatPayload(chatId, [{ name: 'taskUrl', value: issueUrl }], 'Ссылка на задачу не записана в чат');
+}
+
+const jiraCountBusy = new Set(); // задачи, у которых счётчик сейчас увеличивается
+
+/** Support Tab +1. Возвращает новое значение или null (причина — в тосте). */
+async function increaseJiraCount(issueId) {
+    if (jiraCountBusy.has(String(issueId))) return null; // двойной клик засчитывался бы один раз
+    jiraCountBusy.add(String(issueId));
+    try {
+        const form = await chmafBgOk({
+            action: 'getFetchRequest',
+            fetchURL: `https://jira.skyeng.link/secure/AjaxIssueEditAction!default.jspa?decorator=none&issueId=${issueId}`,
+            requestOptions: { method: 'GET', credentials: 'include' }
+        });
+        const token = form.fetchansver.match(/"atl_token":"(.*lin)/)?.[1];
+        const count = form.fetchansver.match(/customfield_15410.*?value=.*?(\d+)/)?.[1];
+        if (!token || !count) throw new Error('Jira не отдала счётчик — проверьте, что вы вошли в Jira');
+
+        const next = String(parseInt(count, 10) + 1);
+        await chmafBgOk({
+            action: 'getFetchRequest',
+            fetchURL: 'https://jira.skyeng.link/secure/AjaxIssueAction.jspa?decorator=none',
+            requestOptions: {
+                method: 'POST',
+                headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+                body: `customfield_15410=${next}&issueId=${issueId}&atl_token=${token}&singleFieldEdit=true&fieldsToForcePresent=customfield_15410`,
+                credentials: 'include'
+            }
+        });
+
+        const fav = favissues.find(f => String(f.id) === String(issueId));
+        if (fav) {
+            fav.num = next;
+            localStorage.setItem('bugsarray', JSON.stringify(favissues));
+        }
+        return next;
+    } catch (error) {
+        console.error('[Jira] Support Tab +1:', error);
+        createAndShowButton(error.isTimeout
+            ? 'Jira не ответила. Проверьте счётчик в задаче, прежде чем нажимать ещё раз'
+            : `Счётчик не увеличен: ${error.message}`, 'error');
+        return null;
+    } finally {
+        jiraCountBusy.delete(String(issueId));
+    }
 }
 
 function renderFavorites() {
@@ -647,58 +688,13 @@ function renderFavorites() {
 
         // Кнопка "В чат"
         row.querySelector('[name="addtonotesbug"]').onclick = () => {
-            if (currentFav) {
-                const issueUrl = currentFav.href;
-                if (typeof sendComment === 'function') sendComment(issueUrl);
-
-                const chatId = typeof getChatId === 'function' ? getChatId() : null;
-                if (chatId) {
-                    afApiFetch(`https://skyeng.autofaq.ai/api/conversation/${chatId}/payload`, {
-                        headers: { "content-type": "application/json" },
-                        body: JSON.stringify({ conversationId: chatId, elements: [{ name: "taskUrl", value: issueUrl }] }),
-                        method: "POST"
-                    });
-                }
-            }
+            if (currentFav) sendIssueToChat(currentFav.href);
         };
 
         // Кнопка инкремента (+1)
-        row.querySelector('[name="increasecount"]').onclick = function () {
-            const countBadge = row.querySelector('.newcount');
-            chrome.runtime.sendMessage({
-                action: 'getFetchRequest',
-                fetchURL: `https://jira.skyeng.link/secure/AjaxIssueEditAction!default.jspa?decorator=none&issueId=${id}`,
-                requestOptions: { method: 'GET' }
-            }, authresponse => {
-                if (authresponse.success) {
-                    const jira_token = authresponse.fetchansver.match(/"atl_token":"(.*lin)/)?.[1];
-                    const countMatch = authresponse.fetchansver.match(/customfield_15410.*?value=.*?(\d+)/);
-                    if (jira_token && countMatch) {
-                        const newCount = (parseInt(countMatch[1]) + 1).toString();
-                        const body = `customfield_15410=${newCount}&issueId=${id}&atl_token=${jira_token}&singleFieldEdit=true&fieldsToForcePresent=customfield_15410`;
-
-                        chrome.runtime.sendMessage({
-                            action: 'getFetchRequest',
-                            fetchURL: 'https://jira.skyeng.link/secure/AjaxIssueAction.jspa?decorator=none',
-                            requestOptions: {
-                                method: 'POST',
-                                headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
-                                body: body
-                            }
-                        }, res => {
-                            if (res.success) {
-                                countBadge.innerText = newCount;
-                                // Обновляем данные в массиве избранного, чтобы при обновлении страницы число сохранилось
-                                const favIdx = favissues.findIndex(f => f.id === id);
-                                if (favIdx !== -1) {
-                                    favissues[favIdx].num = newCount;
-                                    localStorage.setItem('bugsarray', JSON.stringify(favissues));
-                                }
-                            }
-                        });
-                    }
-                }
-            });
+        row.querySelector('[name="increasecount"]').onclick = async () => {
+            const next = await increaseJiraCount(id);
+            if (next) row.querySelector('.newcount').textContent = next;
         };
     });
 }
@@ -737,57 +733,13 @@ function addFavouritesOnClickEvent(addtofarr, tagsarray, massivissueids) {
 
 function addRefreshIssueOnClickEvent(refreshissuesarr, issueIds) {
     refreshissuesarr.forEach((issueElement, index) => {
-        issueElement.addEventListener('click', () => {
-            // Защита от двойного клика: два параллельных чтения счётчика
-            // давали одно и то же значение, и +1 засчитывался один раз.
-            if (issueElement.dataset.busy) return;
-            issueElement.dataset.busy = '1';
-            const unlock = () => { delete issueElement.dataset.busy; };
-
+        issueElement.addEventListener('click', async () => {
             // ID отображаемой строки из её data-id: переданный массив может быть
             // полным (страница 1) и разойтись с индексами, если строка пропущена.
-            const issueId = issueElement.closest('.jiras-glass-issue-row')?.dataset.id || issueIds[index];
-
-            const fetchURLToken = `https://jira.skyeng.link/secure/AjaxIssueEditAction!default.jspa?decorator=none&issueId=${issueId}`;
-            chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL: fetchURLToken, requestOptions: { method: 'GET', credentials: 'include' } }, responseToken => {
-                if (responseToken?.success) {
-                    const responseAuth = responseToken.fetchansver;
-                    const jira_token = responseAuth.match(/"atl_token":"(.*lin)/)?.[1];
-                    const countMatch = responseAuth.match(/customfield_15410.*?value=.*?(\d+)/);
-                    if (jira_token && countMatch) {
-                        const increasedcount = (parseInt(countMatch[1]) + 1).toString();
-                        const fetchURLIncrease = "https://jira.skyeng.link/secure/AjaxIssueAction.jspa?decorator=none";
-                        const requestOptionsIncrease = {
-                            method: 'POST',
-                            headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
-                            body: `customfield_15410=${increasedcount}&issueId=${issueId}&atl_token=${jira_token}&singleFieldEdit=true&fieldsToForcePresent=customfield_15410`,
-                            credentials: 'include',
-                        };
-
-                        chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL: fetchURLIncrease, requestOptions: requestOptionsIncrease }, responseIncrease => {
-                            unlock();
-                            if (responseIncrease?.success) {
-                                // Счётчик своей строки, а не N-й .newcount на всей странице.
-                                const badge = issueElement.closest('.jiras-glass-issue-row')?.querySelector('.newcount');
-                                if (badge) badge.textContent = increasedcount;
-
-                                const fav = favissues.find(f => String(f.id) === String(issueId));
-                                if (fav) {
-                                    fav.num = increasedcount;
-                                    localStorage.setItem('bugsarray', JSON.stringify(favissues));
-                                }
-                            } else {
-                                console.log('Ошибка при увеличении счетчика Support Tab:', responseIncrease?.error);
-                            }
-                        });
-                    } else {
-                        unlock();
-                    }
-                } else {
-                    unlock();
-                    console.log('Ошибка при получении токена и счетчика:', responseToken?.error);
-                }
-            });
+            const row = issueElement.closest('.jiras-glass-issue-row');
+            const next = await increaseJiraCount(row?.dataset.id || issueIds[index]);
+            const badge = row?.querySelector('.newcount');
+            if (next && badge) badge.textContent = next;
         });
     });
 }

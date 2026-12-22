@@ -57,15 +57,16 @@
 
     let compOptions = { department: [], bonusType: [], operation: [] };
     let compAuthorized = null;
+    let compCanSend = false;
+    let compLoginOpened = false;   // нажали «Войти» — перепроверим вход при возврате на вкладку
+    let compLastCheck = null;      // { id, honest } — последняя проверка честных оплат
     let win = null;
 
     /* ---------- Утилиты ---------- */
 
     const $ = id => document.getElementById(id);
 
-    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => (
-        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-    ));
+    const esc = chmafEsc;
 
     const lsGet = key => { try { return localStorage.getItem(key); } catch { return null; } };
     const lsSet = (key, value) => { try { localStorage.setItem(key, value); } catch { /* приватный режим */ } };
@@ -82,31 +83,13 @@
         btn.classList.toggle('is-busy', !!busy);
     }
 
-    function compAsk(message) {
-        return new Promise((resolve, reject) => {
-            let settled = false;
-            const timeoutId = setTimeout(() => {
-                if (settled) return;
-                settled = true;
-                reject(new Error('Таймаут ответа фонового скрипта (25 с)'));
-            }, 25000);
-            const finish = (fn, arg) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timeoutId);
-                fn(arg);
-            };
-            try {
-                chrome.runtime.sendMessage(message, resp => {
-                    if (chrome.runtime.lastError) return finish(reject, new Error(chrome.runtime.lastError.message));
-                    if (!resp) return finish(reject, new Error('Нет ответа от фонового скрипта'));
-                    if (resp.success === false) return finish(reject, new Error(resp.error || 'Ошибка фонового скрипта'));
-                    finish(resolve, resp);
-                });
-            } catch {
-                finish(reject, new Error('Расширение обновилось — нажмите Ctrl+Shift+R'));
-            }
-        });
+    const COMP_SUBMIT_TIMEOUT = 90_000; // дольше, чем ждёт фон: на проверку входа и саму отправку
+
+    async function compAsk(message, timeoutMs) {
+        const resp = await chmafBg(message, timeoutMs);
+        if (!resp) throw new Error('Нет ответа от фонового скрипта');
+        if (resp.success === false) throw new Error(resp.error || 'Ошибка фонового скрипта');
+        return resp;
     }
 
     /* ---------- Разметка ---------- */
@@ -189,7 +172,9 @@
         $('compAuthText').textContent = text;
         $('compLogin').hidden = state !== 'out' && state !== 'warn';
         compAuthorized = state === 'ok';
-        $('compSend').disabled = !compAuthorized;
+        // warn: форма открылась, но вход по странице не распознан — отправить можно, без входа форма сама откажет
+        compCanSend = state === 'ok' || state === 'warn';
+        $('compSend').disabled = !compCanSend;
     }
 
     /* ---------- Варианты ответов ---------- */
@@ -222,20 +207,25 @@
 
     function compFillSelect(select, options, storedKey) {
         const stored = storedKey ? lsGet(storedKey) : null;
+        const chosen = select.value ? select.selectedOptions[0]?.textContent : '';
         select.innerHTML = `<option value="">${options.length ? '— выберите —' : 'варианты не загрузились'}</option>`
             + options.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
-        if (stored && options.some(o => o.id === stored)) select.value = stored;
+        // Выбранное до обновления списка сохраняем по подписи: id мог уточниться со страницы формы
+        const same = chosen && options.find(o => o.label === chosen);
+        if (same) select.value = same.id;
+        else if (stored && options.some(o => o.id === stored)) select.value = stored;
     }
 
     function compRenderOps(options) {
         const box = $('compOps');
+        const chosen = box.querySelector('input:checked')?.closest('label')?.textContent.trim();
         if (!options.length) {
             box.innerHTML = '<div class="comp-empty">Не удалось прочитать варианты со страницы формы. Нажмите ♻ или проверьте вход.</div>';
             return;
         }
         box.innerHTML = options.map(o => `
             <label class="comp-op">
-                <input type="radio" name="compOp" value="${esc(o.id)}">
+                <input type="radio" name="compOp" value="${esc(o.id)}"${o.label.trim() === chosen ? ' checked' : ''}>
                 <span>${esc(o.label)}</span>
             </label>`).join('');
     }
@@ -273,7 +263,7 @@
             if (r.authConfirmed) {
                 compSetAuth('ok', 'Вход выполнен — можно отправлять');
             } else {
-                compSetAuth('warn', 'Вход в Яндекс не подтверждён — без входа отправка не сработает');
+                compSetAuth('warn', 'Вход не удалось проверить. Отправить можно; если форма откажет — нажмите «Войти»');
             }
             compApplyOptions(r.options);
             return true;
@@ -352,8 +342,26 @@
     /* Подтверждение без модалок: первый клик «вооружает» кнопку на 5 сек,
        второй — отправляет. Нативный confirm() блокирует страницу AutoFAQ. */
     let confirmTimer = null;
+    let armedKey = '';   // что именно показали в подтверждении: изменили поля — спросим заново
+
+    /* Журнал отправок за сутки (localStorage): защита от второй такой же заявки,
+       даже если страницу обновили или первая отправка зависла. */
+    const COMP_SENT_KEY = 'chmafCompSent';
+    const COMP_SENT_TTL = 24 * 60 * 60 * 1000;
+    const compKey = v => JSON.stringify(['studentId', 'serviceId', 'bonusType', 'amount', 'operation'].map(k => v[COMP_FORM.q[k]]));
+    const compJournal = () => {
+        try {
+            const list = JSON.parse(lsGet(COMP_SENT_KEY) || '[]');
+            return Array.isArray(list) ? list.filter(r => r && Date.now() - r.at < COMP_SENT_TTL) : [];
+        } catch { return []; }
+    };
+    const compRemember = (key, state) => lsSet(COMP_SENT_KEY, JSON.stringify(
+        [...compJournal().filter(r => r.key !== key), ...(state ? [{ key, state, at: Date.now() }] : [])].slice(-50)
+    ));
+
     function resetConfirm() {
         clearTimeout(confirmTimer);
+        armedKey = '';
         const btn = $('compSend');
         if (!btn) return;
         btn.classList.remove('is-armed');
@@ -375,36 +383,70 @@
             return;
         }
 
-        if (!btn.classList.contains('is-armed')) {
+        const key = compKey(data.values);
+        const payloadKey = JSON.stringify(data.values);
+
+        if (!btn.classList.contains('is-armed') || armedKey !== payloadKey) {
+            clearTimeout(confirmTimer);
             const s = data.summary;
+            const warnings = [];
+            if (compLastCheck && compLastCheck.id !== s.student) warnings.push(`Честные оплаты проверяли у другого ученика: ${compLastCheck.id}.`);
+            else if (compLastCheck?.honest) warnings.push('У ученика есть честная оплата — эта форма для случаев без неё.');
             btn.classList.add('is-armed');
             btn.textContent = 'Точно отправить?';
-            toast(`Ученик ${s.student}, услуга ${s.service}: ${s.amount} — ${s.bonus}. ${s.op}. Нажмите «Точно отправить?» для подтверждения.`, 'info');
+            armedKey = payloadKey;
+            toast(`${warnings.map(w => `⚠️ ${w}\n`).join('')}Ученик ${s.student}, услуга ${s.service}: ${s.amount} — ${s.bonus}. ${s.op}. Нажмите «Точно отправить?» для подтверждения.`, warnings.length ? 'warning' : 'info');
             confirmTimer = setTimeout(resetConfirm, 5000);
             return;
         }
         resetConfirm();
 
+        const before = compJournal().find(r => r.key === key);
+        if (before) {
+            const at = new Date(before.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+            const again = await chmafDialog.confirm({
+                title: 'Похожая заявка уже была',
+                message: (before.state === 'sent'
+                    ? `Такая же компенсация отправлена в ${at}.`
+                    : `Такая же компенсация отправлялась в ${at}, но ответа формы не было — она могла сохраниться.`) +
+                    '\nПроверьте ответы формы: повтор начислит компенсацию второй раз.',
+                okText: 'Отправить ещё раз',
+                danger: true,
+                modal: true
+            });
+            if (!again) return;
+        }
+
         setBusy(btn, true);
+        btn.textContent = 'Отправляю…';
+        compRemember(key, 'pending');
         try {
-            const r = await compAsk({ action: 'yaForms:submit', surveyId: COMP_FORM.surveyId, values: data.values, dryRun: false });
+            const r = await compAsk({ action: 'yaForms:submit', surveyId: COMP_FORM.surveyId, values: data.values, dryRun: false }, COMP_SUBMIT_TIMEOUT);
             if (r.authorized === false) {
-                compSetAuth('out', 'Сессия Яндекса истекла — войдите снова');
-                toast('Нужно войти в Яндекс Формы', 'error');
+                compRemember(key, null);
+                compSetAuth('out', 'Нет входа в Яндекс Формы — войдите и отправьте снова');
+                toast('Заявка не отправлена: нужно войти в Яндекс Формы', 'error');
                 return;
             }
+            if (r.uncertain) throw Object.assign(new Error(String(r.error || `HTTP ${r.status}`)), { uncertain: true });
             if (!r.ok) {
                 const detail = typeof r.error === 'string' ? r.error : JSON.stringify(r.error);
                 throw new Error(`HTTP ${r.status}: ${detail}`);
             }
+            compRemember(key, 'sent');
             toast(`Компенсация для ${data.summary.student} отправлена`, 'success');
             compClear(false);
         } catch (e) {
-            const hint = $('compAuth').dataset.state === 'warn' ? ' Скорее всего, нет входа в Яндекс — нажмите «Войти».' : '';
-            toast(`Не отправилось: ${e.message}.${hint}`, 'error');
+            if (e.uncertain || e.isTimeout) {
+                toast(`Неизвестно, дошла ли заявка (${e.message}). Проверьте ответы формы, прежде чем отправлять ещё раз`, 'warning');
+            } else {
+                compRemember(key, null);
+                toast(`Не отправилось: ${e.message}`, 'error');
+            }
         } finally {
             setBusy(btn, false);
-            btn.disabled = !compAuthorized;
+            btn.disabled = !compCanSend;
+            if (!btn.classList.contains('is-armed')) btn.textContent = 'Отправить';
         }
     }
 
@@ -449,6 +491,7 @@
 
             const yesNo = v => v ? '<b class="comp-yes">Имеет</b>' : '<b class="comp-no">Не имеет</b>';
             const honest = !!d.hasHonestPayment;
+            compLastCheck = { id, honest };
             box.dataset.state = honest ? 'honest' : 'nohonest';
             box.innerHTML = `
                 <button type="button" class="comp-check-close" title="Скрыть">✕</button>
@@ -552,6 +595,7 @@
         $('compLogin').addEventListener('click', async () => {
             try {
                 await compAsk({ action: 'yaForms:login', surveyId: COMP_FORM.surveyId });
+                compLoginOpened = true;
                 compSetAuth('loading', 'Войдите во вкладке Яндекса — проверю, когда вернётесь');
             } catch (e) {
                 toast(e.message, 'error');
@@ -560,7 +604,8 @@
 
         /* Вернулись на вкладку после входа — перепроверяем сами */
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && win.style.display !== 'none' && compAuthorized === false) {
+            if (document.visibilityState === 'visible' && win.style.display !== 'none' && compLoginOpened) {
+                compLoginOpened = false;
                 compCheckAuth(true);
             }
         }, window.cleanupRegistry?.signal ? { signal: window.cleanupRegistry.signal } : undefined);

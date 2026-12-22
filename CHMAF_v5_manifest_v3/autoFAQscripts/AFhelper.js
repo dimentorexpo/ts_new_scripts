@@ -37,6 +37,7 @@ var win_AFhelper = `
     <div id="7str"></div>
     <div id="6str"></div>
 
+    <div id="afhRecipient" data-state="none" aria-live="polite" title="Чат, в который уйдёт сообщение">Чат не выбран</div>
     <textarea id="inp" class="glass-textarea" placeholder="Текст ответа (Ctrl+Enter — отправить)" style="width: 100%; min-height: 100px; max-height: 350px; resize: vertical; margin-bottom: 8px; box-sizing: border-box; font-size:17px"></textarea>
 
     <div id="hyperlnk" class="flex-row hyper-bar">
@@ -168,6 +169,7 @@ msgBtn.addEventListener('click', function () {
     this.classList.toggle('notes', toNotes);
     this.setAttribute('aria-pressed', String(toNotes));
     localStorage.setItem('msg', this.textContent);
+    window.updateRecipientLabel?.();
 });
 
 msg1Btn.addEventListener('click', function () {
@@ -191,22 +193,24 @@ $af('snd').addEventListener('click', function () {
         return;
     }
 
+    const ctx = makeSendContext(); // адресат — чат, открытый в момент клика
+
     afWithLock(this, async () => {
         try {
             if (msgBtn.textContent === 'Чат') {
                 if (template_flag === 1) {
-                    if (template_flag2 === 1) await sendAnswerTemplate2(textVal, 1);
-                    else await sendAnswerTemplate('', '', 1, textVal, 1);
+                    if (template_flag2 === 1) await sendAnswerTemplate2(textVal, 1, ctx);
+                    else await sendAnswerTemplate('', '', 1, textVal, 1, ctx);
                 } else {
-                    await sendAnswer(textVal, 0);
+                    await sendAnswer(textVal, 0, ctx);
                 }
             } else {
-                await sendComment(textVal);
+                await sendComment(textVal, ctx.chatId);
             }
         } catch (err) {
             // Текст не стираем — оператор не теряет набранное
             console.error('[ChMAF] Ошибка отправки:', err);
-            afNotify('⚠️ Не удалось отправить — текст остался в поле', 'error');
+            if (!err?.toasted) afNotify('⚠️ Не удалось отправить — текст остался в поле', 'error');
             return;
         }
 
@@ -328,7 +332,7 @@ $af('sndbot').addEventListener('click', function () {
         } catch (err) {
             console.error('[ChMAF] Ошибка отправки ботом:', err);
             afFlash(this, 'error-red', 1500);
-            afNotify('⚠️ Бот не отправил сообщение — текст остался в поле', 'error');
+            if (!err?.toasted) afNotify('⚠️ Бот не отправил сообщение — текст остался в поле', 'error');
         }
     });
 });
@@ -412,10 +416,8 @@ $af('inp')?.addEventListener('keydown', function (e) {
 //  • «Вставить» / Ctrl+Enter — сработать как клик по кнопке шаблона
 //  • Esc — очистить поиск
 //
-// Кнопки вкладки рисуются только когда вкладка открыта, поэтому при
-// первом поиске окно один раз «пролистывает» все вкладки (незаметно,
-// содержимое на это время скрыто) и запоминает их шаблоны. Индекс
-// пересобирается после «Обновить шаблоны» (новая table) и раз в 5 минут.
+// Индекс собирается из уже загруженной таблицы (cachedTemplatePages в content.js),
+// вкладки при этом не переключаются. Пересобирается после «Обновить шаблоны» (новая table).
 // ============================================================
 (function initTemplateSearch() {
     const wrapper = $af('addTmpWrapper');
@@ -434,9 +436,7 @@ $af('inp')?.addEventListener('keydown', function (e) {
 
     const norm = (s) => String(s ?? '').toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
 
-    const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
+    const escHtml = chmafEsc;
 
     /** Убирает HTML-разметку из текста шаблона (в таблице бывают <a>, <br>). */
     function plainText(s) {
@@ -516,7 +516,7 @@ $af('inp')?.addEventListener('keydown', function (e) {
             });
     }
 
-    // --- Индекс всех вкладок: один раз пролистываем вкладки и запоминаем шаблоны ---
+    // --- Индекс всех вкладок: берём из разобранной таблицы, DOM не трогаем ---
     let indexCache = null;      // [{ label, text, tabIndex, tabLabel }]
     let indexBuiltAt = 0;
     let indexTable = null;
@@ -524,54 +524,22 @@ $af('inp')?.addEventListener('keydown', function (e) {
 
     const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
-    let scanning = false;
-
     async function buildFullIndex() {
-        scanning = true;
         const tabs = getTabs();
-        const original = getActiveTab();
+        const pages = typeof cachedTemplatePages !== 'undefined' ? cachedTemplatePages : [];
         const items = [];
-        if (!tabs.length) return items;
-
-        // Пока перебираем вкладки — содержимое скрыто, а высота зафиксирована,
-        // чтобы окно не «прыгало», если вкладка рисуется не мгновенно
-        const zone = $af('7str');
-        const keepHeight = zone ? zone.offsetHeight : 0;
-        if (zone) { zone.style.height = keepHeight + 'px'; zone.style.overflow = 'hidden'; }
-        wrapper.classList.add('afh-scanning');
-        try {
-            for (let i = 0; i < tabs.length; i++) {
-                const tab = tabs[i];
-                const before = liveSignature();
-                tab.click();
-                // Вкладка обычно рисуется сразу; если нет — даём ей пару кадров
-                if (liveSignature() === before) { await nextFrame(); }
-                if (liveSignature() === before) { await nextFrame(); }
-
-                liveItems()
-                    .filter((it) => it.page.tab) // личные/доп. шаблоны видны всегда — их берём «вживую»
-                    .forEach((it) => items.push({
-                        label: it.label,
-                        text: it.text,
-                        tabIndex: i,
-                        tabLabel: tab.textContent.trim()
-                    }));
-            }
-        } finally {
-            // Возвращаем вкладку, которая была открыта
-            if (original && original.isConnected) original.click();
-            else tabs[0]?.click();
-            wrapper.classList.remove('afh-scanning');
-            if (zone) { zone.style.height = ''; zone.style.overflow = ''; }
-            scanning = false;
-            requestAnimationFrame(() => { cleanupStale(); refreshMatches(); });
-        }
+        pages.forEach((page, tabIndex) => {
+            // Кнопки рисуются только у этих двух типов страниц (buildPageDom)
+            if (page.type !== 'Шаблоны' && page.type !== 'Серверные') return;
+            const tabLabel = tabs[tabIndex] ? tabName(tabs[tabIndex]) : String(page.title ?? '').trim();
+            page.rows.flat().forEach(({ name, isAdditional }) => {
+                const label = String(name ?? '').trim();
+                // Доп. шаблоны лежат в отдельной зоне и ищутся «вживую»
+                if (!label || (isAdditional && page.type === 'Шаблоны')) return;
+                items.push({ label, text: textFromTable(label), tabIndex, tabLabel });
+            });
+        });
         return items;
-    }
-
-    function liveSignature() {
-        const zone = $af('7str');
-        return zone ? zone.textContent.length + ':' + zone.childElementCount + ':' + (getActiveTab()?.id || '') : '';
     }
 
     function ensureIndex() {
@@ -875,14 +843,13 @@ $af('inp')?.addEventListener('keydown', function (e) {
 
     // Ручное переключение вкладки — пересчитать совпадения (или снять подсветку, если поиска нет)
     $af('pages')?.addEventListener('click', () => {
-        if (scanning) return; // это сам поиск перебирает вкладки
         requestAnimationFrame(() => { cleanupStale(); refreshMatches(); });
     });
 
     // Вкладка перерисовалась (в т.ч. из сохранённой копии) — чистим состояние кнопок
     let cleanupScheduled = false;
     const zoneObserver = new MutationObserver(() => {
-        if (scanning || cleanupScheduled) return;
+        if (cleanupScheduled) return;
         cleanupScheduled = true;
         requestAnimationFrame(() => {
             cleanupScheduled = false;

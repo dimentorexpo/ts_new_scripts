@@ -576,9 +576,7 @@
         return `${day}-${month}-${year} ${h}:${min}:${sec}`;
     };
 
-    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    })[ch]);
+    const esc = chmafEsc;
 
     const getStatusBadge = (status, isRemoved) => {
         if (isRemoved) {
@@ -720,20 +718,7 @@
         };
 
         try {
-            const response = await new Promise((resolve, reject) => {
-                chrome.runtime.sendMessage(
-                    { action: 'getFetchRequest', fetchURL: CONFIG.apiUrl, requestOptions },
-                    (res) => {
-                        if (chrome.runtime.lastError) {
-                            return reject(new Error(chrome.runtime.lastError.message));
-                        }
-                        if (!res?.success) {
-                            return reject(new Error(res?.error || 'Unknown error'));
-                        }
-                        resolve(res);
-                    }
-                );
-            });
+            const response = await chmafBgOk({ action: 'getFetchRequest', fetchURL: CONFIG.apiUrl, requestOptions });
 
             // Пока шёл запрос, запустили новый (Enter + вставка, смена ID) — этот ответ устарел
             if (requestId !== state.requestId) return;
@@ -789,24 +774,41 @@
         $(`#${CONFIG.prefix}-date-to`).value = fmt(now);
     };
 
-    const clearAll = async () => {
-        if (
-            !(await chmafDialog.confirm({
-                title: 'Очистка полей',
-                message: 'Вы уверены, что хотите очистить все поля?',
-                okText: 'Очистить',
-                danger: true
-            }))
-        ) return;
+    // Очищаем сразу, без вопроса: в тосте есть «Вернуть»
+    const clearAll = () => {
+        const ids = ['date-from', 'date-to', 'teacher-id', 'student-id'];
+        const content = $(`#${CONFIG.prefix}-content`);
+        const before = {
+            values: ids.map((id) => $(`#${CONFIG.prefix}-${id}`).value),
+            classes: state.lastClasses,
+            nodes: [...content.childNodes]
+        };
+        const hadData = before.classes || before.values[2] || before.values[3];
 
+        state.requestId = (state.requestId || 0) + 1; // ответ незавершённого поиска уже не нужен
         resetDates();
         state.lastClasses = null;
         $(`#${CONFIG.prefix}-teacher-id`).value = '';
         $(`#${CONFIG.prefix}-student-id`).value = '';
-        $(`#${CONFIG.prefix}-content`).innerHTML = emptyStateHtml(
+        content.replaceChildren(); // узлы сохраняем для «Вернуть», поэтому не innerHTML
+        content.innerHTML = emptyStateHtml(
             '📋', 'Введите ID учителя',
             'и нажмите «Получить инфо» — статусы уроков появятся здесь'
         );
+
+        if (!hadData) return;
+        window.showCustomAlert?.('Поля очищены', 'info', {
+            duration: 7000,
+            action: {
+                label: 'Вернуть',
+                onClick: () => {
+                    state.requestId = (state.requestId || 0) + 1;
+                    ids.forEach((id, i) => { $(`#${CONFIG.prefix}-${id}`).value = before.values[i]; });
+                    state.lastClasses = before.classes;
+                    content.replaceChildren(...before.nodes);
+                }
+            }
+        });
     };
 
     // ─── WINDOW MANAGEMENT ──────────────────────────────────────

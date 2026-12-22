@@ -56,7 +56,30 @@
     };
 
     // === CORE LOGIC =============================================================
+    let lastOkAt = 0;
+    let failsInRow = 0;
+
+    /** Данные не обновляются: приглушаем панель и пишем, на какое время цифры. */
+    function showStale() {
+        failsInRow++;
+        if (failsInRow < 2 || statusContainer.classList.contains('op-st-skel')) return;
+        statusContainer.classList.add('op-st-stale');
+        let note = statusContainer.querySelector('.op-st-stale-note');
+        if (!note) {
+            note = document.createElement('div');
+            note.className = 'op-st-stale-note';
+            statusContainer.prepend(note);
+        }
+        note.textContent = lastOkAt
+            ? `⚠ Нет связи. Данные на ${new Date(lastOkAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`
+            : '⚠ Нет связи. Данные могли устареть';
+    }
+
     async function operstatusleftbar() {
+        if (typeof afApiFetch !== 'function') { // content.js ещё не загрузился
+            setTimeout(operstatusleftbar, 300);
+            return;
+        }
         try {
             // При первом запуске запрос данных стартует сразу, параллельно ожиданию названия секции
             const prefetch = (opFirstRun && typeof afApiFetch === 'function') ? afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState").catch(() => null) : null;
@@ -72,8 +95,11 @@
 
             const cfg = OP_GROUP_CONFIG[key];
             // Через общий слой: диагностика ошибок и CSRF-ретрай вместо ручного aftoken
-            const response = (prefetch && await prefetch) || await afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState");
+            const response = (prefetch && await prefetch.then(r => r?.ok ? r : null)) || await afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState");
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const result = await response.json();
+            lastOkAt = Date.now();
+            failsInRow = 0;
 
             const tpQueue = getUnassignedCount(result, OP_GROUP_CONFIG['ТП']);
             const tpOsQueue = getUnassignedCount(result, OP_GROUP_CONFIG['ТП ОС']);
@@ -178,7 +204,10 @@
             animateRowMoves(prevTops);
             animateSummaryBar(stats);
             attachOpHandlers();
-        } catch (e) { console.error('OpStatus Error:', e); }
+        } catch (e) {
+            console.error('OpStatus Error:', e);
+            showStale();
+        }
     }
 
     // === HELPERS ================================================================
@@ -216,15 +245,17 @@
     }
 
     async function waitForOpSectionNew(timeout = 3000) {
+        if (getOpSection()) return getOpSection(); // отдел уже определён whoAmI()
         return new Promise((resolve) => {
             const start = Date.now();
             const check = () => {
+                if (getOpSection()) return resolve(getOpSection());
                 try {
                     const iframe = document.querySelector('[class^="NEW_FRONTEND"]');
-                    const el = iframe?.contentDocument?.querySelector('span[id^="mantine-"][id$="-target"]');
-                    if (el) {
+                    // Подходит не первый попавшийся список, а только подпись вида «ОТДЕЛ-Имя»
+                    for (const el of iframe?.contentDocument?.querySelectorAll('span[id^="mantine-"][id$="-target"]') || []) {
                         const sectionName = el.textContent.split('-')[0].trim();
-                        return resolve(sectionName);
+                        if (el.textContent.includes('-') && OP_GROUP_CONFIG[sectionName]) return resolve(sectionName);
                     }
                 } catch (e) { }
                 if (Date.now() - start > timeout) return resolve(null);
@@ -1402,6 +1433,7 @@
             }
         }
         .op-st-stale { opacity: .72; transition: opacity .3s; }
+        .op-st-stale-note { margin: 4px 8px 6px; padding: 6px 8px; border-radius: 8px; font-size: 11px; line-height: 1.35; text-align: center; color: #fde68a; background: rgba(245, 158, 11, .16); }
         .op-st-skel .queue-value { opacity: .35; }
         .op-st-skel-rows i {
             display: block; height: 34px; margin: 7px 9px; border-radius: 10px;

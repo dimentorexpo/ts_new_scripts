@@ -172,7 +172,7 @@ html.ny-garland body::after {
     bottom: 0;
     left: var(--ny-side, 180px);
     background: var(--ny-flakes-bg) repeat 0 0 / 640px 640px;
-    opacity: .5;
+    opacity: .28; /* бледнее, чтобы не мешать чтению переписки */
     pointer-events: none;
     z-index: 999000;
 }
@@ -186,7 +186,7 @@ html.ny-win #AF_helper #addTmpWrapper { background-size: 640px 640px !important;
 /* Светлая тема AutoFAQ: тёмные синие снежинки вместо светлых */
 html.ny-light.ny-garland body::after {
     filter: brightness(.62) saturate(4);
-    opacity: .55;
+    opacity: .34;
 }
 
 /* ── Режимы гирлянды (html.ny-gm-*; classic — по умолчанию) ───────────── */

@@ -15,12 +15,13 @@
     window.__CRM_STUDENT_HELPER__ = true;
 
     const BLOCK_ID = 'crmh-sth-block'; // у каждого расширения свой id, чтобы не трогать чужую полосу
-    const STYLE_ID = 'crmh-sth-style';
     const HEADER_SEL = 'crm-header';
     const COLLAPSE_KEY = 'crmStudentHelperExpanded'; // '1' — полоса развёрнута (по умолчанию свёрнута)
     const TICK_MS = 700;
     const STABLE_TICKS = 2;   // сколько тиков подряд роль на странице должна быть одной и той же
     const MAX_CACHE = 40;     // сколько пользователей держим в памяти
+    const CACHE_TTL_MS = 3 * 60 * 1000; // старше — обновляем в фоне
+    const MAX_PARALLEL = 6;   // одновременных запросов к API
     const MAX_SERVICES = 8; // защита от лавины запросов у учеников с десятками услуг
 
 
@@ -62,7 +63,7 @@
     // Ключ — ID из адреса /persons/{id}. Переход между страницами одного пользователя запросов не повторяет.
     const cache = new Map();
     const readExpanded = () => { try { return localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; } };
-    const newEntry = () => ({ id: null, role: null, data: null, loading: false, pending: false, error: null, collapsed: !readExpanded(), reqToken: 0, tplBrand: null, tplOpen: null, tplFloat: false, tblOpen: null, mode: 'full' });
+    const newEntry = () => ({ id: null, role: null, data: null, loading: false, pending: false, error: null, collapsed: !readExpanded(), reqToken: 0, tplBrand: null, tplOpen: null, tplFloat: false, tblOpen: null, mode: 'full', loadedAt: 0 });
     let state = newEntry();
     let curMode = 'crm'; // для loadAll: полная загрузка + задачи + уроки сегодня
     // Режим по отделу оператора. Отдел задаётся в расширении (crmGetDepartment из content.js:
@@ -93,7 +94,7 @@
     const personId = () => location.pathname.match(/^\/persons\/(\d+)/)?.[1] || null;
 
     // ── Утилиты ──────────────────────────────────────────────────────────────
-    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const esc = crmEsc;
 
     const getFrameDoc = () => document;
 
@@ -129,20 +130,31 @@
     }
 
     // Запрос через bg.js (crmRequest из content.js): со страницы CRM внутренние API режет CORS,
-    // а service worker ходит с правами расширения (host_permissions *.skyeng.ru). Формат ответа: { fetchansver }.
+    // а service worker ходит с правами расширения (host_permissions *.skyeng.ru).
     async function apiGet(url) {
         const opts = { method: 'GET', credentials: 'include', headers: { accept: 'application/json, text/plain, */*' } };
-        if (typeof crmRequest === 'function') {
-            try {
-                return { fetchansver: await crmRequest(url, opts) };
-            } catch (e) {
-                if (/Пустой ответ/.test(String(e?.message))) return { fetchansver: '' }; // пустое тело = «нет данных»
-                throw e;
-            }
+        await takeSlot();
+        try {
+            return await crmRequest(url, opts);
+        } catch (e) {
+            if (/Пустой ответ/.test(String(e?.message))) return ''; // пустое тело = «нет данных»
+            throw e;
+        } finally {
+            freeSlot();
         }
-        const res = await fetch(url, opts);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return { fetchansver: await res.text() };
+    }
+
+    // Не больше MAX_PARALLEL запросов одновременно: у ученика с 8 услугами их набирается несколько десятков
+    let activeRequests = 0;
+    const waiting = [];
+    function takeSlot() {
+        if (activeRequests < MAX_PARALLEL) { activeRequests++; return Promise.resolve(); }
+        return new Promise((resolve) => waiting.push(resolve));
+    }
+    function freeSlot() {
+        const next = waiting.shift();
+        if (next) next(); // место сразу переходит следующему
+        else activeRequests--;
     }
 
     // ── Иконки (stroke = currentColor, цвет через --ic) ─────────────────────
@@ -175,464 +187,6 @@
     };
     const ico = (n, cls = '') => `<svg class="sth-i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 
-    // ── Стили (вставляются в документ iframe) ───────────────────────────────
-    const CSS = `
-    #${BLOCK_ID}{--bg:#2a303c;--line:rgba(255,255,255,.08);--txt:#e5e9f0;--mut:#9aa7bd;margin:0;padding:10px 18px 12px;background:linear-gradient(180deg,#2e3440,#2a303c);border-bottom:1px solid var(--line);font-family:Roboto,system-ui,sans-serif;color:var(--txt);font-size:13px;line-height:1.4;box-sizing:border-box}
-    #${BLOCK_ID} *{box-sizing:border-box}
-    #${BLOCK_ID} .sth-head{display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none}
-    #${BLOCK_ID} .sth-title{font-weight:700;font-size:13px;letter-spacing:.2px;display:flex;align-items:center;gap:7px}
-    #${BLOCK_ID} .sth-title .sth-i{--ic:#7dd3fc}
-    #${BLOCK_ID} .sth-id{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--mut);padding:1px 7px;border-radius:999px;background:rgba(255,255,255,.06)}
-    #${BLOCK_ID} .sth-role{font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;display:inline-flex;align-items:center;gap:5px;border:1px solid}
-    #${BLOCK_ID} .sth-role.student{--ic:#86efac;color:#86efac;background:rgba(134,239,172,.1);border-color:rgba(134,239,172,.35)}
-    #${BLOCK_ID} .sth-role.parent{--ic:#fbbf24;color:#fbbf24;background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.35)}
-    #${BLOCK_ID} .sth-crm{font-size:12px;font-weight:600;color:#7dd3fc;text-decoration:none;padding:1px 9px;border-radius:999px;border:1px solid rgba(125,211,252,.4);background:rgba(125,211,252,.1)}
-    #${BLOCK_ID} .sth-crm:hover,#${BLOCK_ID} .sth-lnk:hover b{text-decoration:underline}
-    #${BLOCK_ID} .sth-lnk{color:inherit;text-decoration:none}
-    #${BLOCK_ID} .sth-lnk b{color:#7dd3fc}
-    #${BLOCK_ID} .sth-open{display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:1px 7px;border-radius:6px;border:1px solid rgba(125,211,252,.55);background:rgba(56,189,248,.12);color:#7dd3fc!important;font-size:11px;font-weight:600;text-decoration:none!important;white-space:nowrap;vertical-align:middle}
-    #${BLOCK_ID} .sth-open:hover{background:rgba(56,189,248,.28);color:#e0f2fe!important}
-    #${BLOCK_ID} .sth-open .sth-i{--ic:currentColor;width:13.8px;height:13.8px}
-    #${BLOCK_ID} .sth-role.corp{--ic:#d8b4fe;color:#d8b4fe;background:rgba(192,132,252,.14);border-color:rgba(192,132,252,.5)}
-    #${BLOCK_ID} .sth-role.unknown{--ic:#94a3b8;color:#94a3b8;background:rgba(148,163,184,.1);border-color:rgba(148,163,184,.3)}
-    #${BLOCK_ID} .sth-spacer{flex:1}
-    #${BLOCK_ID} .sth-btn{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--mut);cursor:pointer;padding:0}
-    #${BLOCK_ID} .sth-btn:hover{background:rgba(255,255,255,.1);color:var(--txt)}
-    #${BLOCK_ID} .sth-btn .sth-i{--ic:currentColor;width:16.1px;height:16.1px}
-    #${BLOCK_ID} .sth-chev{transition:transform .2s}
-    #${BLOCK_ID}.collapsed .sth-chev{transform:rotate(-90deg)}
-    #${BLOCK_ID}.collapsed .sth-body{display:none}
-    #${BLOCK_ID} .sth-body{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-    #${BLOCK_ID} .sth-card{padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--line);border-left:3px solid var(--ic,#64748b);min-width:0}
-    #${BLOCK_ID} .sth-card.wide{flex:1 1 100%}
-    #${BLOCK_ID} .sth-card:not(.wide){flex:0 0 auto;padding:5px 10px;display:flex;align-items:center;gap:8px;border-radius:8px}
-    #${BLOCK_ID} .sth-card:not(.wide) .sth-lbl{margin:0;white-space:nowrap}
-    #${BLOCK_ID} .sth-card:not(.wide) .sth-sub{display:none}
-    #${BLOCK_ID} .sth-card.ok{--ic:#4ade80}
-    #${BLOCK_ID} .sth-card.warn{--ic:#fbbf24}
-    #${BLOCK_ID} .sth-card.bad{--ic:#f87171}
-    #${BLOCK_ID} .sth-card.mute{--ic:#64748b}
-    #${BLOCK_ID} .sth-card.km{background:linear-gradient(135deg,#991b1b,#dc2626);border:1px solid #fca5a5;border-left:4px solid #fff;box-shadow:0 0 0 1px rgba(248,113,113,.35),0 4px 18px rgba(220,38,38,.45);animation:sthKmPulse 2.4s ease-in-out infinite}
-    #${BLOCK_ID} .sth-card.bad.km .sth-lbl{color:#fee2e2!important}
-    #${BLOCK_ID} .sth-card.bad.km .sth-val{color:#fff!important;font-size:14px;font-weight:800;letter-spacing:.2px;text-shadow:0 1px 2px rgba(0,0,0,.35)}
-    #${BLOCK_ID} .sth-card.bad.km .sth-sub{color:#fecaca!important}
-    #${BLOCK_ID} .sth-apcopy{display:inline-flex;align-items:center;justify-content:center;margin-left:6px;width:24px;height:22px;padding:0;border-radius:6px;border:1px solid rgba(167,139,250,.55);background:rgba(167,139,250,.14);color:#c4b5fd;cursor:pointer;vertical-align:middle}
-    #${BLOCK_ID} .sth-apcopy .sth-i{--ic:currentColor;width:13px;height:13px}
-    #${BLOCK_ID} .sth-apcopy:hover{background:rgba(167,139,250,.32)}
-    #${BLOCK_ID} .sth-apcopy.done{background:rgba(74,222,128,.25);border-color:#4ade80;color:#86efac}
-    #${BLOCK_ID} .sth-aphelp{cursor:help}
-    #${BLOCK_ID} .sth-pill .sth-i{width:13px;height:13px;margin-right:3px}
-    #${BLOCK_ID} .sth-mq{position:relative;display:block;overflow:hidden;max-width:280px;white-space:nowrap}
-    #${BLOCK_ID} .sth-mqi{position:relative;display:inline-block;white-space:nowrap;animation:sthMq 24s ease-in-out infinite alternate}
-    #${BLOCK_ID} .sth-mq:hover .sth-mqi{animation-play-state:paused}
-    @keyframes sthMq{0%,12%{left:0;transform:translateX(0)}88%,100%{left:100%;transform:translateX(-100%)}}
-    @media (prefers-reduced-motion:reduce){#${BLOCK_ID} .sth-mqi{animation:none}#${BLOCK_ID} .sth-mq{text-overflow:ellipsis}}
-    #${BLOCK_ID} .sth-promoopen{display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:1px 8px;border-radius:6px;border:1px solid rgba(244,114,182,.6);background:rgba(244,114,182,.14);color:#f9a8d4;font-size:11px;font-weight:600;cursor:pointer;vertical-align:middle;white-space:nowrap}
-    #${BLOCK_ID} .sth-promoopen .sth-i{--ic:currentColor;width:12px;height:12px;margin:0}
-    #${BLOCK_ID} .sth-promoopen:hover{background:rgba(244,114,182,.32)}
-    #${BLOCK_ID} .sth-promoopen.done{background:rgba(74,222,128,.25);border-color:#4ade80;color:#86efac}
-    #${BLOCK_ID} .sth-pv{display:inline-flex;align-items:center}
-    #${BLOCK_ID} .sth-inst{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:4px}
-    #${BLOCK_ID} .sth-inst .sth-open{margin-left:0}
-    #${BLOCK_ID} .sth-stgs{display:inline-flex;flex-wrap:wrap;gap:4px}
-    #${BLOCK_ID} .sth-stg{display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid;white-space:nowrap}
-    #${BLOCK_ID} .sth-stg .sth-i{width:11px;height:11px;margin:0}
-    #${BLOCK_ID} .sth-stg.ok{color:#bbf7d0;background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.45)}
-    #${BLOCK_ID} .sth-stg.mute{color:#cbd5e1;background:rgba(148,163,184,.12);border-color:rgba(148,163,184,.4)}
-    #${BLOCK_ID} .sth-stg.bad{color:#fecaca;background:rgba(239,68,68,.25);border-color:rgba(252,165,165,.6)}
-    #${BLOCK_ID} .sth-stg.warn{color:#fde68a;background:rgba(251,191,36,.16);border-color:rgba(251,191,36,.5)}
-    #${BLOCK_ID} .sth-table td.cr{white-space:normal;min-width:230px}
-    #${BLOCK_ID}.tp .sth-body{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:8px;align-items:start}
-    #${BLOCK_ID}.tp.collapsed .sth-body{display:none}
-    #${BLOCK_ID}.tp .sth-body:empty{display:none}
-    #${BLOCK_ID}.tp .sth-card,#${BLOCK_ID}.tp .sth-card.wide,#${BLOCK_ID}.tp .sth-card:not(.wide){display:block;flex:none;grid-column:auto;padding:8px 12px;border-radius:10px}
-    #${BLOCK_ID}.tp .sth-card:not(.wide) .sth-lbl{margin-bottom:3px}
-    #${BLOCK_ID}.tp .sth-card:not(.wide) .sth-sub{display:block}
-    #${BLOCK_ID}.tp .sth-card{min-width:0;overflow:hidden}
-    #${BLOCK_ID}.tp .sth-list li{flex-wrap:wrap;gap:2px 10px}
-    #${BLOCK_ID}.tp .sth-lsvc{word-break:break-all}
-    @keyframes sthLivePulse{0%,100%{box-shadow:0 0 0 1px rgba(248,113,113,.4),0 4px 14px rgba(220,38,38,.35)}50%{box-shadow:0 0 0 2px rgba(254,202,202,.6),0 4px 24px rgba(239,68,68,.75)}}
-    @keyframes sthSoonPulse{0%,100%{box-shadow:0 0 0 1px rgba(251,191,36,.35),0 2px 10px rgba(245,158,11,.22)}50%{box-shadow:0 0 0 2px rgba(253,224,71,.55),0 3px 18px rgba(245,158,11,.55)}}
-    #${BLOCK_ID} .sth-card.live{--ic:#fff;background:linear-gradient(135deg,#991b1b,#dc2626);border:1px solid #fca5a5;border-left:4px solid #fff;animation:sthLivePulse 1.8s ease-in-out infinite}
-    #${BLOCK_ID} .sth-card.live .sth-lbl,#${BLOCK_ID} .sth-card.live .sth-val{color:#fff!important}
-    #${BLOCK_ID} .sth-card.live .sth-val{font-size:14px;font-weight:800;text-shadow:0 1px 2px rgba(0,0,0,.35)}
-    #${BLOCK_ID} .sth-card.live .sth-sub,#${BLOCK_ID} .sth-card.live .sth-list li{color:#fee2e2!important}
-    #${BLOCK_ID} .sth-card.soonp{background:rgba(251,191,36,.13);border:1px solid rgba(251,191,36,.65);border-left:4px solid #f59e0b;animation:sthSoonPulse 2.4s ease-in-out infinite}
-    #${BLOCK_ID} .sth-card.soonp .sth-val{font-weight:800}
-    #${BLOCK_ID} .sth-hchip.live{color:#fff;background:linear-gradient(135deg,#b91c1c,#ef4444);border-color:#fecaca;font-weight:800;animation:sthLivePulse 1.8s ease-in-out infinite}
-    #${BLOCK_ID} .sth-hchip.soonp{font-weight:800;animation:sthSoonPulse 2.4s ease-in-out infinite}
-    #${BLOCK_ID} .sth-list li.ph-done{opacity:.5}
-    #${BLOCK_ID} .sth-list li.ph-live{font-weight:800}
-    #${BLOCK_ID} .sth-ph{display:inline-block;margin-right:6px;padding:0 6px;border-radius:999px;font-size:10px;font-style:normal;font-weight:800;letter-spacing:.3px;text-transform:uppercase;vertical-align:1px}
-    #${BLOCK_ID} .sth-ph.live{color:#991b1b;background:#fff}
-    #${BLOCK_ID} .sth-ph.soon{color:#78350f;background:#fcd34d}
-    #${BLOCK_ID} .sth-ph.done{color:#94a3b8;background:rgba(148,163,184,.18)}
-    #${BLOCK_ID}.light .sth-card.soonp{background:rgba(245,158,11,.16);border-color:rgba(217,119,6,.6);border-left-color:#d97706}
-    #${BLOCK_ID}.light .sth-card.live:not(.km):not(.vac){background:linear-gradient(135deg,#991b1b,#dc2626);box-shadow:0 2px 12px rgba(220,38,38,.4)}
-    #${BLOCK_ID}.light .sth-card.soonp:not(.km):not(.vac){background:#fffbeb}
-    #${BLOCK_ID}.light .sth-hchip.live{color:#b91c1c;background:rgba(220,38,38,.14);border-color:rgba(220,38,38,.65)}
-    #${BLOCK_ID}.light .sth-hchip.soonp{color:#92400e}
-    #${BLOCK_ID}.light .sth-list li.ph-done{opacity:.55}
-    #${BLOCK_ID}.light .sth-ph.done{color:#64748b;background:rgba(100,116,139,.14)}
-    #${BLOCK_ID}.light .sth-ph.soon{color:#78350f;background:#fde68a}
-    /* --- Уроки сегодня: читаемые строки и бейдж LIVE --- */
-    #${BLOCK_ID} .sth-card.live .sth-lbl{display:flex;align-items:center;gap:6px;letter-spacing:.6px}
-    #${BLOCK_ID} .sth-card.live .sth-lbl::after{content:'\\25CF  LIVE';margin-left:auto;padding:1px 8px;border-radius:999px;background:#fff;color:#b91c1c;font-size:10px;font-weight:800;letter-spacing:.8px;animation:sthLivePulse 1.8s ease-in-out infinite}
-    #${BLOCK_ID} .sth-card.live .sth-val{font-size:15px;line-height:1.25;margin-top:2px}
-    #${BLOCK_ID} .sth-card.live .sth-list{gap:5px;margin-top:8px}
-    #${BLOCK_ID} .sth-card.live .sth-list li{align-items:center;padding:6px 10px;border-radius:9px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24)}
-    #${BLOCK_ID} .sth-card.live .sth-list li.ph-live{background:rgba(255,255,255,.24);border-color:rgba(255,255,255,.7)}
-    #${BLOCK_ID} .sth-card.live .sth-list li,#${BLOCK_ID} .sth-card.live .sth-list li *{color:#fff!important}
-    #${BLOCK_ID} .sth-card.live .sth-list li.ph-done{opacity:.6}
-    #${BLOCK_ID} .sth-card.live .sth-list li .sth-lsvc{padding:1px 7px;border-radius:6px;background:rgba(0,0,0,.3);font-size:11.5px}
-    #${BLOCK_ID} .sth-card.live .sth-list li .sth-ph.live{color:#b91c1c!important;background:#fff}
-    #${BLOCK_ID} .sth-card.live .sth-list li .sth-ph.soon{color:#78350f!important;background:#fcd34d}
-    #${BLOCK_ID} .sth-card.live .sth-list li .sth-ph.done{color:#fee2e2!important;background:rgba(0,0,0,.25)}
-    #${BLOCK_ID} .sth-card.soonp .sth-list{gap:5px;margin-top:8px}
-    #${BLOCK_ID} .sth-card.soonp .sth-list li{align-items:center;padding:5px 10px;border-radius:9px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.4)}
-    #${BLOCK_ID}.light .sth-card.soonp .sth-list li,#${BLOCK_ID}.light .sth-card.soonp .sth-list li *:not(.sth-ph){color:#78350f}
-    #${BLOCK_ID} .sth-card.soonp .sth-lsvc{padding:1px 7px;border-radius:6px;background:rgba(0,0,0,.2)}
-    #${BLOCK_ID}.light .sth-card.soonp .sth-lsvc{background:rgba(245,158,11,.22)}
-    #${BLOCK_ID} .sth-tid{display:inline-block;margin-left:4px;padding:0 6px;border-radius:6px;background:rgba(148,163,184,.2);font-family:ui-monospace,Consolas,monospace;font-size:11px;font-weight:700}
-    #${BLOCK_ID} .sth-card.live .sth-tid{background:rgba(0,0,0,.3)}
-    #${BLOCK_ID} .sth-key{display:inline-flex;align-items:center;justify-content:center;width:24px;height:22px;padding:0;margin-left:4px;border-radius:6px;border:1px solid rgba(245,179,0,.6);background:rgba(245,179,0,.14);color:#fbbf24;cursor:pointer;vertical-align:middle}
-    #${BLOCK_ID} .sth-key .sth-i{--ic:currentColor;width:13px;height:13px}
-    #${BLOCK_ID} .sth-key:hover{background:rgba(245,179,0,.32)}
-    #${BLOCK_ID} .sth-key.busy{opacity:.55;pointer-events:none}
-    #${BLOCK_ID} .sth-key.done{background:rgba(74,222,128,.25);border-color:#4ade80;color:#86efac}
-    #${BLOCK_ID} .sth-key.err{background:rgba(248,113,113,.25);border-color:#f87171;color:#fca5a5}
-    #${BLOCK_ID}.light .sth-key{color:#b45309;background:rgba(245,158,11,.12);border-color:rgba(217,119,6,.55)}
-    #${BLOCK_ID}.light .sth-key.done{color:#15803d;background:rgba(22,163,74,.12);border-color:rgba(22,163,74,.5)}
-    #${BLOCK_ID}.light .sth-key.err{color:#b91c1c;background:rgba(220,38,38,.1);border-color:rgba(220,38,38,.5)}
-    #${BLOCK_ID} .sth-card.live .sth-key{background:rgba(255,255,255,.2);border-color:#fff;color:#fff!important}
-    #${BLOCK_ID} .sth-trow{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:3px;font-size:12px;font-weight:500}
-    #${BLOCK_ID} .sth-trow.ph-done{opacity:.5}
-    #${BLOCK_ID} .sth-card.live .sth-trow,#${BLOCK_ID} .sth-card.live .sth-trow *{color:#fff!important}
-    #${BLOCK_ID} .sth-key{position:relative;transition:background-color .16s ease,border-color .16s ease,transform .16s ease}
-    #${BLOCK_ID} .sth-key:hover{transform:translateY(-1px) rotate(-8deg)}
-    #${BLOCK_ID} .sth-key.busy .sth-i{animation:sthKeySpin .9s linear infinite}
-    #${BLOCK_ID} .sth-key.done{animation:sthKeyPop .55s cubic-bezier(.3,1.7,.5,1)}
-    #${BLOCK_ID} .sth-key.err{animation:sthKeyShake .45s}
-    #${BLOCK_ID} .sth-key::after{content:'';position:absolute;inset:-1px;border-radius:7px;border:2px solid currentColor;opacity:0;pointer-events:none}
-    #${BLOCK_ID} .sth-key.done::after{animation:sthKeyRing .7s ease-out}
-    @keyframes sthKeyRing{0%{opacity:.8;transform:scale(1)}100%{opacity:0;transform:scale(1.9)}}
-    @keyframes sthKeySpin{to{transform:rotate(360deg)}}
-    @keyframes sthKeyPop{0%{transform:scale(.6) rotate(-25deg)}60%{transform:scale(1.18) rotate(8deg)}100%{transform:none}}
-    @keyframes sthKeyShake{0%,100%{transform:none}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}
-    #${BLOCK_ID} .sth-cap{display:inline-block;margin-right:6px;padding:0 8px;border-radius:999px;font-size:10px;font-style:normal;font-weight:700;letter-spacing:.4px;text-transform:uppercase;line-height:17px;color:#c4b5fd;background:rgba(167,139,250,.16);border:1px solid rgba(167,139,250,.5);vertical-align:1px}
-    #${BLOCK_ID}.light .sth-cap{color:#6d28d9;background:rgba(124,58,237,.1);border-color:rgba(124,58,237,.45)}
-    #${BLOCK_ID}.light .sth-card.soonp .sth-list li .sth-cap{color:#6d28d9}
-    #${BLOCK_ID} .sth-card.live .sth-cap{background:rgba(255,255,255,.2);border-color:rgba(255,255,255,.65)}
-    /* --- Капсула «Преподаватель» и ключик логинера: заметнее и аккуратнее --- */
-    #${BLOCK_ID} .sth-cap,#${BLOCK_ID}.light .sth-cap{padding:0 10px;font-size:10.5px;line-height:18px;color:#fff;background:linear-gradient(135deg,#2563eb,#0ea5e9);border:1px solid rgba(255,255,255,.4);box-shadow:0 1px 6px rgba(37,99,235,.5)}
-    #${BLOCK_ID} .sth-card.live .sth-cap,#${BLOCK_ID}.light .sth-card.live .sth-cap{background:linear-gradient(135deg,#15803d,#22c55e);border-color:#fff;box-shadow:0 1px 8px rgba(0,0,0,.35)}
-    #${BLOCK_ID}.light .sth-card.soonp .sth-list li .sth-cap{color:#fff}
-    #${BLOCK_ID} .sth-key,#${BLOCK_ID}.light .sth-key{width:26px;height:26px;margin-left:6px;border:0;border-radius:50%;color:#451a03;background:linear-gradient(135deg,#fde047,#f59e0b);box-shadow:0 2px 8px rgba(245,158,11,.5),inset 0 1px 0 rgba(255,255,255,.55)}
-    #${BLOCK_ID} .sth-key .sth-i{width:15px;height:15px}
-    #${BLOCK_ID} .sth-key:hover,#${BLOCK_ID}.light .sth-key:hover{background:linear-gradient(135deg,#fef08a,#fbbf24);box-shadow:0 3px 14px rgba(245,158,11,.75),inset 0 1px 0 rgba(255,255,255,.6);transform:scale(1.14) rotate(-14deg)}
-    #${BLOCK_ID} .sth-key.done,#${BLOCK_ID}.light .sth-key.done{color:#052e16;background:linear-gradient(135deg,#86efac,#22c55e);box-shadow:0 2px 10px rgba(34,197,94,.6)}
-    #${BLOCK_ID} .sth-key.err,#${BLOCK_ID}.light .sth-key.err{color:#fff;background:linear-gradient(135deg,#fb7185,#dc2626);box-shadow:0 2px 10px rgba(220,38,38,.6)}
-    #${BLOCK_ID} .sth-key::after{border-radius:50%;inset:-2px}
-    #${BLOCK_ID} .sth-card.live .sth-list li .sth-key{color:#451a03!important;background:linear-gradient(135deg,#fde047,#f59e0b)!important;box-shadow:0 0 0 2px rgba(255,255,255,.9),0 2px 10px rgba(0,0,0,.35)!important}
-    #${BLOCK_ID} .sth-card.live .sth-list li .sth-key.done{color:#052e16!important;background:linear-gradient(135deg,#86efac,#22c55e)!important}
-    #${BLOCK_ID} .sth-card.live .sth-list li .sth-key.err{color:#fff!important;background:linear-gradient(135deg,#fb7185,#991b1b)!important}
-    /* Строка урока в две линии: сверху услуга (с многоточием), снизу преподаватель */
-    #${BLOCK_ID} .sth-lessons li{flex-direction:column;align-items:stretch;gap:6px}
-    #${BLOCK_ID} .sth-lessons li>span:first-child{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap}
-    #${BLOCK_ID} .sth-lessons li>span:first-child .sth-lsvc{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:normal}
-    #${BLOCK_ID} .sth-lessons li>b{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
-    #${BLOCK_ID} .sth-lessons .sth-tid{margin-left:0}
-    /* --- Красная карточка: ключик голубой (жёлтый на красном терялся) + строка урока строго в границах --- */
-    #${BLOCK_ID} .sth-card.live .sth-key,#${BLOCK_ID} .sth-card.live .sth-list li .sth-key,#${BLOCK_ID} .sth-card.live .sth-trow .sth-key{color:#fff!important;background:linear-gradient(135deg,#38bdf8,#2563eb)!important;box-shadow:0 0 0 2px rgba(255,255,255,.92),0 2px 10px rgba(0,0,0,.4)!important}
-    #${BLOCK_ID} .sth-card.live .sth-key.done,#${BLOCK_ID} .sth-card.live .sth-list li .sth-key.done,#${BLOCK_ID} .sth-card.live .sth-trow .sth-key.done{color:#052e16!important;background:linear-gradient(135deg,#86efac,#22c55e)!important}
-    #${BLOCK_ID} .sth-card.live .sth-key.err,#${BLOCK_ID} .sth-card.live .sth-list li .sth-key.err,#${BLOCK_ID} .sth-card.live .sth-trow .sth-key.err{color:#fff!important;background:linear-gradient(135deg,#64748b,#0f172a)!important}
-    #${BLOCK_ID} .sth-lessons{grid-template-columns:minmax(0,1fr)}
-    #${BLOCK_ID} .sth-lessons li,#${BLOCK_ID}.tp .sth-lessons li{display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:flex-start;gap:6px;width:100%;min-width:0;max-width:100%;box-sizing:border-box}
-    #${BLOCK_ID} .sth-lessons li>b{justify-content:flex-start;min-width:0;text-align:left}
-    /* --- Услуга (STK) переносится на новую строку целиком --- */
-    #${BLOCK_ID} .sth-lessons li>span:first-child{flex-wrap:wrap;overflow:visible;white-space:normal;row-gap:4px}
-    #${BLOCK_ID} .sth-lessons li>span:first-child .sth-lsvc{flex:1 1 100%;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;word-break:break-all;line-height:1.35}
-    /* --- Ссылки CRM / TRM у преподавателя --- */
-    #${BLOCK_ID} .sth-ext,#${BLOCK_ID}.light .sth-ext{display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 9px;border-radius:999px;font-size:10.5px;font-weight:800;letter-spacing:.5px;text-decoration:none;color:#fff;border:1px solid rgba(255,255,255,.4);transition:transform .16s ease,box-shadow .16s ease,filter .16s ease}
-    #${BLOCK_ID} .sth-ext.crm{background:linear-gradient(135deg,#7c3aed,#a855f7);box-shadow:0 1px 6px rgba(124,58,237,.5)}
-    #${BLOCK_ID} .sth-ext.trm{background:linear-gradient(135deg,#0d9488,#14b8a6);box-shadow:0 1px 6px rgba(13,148,136,.5)}
-    #${BLOCK_ID} .sth-ext:hover{transform:translateY(-1px) scale(1.06);filter:brightness(1.12);color:#fff}
-    #${BLOCK_ID} .sth-card.live .sth-ext,#${BLOCK_ID} .sth-card.live .sth-list li .sth-ext,#${BLOCK_ID} .sth-card.live .sth-trow .sth-ext{color:#fff!important;border-color:#fff;box-shadow:0 1px 8px rgba(0,0,0,.35)}
-    /* --- CRM / TRM: круглые кнопки-иконки, как ключик --- */
-    #${BLOCK_ID} .sth-ext,#${BLOCK_ID}.light .sth-ext{width:26px;height:26px;padding:0;border-radius:50%;border:0;box-shadow:0 2px 8px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.35)}
-    #${BLOCK_ID} .sth-ext .sth-i{--ic:currentColor;width:15px;height:15px}
-    #${BLOCK_ID} .sth-ext.crm{box-shadow:0 2px 8px rgba(124,58,237,.55),inset 0 1px 0 rgba(255,255,255,.35)}
-    #${BLOCK_ID} .sth-ext.trm{box-shadow:0 2px 8px rgba(13,148,136,.55),inset 0 1px 0 rgba(255,255,255,.35)}
-    #${BLOCK_ID} .sth-ext:hover{transform:scale(1.14) rotate(-10deg)}
-    #${BLOCK_ID} .sth-card.live .sth-ext,#${BLOCK_ID} .sth-card.live .sth-list li .sth-ext,#${BLOCK_ID} .sth-card.live .sth-trow .sth-ext{border:0;box-shadow:0 0 0 2px rgba(255,255,255,.92),0 2px 10px rgba(0,0,0,.4)}
-    @keyframes sthKmPulse{0%,100%{box-shadow:0 0 0 1px rgba(248,113,113,.35),0 4px 14px rgba(220,38,38,.35)}50%{box-shadow:0 0 0 2px rgba(254,202,202,.55),0 4px 22px rgba(239,68,68,.7)}}
-    #${BLOCK_ID} .sth-card.vac{background:linear-gradient(135deg,#b45309,#f59e0b);border:1px solid #fde68a;border-left:4px solid #fff;box-shadow:0 0 0 1px rgba(251,191,36,.35),0 4px 18px rgba(245,158,11,.45)}
-    #${BLOCK_ID} .sth-card.warn.vac .sth-lbl{color:#fffbeb!important}
-    #${BLOCK_ID} .sth-card.warn.vac .sth-val{color:#fff!important;font-size:14px;font-weight:800;text-shadow:0 1px 2px rgba(0,0,0,.4)}
-    #${BLOCK_ID} .sth-card.warn.vac .sth-sub{color:#fef3c7!important}
-    #${BLOCK_ID} .sth-lbl{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;margin-bottom:3px}
-    #${BLOCK_ID} .sth-lbl .sth-i{--ic:var(--ic)}
-    #${BLOCK_ID} .sth-val{font-weight:700;font-size:13px}
-    #${BLOCK_ID} .sth-card.ok .sth-val{color:#86efac}
-    #${BLOCK_ID} .sth-card.warn .sth-val{color:#fcd34d}
-    #${BLOCK_ID} .sth-card.bad .sth-val{color:#fca5a5}
-    #${BLOCK_ID} .sth-card.mute .sth-val{color:#94a3b8}
-    #${BLOCK_ID} .sth-sub{color:var(--mut);font-size:11.5px;margin-top:2px;font-weight:400}
-    #${BLOCK_ID} .sth-more{margin-top:4px}
-    #${BLOCK_ID} .sth-more>summary{cursor:pointer;color:#7dd3fc;font-size:11.5px;list-style:none;user-select:none}
-    #${BLOCK_ID} .sth-more>summary::-webkit-details-marker{display:none}
-    #${BLOCK_ID} .sth-more>summary::before{content:'▸ ';font-size:10px}
-    #${BLOCK_ID} .sth-more[open]>summary::before{content:'▾ '}
-    #${BLOCK_ID} .sth-list{margin:4px 0 0;padding:0;list-style:none;display:grid;gap:2px}
-    #${BLOCK_ID} .sth-list li{display:flex;justify-content:space-between;gap:10px;font-size:12px;font-weight:500}
-    #${BLOCK_ID} .sth-list li span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-    #${BLOCK_ID} .sth-list b{font-variant-numeric:tabular-nums}
-    #${BLOCK_ID} .sth-list b.neg{color:#fca5a5}
-    #${BLOCK_ID} .sth-list b.zero{color:#94a3b8}
-    #${BLOCK_ID} .sth-list b.pos{color:#86efac}
-    #${BLOCK_ID} .sth-list b.warn{color:#fcd34d}
-    #${BLOCK_ID} .sth-tablewrap{overflow-x:auto;margin-top:6px}
-    #${BLOCK_ID} .sth-table{width:100%;border-collapse:collapse;font-size:12px}
-    #${BLOCK_ID} .sth-table th{text-align:left;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;color:var(--mut);padding:2px 8px 6px 0;white-space:nowrap}
-    #${BLOCK_ID} .sth-th{display:inline-flex;align-items:center;gap:5px;vertical-align:middle}
-    #${BLOCK_ID} .sth-table td .sth-pill,#${BLOCK_ID} .sth-table td .sth-evbtn{vertical-align:middle}
-    #${BLOCK_ID} .sth-table td.ev{display:table-cell}
-    #${BLOCK_ID} .sth-table td{line-height:1.2}
-    #${BLOCK_ID} .sth-table td .sth-pill{display:inline-flex;align-items:center;line-height:1.3;margin:0}
-    #${BLOCK_ID} .sth-table td .sth-evbtn{margin:2px 5px 2px 0;line-height:1.3;vertical-align:middle}
-    #${BLOCK_ID} .sth-table td.bal{line-height:1.3}
-    #${BLOCK_ID} .sth-th .sth-i{--ic:#7dd3fc;width:14.9px;height:14.9px}
-    #${BLOCK_ID} .sth-th .c-layers2{--ic:#60a5fa}
-    #${BLOCK_ID} .sth-th .c-wallet{--ic:#fbbf24}
-    #${BLOCK_ID} .sth-th .c-shield{--ic:#fb7185}
-    #${BLOCK_ID} .sth-th .c-teacher{--ic:#c4b5fd}
-    #${BLOCK_ID} .sth-th .c-tag{--ic:#f472b6}
-    #${BLOCK_ID} .sth-th .c-coins{--ic:#facc15}
-    #${BLOCK_ID} .sth-th .c-spark{--ic:#a78bfa}
-    #${BLOCK_ID} .sth-th .c-clock{--ic:#38bdf8}
-    #${BLOCK_ID} .sth-th .c-doc{--ic:#34d399}
-    #${BLOCK_ID} .sth-i{filter:drop-shadow(0 1px 0 rgba(255,255,255,.28)) drop-shadow(0 2px 2px rgba(0,0,0,.65))}
-    #${BLOCK_ID} .sth-th .sth-i{stroke-width:2.1;filter:drop-shadow(0 1px 0 rgba(255,255,255,.35)) drop-shadow(0 2px 2px rgba(0,0,0,.7)) drop-shadow(0 0 5px var(--ic))}
-    #${BLOCK_ID} .sth-lbl .sth-i,#${BLOCK_ID} .sth-title .sth-i{stroke-width:2;filter:drop-shadow(0 1px 0 rgba(255,255,255,.3)) drop-shadow(0 2px 2px rgba(0,0,0,.65)) drop-shadow(0 0 4px var(--ic))}
-    #${BLOCK_ID} .sth-table td{padding:6px 8px 6px 0;border-top:1px solid var(--line);vertical-align:middle;white-space:nowrap}
-    #${BLOCK_ID} .sth-table td.svc{white-space:normal;min-width:190px;max-width:340px}
-    #${BLOCK_ID} .svc-name{white-space:normal;word-break:break-all}
-    #${BLOCK_ID} .sth-tplbox.tpl-hot{border-color:rgba(251,191,36,.55);border-left-color:#fbbf24;background:linear-gradient(135deg,rgba(251,191,36,.12),rgba(251,191,36,.03));box-shadow:0 0 0 1px rgba(251,191,36,.15),0 4px 16px rgba(251,191,36,.08)}
-    #${BLOCK_ID} .sth-tplbox.tpl-km{border-color:rgba(248,113,113,.7);border-left-color:#f87171;background:linear-gradient(135deg,rgba(248,113,113,.2),rgba(248,113,113,.05));box-shadow:0 0 0 1px rgba(248,113,113,.25),0 4px 18px rgba(248,113,113,.15)}
-    #${BLOCK_ID} .sth-tplbox.tpl-hot>details>summary{color:#fde68a;font-size:12.5px}
-    #${BLOCK_ID} .sth-tplbox.tpl-km>details>summary{color:#fecaca;font-size:13px}
-    #${BLOCK_ID} .sth-tplbox.tpl-km .sth-tpl-h b{color:#fecaca;font-size:14px}
-    #${BLOCK_ID} .sth-tplbox .sth-tpl{background:rgba(0,0,0,.18)}
-    #${BLOCK_ID} .sth-body{max-height:62vh;overflow:auto;padding-right:4px}
-    #${BLOCK_ID} .sth-float-btn{margin-left:auto;border:1px solid var(--line);background:rgba(125,211,252,.12);color:#bae6fd;border-radius:8px;padding:3px 10px;font-size:12px;cursor:pointer}
-    #${BLOCK_ID} .sth-tplbtn{width:auto;padding:0 10px;gap:6px;display:inline-flex;align-items:center;font-size:12px;color:#fde68a;border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.1)}
-    #${BLOCK_ID} .sth-ov{position:fixed;inset:0;z-index:2147483000;background:rgba(5,8,15,.6);display:flex;align-items:flex-start;justify-content:center;padding:4vh 16px;backdrop-filter:blur(2px)}
-    #${BLOCK_ID} .sth-ov-panel{width:min(860px,100%);max-height:92vh;display:flex;flex-direction:column;background:#262c38;border:1px solid rgba(255,255,255,.14);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.6);padding:12px 14px}
-    #${BLOCK_ID} .sth-ov-h{display:flex;align-items:center;gap:10px;margin-bottom:8px}
-    #${BLOCK_ID} .sth-ov-h .sth-i{--ic:#fbbf24}
-    #${BLOCK_ID} .sth-ov-close{width:28px;height:28px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--txt);cursor:pointer}
-    #${BLOCK_ID} .sth-ov-list{overflow:auto;flex:1;min-height:0;padding-right:4px}
-    #${BLOCK_ID}.collapsed .sth-ov{display:flex}
-    #${BLOCK_ID} .sth-tpl-bar{display:flex;align-items:center;gap:10px;margin:8px 0}
-    #${BLOCK_ID} .sth-tbrand{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-    #${BLOCK_ID} .sth-tbrand button{background:rgba(255,255,255,.04);color:var(--mut);border:0;padding:3px 12px;font-size:12px;cursor:pointer}
-    #${BLOCK_ID} .sth-tbrand button.on{background:#3b82f6;color:#fff}
-    #${BLOCK_ID} .sth-tpl{margin:6px 0;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--line);border-left:3px solid #64748b}
-    #${BLOCK_ID} .sth-tpl.bad{border-left-color:#f87171}
-    #${BLOCK_ID} .sth-tpl.act{border-left-color:#fbbf24}
-    #${BLOCK_ID} .sth-tpl.fact{border-left-color:#60a5fa}
-    #${BLOCK_ID} .sth-tpl-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-    #${BLOCK_ID} .sth-tpl-h a{color:#7dd3fc;font-size:12px}
-    #${BLOCK_ID} .sth-table td.ev{white-space:normal;min-width:180px}
-    #${BLOCK_ID} .sth-evbtn{display:inline-block;margin:0 5px 4px 0;padding:3px 10px;border-radius:8px;border:1px solid rgba(251,191,36,.55);background:rgba(251,191,36,.16);color:#fde68a;font-size:12px;font-weight:600;cursor:pointer}
-    #${BLOCK_ID} .sth-evbtn:hover{background:rgba(251,191,36,.3)}
-    #${BLOCK_ID} .sth-evbtn.done{background:rgba(134,239,172,.25);border-color:rgba(134,239,172,.6);color:#bbf7d0}
-    #${BLOCK_ID} .sth-lsvc{color:#e2e8f0;font-family:ui-monospace,Consolas,monospace;font-size:12px}
-    #${BLOCK_ID} .sth-task{--g:100,116,139;--g1:#94a3b8;--g2:#64748b;--gt:#0f172a}
-    #${BLOCK_ID} .sth-task.out{--g:52,211,153;--g1:#10b981;--g2:#047857;--gt:#ffffff}
-    #${BLOCK_ID} .sth-task.l2{--g:56,189,248;--g1:#0ea5e9;--g2:#0369a1;--gt:#ffffff}
-    #${BLOCK_ID} li.sth-task{position:relative;list-style:none;margin:8px 0;padding:10px 12px;border-radius:12px;border:1px solid rgba(var(--g),.45);background:linear-gradient(100deg,rgba(var(--g),.16),rgba(18,23,33,.96) 45%),#161b27;box-shadow:0 0 0 1px rgba(var(--g),.35);overflow:hidden}
-    #${BLOCK_ID} li.sth-task::before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;background:linear-gradient(180deg,var(--g1),var(--g2));box-shadow:0 0 12px rgba(var(--g),.7)}
-    #${BLOCK_ID} .sth-grp{display:inline-flex;align-items:center;gap:6px;padding:3px 12px 3px 9px;border-radius:999px;font-size:12.5px;font-weight:800;letter-spacing:.3px;text-transform:uppercase;color:var(--gt,#fff);text-shadow:0 1px 2px rgba(0,0,0,.45);background:linear-gradient(135deg,var(--g1,#64748b),var(--g2,#475569));box-shadow:0 2px 10px rgba(var(--g,100,116,139),.45);margin:0 6px 2px 0;vertical-align:middle}
-    #${BLOCK_ID} .sth-grp .sth-i{--ic:currentColor;width:16.1px;height:16.1px}
-    #${BLOCK_ID} li.sth-task,#${BLOCK_ID} li.sth-task b{color:#f8fafc}
-    #${BLOCK_ID} li.sth-task .sth-tmeta,#${BLOCK_ID} li.sth-task .sth-cm-short{color:#dbe4f0 !important;font-size:12.5px}
-    #${BLOCK_ID} li.sth-task .sth-cm-toggle{color:#e0f2fe;background:rgba(var(--g),.28);border-color:rgba(var(--g),.6)}
-    #${BLOCK_ID} .sth-tmeta{margin-top:3px;color:var(--mut)}
-    #${BLOCK_ID} .sth-wait{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:700;font-size:11.5px;color:#fff;background:rgba(239,68,68,.55);border:1px solid rgba(252,165,165,.8)}
-    #${BLOCK_ID} .sth-cm-full{display:none;white-space:pre-wrap;word-break:break-word;margin-top:4px;padding:7px 9px;border-radius:8px;background:rgba(0,0,0,.2);color:var(--txt);font-size:12.5px;max-height:320px;overflow:auto}
-    #${BLOCK_ID} .sth-cm-full a{color:#7dd3fc}
-    #${BLOCK_ID} li.open .sth-cm-full{display:block}
-    #${BLOCK_ID} li.open .sth-cm-short{display:none}
-    #${BLOCK_ID} .sth-cm-toggle{margin-top:4px;border:1px solid var(--line);background:rgba(125,211,252,.1);color:#bae6fd;border-radius:8px;padding:2px 10px;font-size:12px;cursor:pointer}
-    #${BLOCK_ID} .sth-tpl-svcs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}
-    #${BLOCK_ID} .sth-svc{display:inline-flex;align-items:baseline;gap:6px;padding:3px 9px;border-radius:7px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);border-left:3px solid #64748b;font-size:12.5px;line-height:1.3;max-width:100%}
-    #${BLOCK_ID} .sth-svc.ad{border-left-color:#60a5fa}
-    #${BLOCK_ID} .sth-svc.kd{border-left-color:#f472b6}
-    #${BLOCK_ID} .sth-svc i{font-style:normal;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:#94a3b8}
-    #${BLOCK_ID} .sth-svc b{font-weight:600;color:#f1f5f9;word-break:break-all}
-    #${BLOCK_ID} .sth-tpl-list{max-height:min(60vh,520px);overflow:auto;padding-right:4px}
-    #${BLOCK_ID} .sth-tpl-act{margin-left:auto;display:inline-flex;align-items:center;gap:8px}
-    #${BLOCK_ID} .sth-tpl-act .sth-copy{margin-top:0}
-    #${BLOCK_ID} .sth-tpl-toggle{border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--mut);border-radius:8px;padding:3px 10px;font-size:12px;cursor:pointer}
-    #${BLOCK_ID} .sth-tpl:not(.open) .sth-tpl-body{display:none}
-    #${BLOCK_ID} .sth-tpl.open .sth-tpl-toggle{background:rgba(255,255,255,.14);color:var(--txt)}
-    #${BLOCK_ID} .sth-tpl-op{color:var(--mut);font-size:12px;margin:4px 0}
-    #${BLOCK_ID} .sth-tpl-say{white-space:pre-wrap;background:rgba(0,0,0,.18);border-radius:8px;padding:7px 9px;font-size:12.5px;}
-    #${BLOCK_ID} .sth-copy{margin-top:6px;border:1px solid var(--line);background:rgba(125,211,252,.12);color:#bae6fd;border-radius:8px;padding:3px 12px;font-size:12px;cursor:pointer}
-    #${BLOCK_ID} .sth-copy.done{background:rgba(134,239,172,.2);color:#bbf7d0}
-    #${BLOCK_ID} .sth-fold>summary{cursor:pointer;list-style:none}
-    #${BLOCK_ID} .sth-fold>summary::-webkit-details-marker{display:none}
-    #${BLOCK_ID} .sth-fold>summary::after{content:'▾';float:right;color:var(--mut)}
-    #${BLOCK_ID} .sth-fold[open]>summary::after{content:'▴'}
-    #${BLOCK_ID} .svc-name b{color:#cbd5e1}
-    #${BLOCK_ID} .svc-tags{margin-top:2px}
-    #${BLOCK_ID} .svc-tags .sth-chip{margin:0 4px 0 0}
-    #${BLOCK_ID} td.bal{font-weight:700;font-variant-numeric:tabular-nums}
-    #${BLOCK_ID} td.bal.neg{color:#fca5a5} #${BLOCK_ID} td.bal.warn{color:#fcd34d} #${BLOCK_ID} td.bal.pos{color:#86efac} #${BLOCK_ID} td.bal.zero{color:#94a3b8}
-    #${BLOCK_ID} .sth-pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent}
-    #${BLOCK_ID} .sth-pill.ok{color:#86efac;background:rgba(74,222,128,.1);border-color:rgba(74,222,128,.28)}
-    #${BLOCK_ID} .sth-pill.warn{color:#fcd34d;background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.3)}
-    #${BLOCK_ID} .sth-pill.bad{color:#fca5a5;background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.35)}
-    #${BLOCK_ID} .sth-pill.mute{color:#94a3b8;background:rgba(148,163,184,.08);border-color:rgba(148,163,184,.2)}
-    #${BLOCK_ID} .sth-chip{display:inline-block;margin-left:5px;padding:0 6px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.3px;background:rgba(148,163,184,.14);color:#aab6c9;vertical-align:1px}
-    #${BLOCK_ID} .sth-chip.brand{background:rgba(125,211,252,.14);color:#7dd3fc}
-    #${BLOCK_ID} .sth-chip.corp{background:rgba(192,132,252,.16);color:#d8b4fe}
-    #${BLOCK_ID} .sth-chip.bf{background:rgba(250,204,21,.16);color:#fde047}
-    #${BLOCK_ID} .sth-i{width:17.2px;height:17.2px;flex:none;fill:none;stroke:var(--ic,currentColor);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-    #${BLOCK_ID} .sth-load{display:flex;align-items:center;gap:8px;color:var(--mut);padding:8px 0 2px}
-    #${BLOCK_ID} .sth-spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(125,211,252,.25);border-top-color:#7dd3fc;animation:sthSpin .8s linear infinite}
-    #${BLOCK_ID} .sth-err{color:#fca5a5;padding:6px 0 0;grid-column:1/-1}
-    @keyframes sthSpin{to{transform:rotate(360deg)}}
-        #${BLOCK_ID}{position:relative;z-index:5;margin:0}
-    #${BLOCK_ID} .sth-hchips{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center}
-    #${BLOCK_ID} .sth-hchip{font-size:11.5px;font-weight:700;padding:2px 10px;border-radius:999px;border:1px solid;white-space:nowrap}
-    #${BLOCK_ID} .sth-hchip.bad{color:#fecaca;background:rgba(239,68,68,.3);border-color:rgba(252,165,165,.7)}
-    #${BLOCK_ID} .sth-hchip.warn{color:#fde68a;background:rgba(251,191,36,.18);border-color:rgba(251,191,36,.55)}
-    #${BLOCK_ID} .sth-hchip.info{color:#bae6fd;background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.5)}
-    #${BLOCK_ID} .sth-role.cross{--ic:#fcd34d;color:#fde68a;background:linear-gradient(135deg,rgba(245,158,11,.28),rgba(249,115,22,.2));border-color:rgba(251,191,36,.6);box-shadow:0 0 8px rgba(245,158,11,.25)}
-    #${BLOCK_ID} .sth-hchip.ok{color:#bbf7d0;background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.4)}
-    #${BLOCK_ID} .sth-tlink{color:inherit;text-decoration:none}
-    #${BLOCK_ID} .sth-tlink:hover b{text-decoration:underline}
-    #${BLOCK_ID}:not(.collapsed) .sth-body{max-height:60vh}
-    #${BLOCK_ID} .sth-ov{position:fixed}
-    /* ── Светлая тема (включается классом .light на блоке; настройка в «Настройках») ── */
-    #${BLOCK_ID}.light{--bg:#f8fafc;--line:rgba(15,23,42,.14);--txt:#1e293b;--mut:#64748b;background:linear-gradient(180deg,#ffffff,#f1f5f9);box-shadow:inset 0 -1px 0 rgba(15,23,42,.06)}
-    #${BLOCK_ID}.light .sth-title .sth-i{--ic:#0369a1}
-    #${BLOCK_ID}.light .sth-id{background:rgba(15,23,42,.06)}
-    #${BLOCK_ID}.light .sth-role.student{--ic:#15803d;color:#15803d;background:rgba(22,163,74,.1);border-color:rgba(22,163,74,.4)}
-    #${BLOCK_ID}.light .sth-role.parent{--ic:#b45309;color:#b45309;background:rgba(245,158,11,.12);border-color:rgba(217,119,6,.45)}
-    #${BLOCK_ID}.light .sth-role.corp{--ic:#7e22ce;color:#7e22ce;background:rgba(147,51,234,.1);border-color:rgba(147,51,234,.4)}
-    #${BLOCK_ID}.light .sth-role.unknown{--ic:#64748b;color:#475569;background:rgba(100,116,139,.1);border-color:rgba(100,116,139,.35)}
-    #${BLOCK_ID}.light .sth-crm{color:#0369a1;border-color:rgba(2,132,199,.45);background:rgba(2,132,199,.08)}
-    #${BLOCK_ID}.light .sth-lnk b{color:#0369a1}
-    #${BLOCK_ID}.light .sth-open{color:#0369a1!important;border-color:rgba(2,132,199,.5);background:rgba(2,132,199,.08)}
-    #${BLOCK_ID}.light .sth-open:hover{background:rgba(2,132,199,.2);color:#075985!important}
-    #${BLOCK_ID}.light .sth-btn{background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.08)}
-    #${BLOCK_ID}.light .sth-btn:hover{background:#e2e8f0;color:#0f172a}
-    #${BLOCK_ID}.light .sth-card:not(.km):not(.vac){background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.06)}
-    #${BLOCK_ID}.light .sth-card.ok{--ic:#16a34a}
-    #${BLOCK_ID}.light .sth-card.warn{--ic:#d97706}
-    #${BLOCK_ID}.light .sth-card.bad{--ic:#dc2626}
-    #${BLOCK_ID}.light .sth-card.mute{--ic:#94a3b8}
-    #${BLOCK_ID}.light .sth-card.ok .sth-val{color:#15803d}
-    #${BLOCK_ID}.light .sth-card.warn .sth-val{color:#b45309}
-    #${BLOCK_ID}.light .sth-card.bad .sth-val{color:#b91c1c}
-    #${BLOCK_ID}.light .sth-card.mute .sth-val{color:#64748b}
-    #${BLOCK_ID}.light .sth-card.km,#${BLOCK_ID}.light .sth-card.vac{box-shadow:0 2px 10px rgba(15,23,42,.18)}
-    #${BLOCK_ID}.light .sth-more>summary{color:#0369a1}
-    #${BLOCK_ID}.light .sth-list b.neg{color:#b91c1c}
-    #${BLOCK_ID}.light .sth-list b.zero{color:#64748b}
-    #${BLOCK_ID}.light .sth-list b.pos{color:#15803d}
-    #${BLOCK_ID}.light .sth-list b.warn{color:#b45309}
-    #${BLOCK_ID}.light td.bal.neg{color:#b91c1c}
-    #${BLOCK_ID}.light td.bal.warn{color:#b45309}
-    #${BLOCK_ID}.light td.bal.pos{color:#15803d}
-    #${BLOCK_ID}.light td.bal.zero{color:#64748b}
-    #${BLOCK_ID}.light .sth-th .sth-i{--ic:#0369a1}
-    #${BLOCK_ID}.light .sth-th .c-layers2{--ic:#2563eb}
-    #${BLOCK_ID}.light .sth-th .c-wallet{--ic:#d97706}
-    #${BLOCK_ID}.light .sth-th .c-shield{--ic:#e11d48}
-    #${BLOCK_ID}.light .sth-th .c-teacher{--ic:#7c3aed}
-    #${BLOCK_ID}.light .sth-th .c-tag{--ic:#db2777}
-    #${BLOCK_ID}.light .sth-th .c-coins{--ic:#ca8a04}
-    #${BLOCK_ID}.light .sth-th .c-spark{--ic:#7c3aed}
-    #${BLOCK_ID}.light .sth-th .c-clock{--ic:#0284c7}
-    #${BLOCK_ID}.light .sth-th .c-doc{--ic:#059669}
-    #${BLOCK_ID}.light .sth-i{filter:drop-shadow(0 1px 1px rgba(15,23,42,.25))}
-    #${BLOCK_ID}.light .sth-th .sth-i,#${BLOCK_ID}.light .sth-lbl .sth-i,#${BLOCK_ID}.light .sth-title .sth-i{filter:drop-shadow(0 1px 1px rgba(15,23,42,.3))}
-    #${BLOCK_ID}.light .sth-lsvc{color:#334155}
-    #${BLOCK_ID}.light .svc-name b{color:#334155}
-    #${BLOCK_ID}.light .sth-svc{background:#f1f5f9;border-color:rgba(15,23,42,.14)}
-    #${BLOCK_ID}.light .sth-svc i{color:#64748b}
-    #${BLOCK_ID}.light .sth-svc b{color:#0f172a}
-    #${BLOCK_ID}.light .sth-pill.ok{color:#15803d;background:rgba(22,163,74,.1);border-color:rgba(22,163,74,.35)}
-    #${BLOCK_ID}.light .sth-pill.warn{color:#b45309;background:rgba(245,158,11,.12);border-color:rgba(217,119,6,.4)}
-    #${BLOCK_ID}.light .sth-pill.bad{color:#b91c1c;background:rgba(220,38,38,.1);border-color:rgba(220,38,38,.4)}
-    #${BLOCK_ID}.light .sth-pill.mute{color:#64748b;background:rgba(100,116,139,.1);border-color:rgba(100,116,139,.3)}
-    #${BLOCK_ID}.light .sth-chip{background:rgba(100,116,139,.14);color:#475569}
-    #${BLOCK_ID}.light .sth-chip.brand{background:rgba(2,132,199,.12);color:#0369a1}
-    #${BLOCK_ID}.light .sth-chip.corp{background:rgba(147,51,234,.12);color:#7e22ce}
-    #${BLOCK_ID}.light .sth-chip.bf{background:rgba(234,179,8,.2);color:#854d0e}
-    #${BLOCK_ID}.light .sth-stg.ok{color:#15803d;background:rgba(22,163,74,.1);border-color:rgba(22,163,74,.4)}
-    #${BLOCK_ID}.light .sth-stg.mute{color:#475569;background:rgba(100,116,139,.1);border-color:rgba(100,116,139,.35)}
-    #${BLOCK_ID}.light .sth-stg.bad{color:#b91c1c;background:rgba(220,38,38,.12);border-color:rgba(220,38,38,.5)}
-    #${BLOCK_ID}.light .sth-stg.warn{color:#92400e;background:rgba(245,158,11,.16);border-color:rgba(217,119,6,.5)}
-    #${BLOCK_ID}.light .sth-hchip.bad{color:#b91c1c;background:rgba(220,38,38,.12);border-color:rgba(220,38,38,.5)}
-    #${BLOCK_ID}.light .sth-hchip.warn{color:#92400e;background:rgba(245,158,11,.16);border-color:rgba(217,119,6,.5)}
-    #${BLOCK_ID}.light .sth-hchip.info{color:#0369a1;background:rgba(2,132,199,.1);border-color:rgba(2,132,199,.45)}
-    #${BLOCK_ID}.light .sth-role.cross{--ic:#b45309;color:#92400e;background:linear-gradient(135deg,rgba(245,158,11,.18),rgba(249,115,22,.12));border-color:rgba(217,119,6,.5);box-shadow:none}
-    #${BLOCK_ID} .sth-role.cross{position:relative;overflow:hidden;background-size:200% 200%;animation:sthCrossGlow 2.6s ease-in-out infinite}
-    #${BLOCK_ID} .sth-role.cross::after{content:'';position:absolute;top:0;left:-60%;width:40%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);transform:skewX(-20deg);animation:sthCrossShine 3.2s ease-in-out infinite;pointer-events:none}
-    #${BLOCK_ID} .sth-role.cross .sth-i{animation:sthCrossArrow 1.6s ease-in-out infinite}
-    @keyframes sthCrossGlow{0%,100%{box-shadow:0 0 4px rgba(245,158,11,.2);background-position:0% 50%}50%{box-shadow:0 0 12px rgba(249,115,22,.55);background-position:100% 50%}}
-    @keyframes sthCrossShine{0%,55%{left:-60%}100%{left:130%}}
-    @keyframes sthCrossArrow{0%,100%{transform:translate(0,0)}50%{transform:translate(1.5px,-1.5px)}}
-    @media (prefers-reduced-motion:reduce){#${BLOCK_ID} .sth-role.cross,#${BLOCK_ID} .sth-role.cross::after,#${BLOCK_ID} .sth-role.cross .sth-i{animation:none}}
-    #${BLOCK_ID}.light .sth-hchip.ok{color:#15803d;background:rgba(22,163,74,.1);border-color:rgba(22,163,74,.4)}
-    #${BLOCK_ID}.light .sth-apcopy{color:#6d28d9;border-color:rgba(124,58,237,.5);background:rgba(124,58,237,.08)}
-    #${BLOCK_ID}.light .sth-apcopy:hover{background:rgba(124,58,237,.2)}
-    #${BLOCK_ID}.light .sth-apcopy.done,#${BLOCK_ID}.light .sth-promoopen.done{background:rgba(22,163,74,.15);border-color:#16a34a;color:#15803d}
-    #${BLOCK_ID}.light .sth-promoopen{color:#be185d;border-color:rgba(219,39,119,.5);background:rgba(219,39,119,.08)}
-    #${BLOCK_ID}.light .sth-promoopen:hover{background:rgba(219,39,119,.2)}
-    #${BLOCK_ID}.light .sth-float-btn,#${BLOCK_ID}.light .sth-copy{color:#0369a1;background:rgba(2,132,199,.08)}
-    #${BLOCK_ID}.light .sth-copy.done{background:rgba(22,163,74,.15);color:#15803d}
-    #${BLOCK_ID}.light .sth-tplbtn{color:#92400e;border-color:rgba(217,119,6,.5);background:rgba(245,158,11,.14)}
-    #${BLOCK_ID}.light .sth-tbrand button{background:#fff}
-    #${BLOCK_ID}.light .sth-tbrand button.on{background:#2563eb;color:#fff}
-    #${BLOCK_ID}.light .sth-tpl{background:#fff}
-    #${BLOCK_ID}.light .sth-tpl-h a{color:#0369a1}
-    #${BLOCK_ID}.light .sth-tpl-toggle{background:rgba(15,23,42,.04)}
-    #${BLOCK_ID}.light .sth-tpl.open .sth-tpl-toggle{background:rgba(15,23,42,.12);color:var(--txt)}
-    #${BLOCK_ID}.light .sth-tpl-say,#${BLOCK_ID}.light .sth-tplbox .sth-tpl{background:rgba(15,23,42,.05)}
-    #${BLOCK_ID}.light .sth-tplbox.tpl-hot>details>summary{color:#92400e}
-    #${BLOCK_ID}.light .sth-tplbox.tpl-km>details>summary,#${BLOCK_ID}.light .sth-tplbox.tpl-km .sth-tpl-h b{color:#991b1b}
-    #${BLOCK_ID}.light .sth-evbtn{color:#92400e;border-color:rgba(217,119,6,.55);background:rgba(245,158,11,.16)}
-    #${BLOCK_ID}.light .sth-evbtn:hover{background:rgba(245,158,11,.3)}
-    #${BLOCK_ID}.light .sth-evbtn.done{color:#15803d;background:rgba(22,163,74,.15);border-color:rgba(22,163,74,.5)}
-    #${BLOCK_ID}.light .sth-err{color:#b91c1c}
-    #${BLOCK_ID}.light .sth-spin{border-color:rgba(2,132,199,.25);border-top-color:#0284c7}
-    #${BLOCK_ID}.light li.sth-task{background:linear-gradient(100deg,rgba(var(--g),.16),#fff 45%),#fff}
-    #${BLOCK_ID}.light li.sth-task,#${BLOCK_ID}.light li.sth-task b{color:#0f172a}
-    #${BLOCK_ID}.light li.sth-task .sth-tmeta,#${BLOCK_ID}.light li.sth-task .sth-cm-short{color:#475569 !important}
-    #${BLOCK_ID}.light li.sth-task .sth-cm-toggle{color:#0f172a;background:rgba(var(--g),.18)}
-    #${BLOCK_ID}.light .sth-cm-full{background:rgba(15,23,42,.05)}
-    #${BLOCK_ID}.light .sth-cm-full a{color:#0369a1}
-    #${BLOCK_ID}.light .sth-cm-toggle{color:#0369a1;background:rgba(2,132,199,.08)}
-    #${BLOCK_ID}.light .sth-ov{background:rgba(15,23,42,.35)}
-    #${BLOCK_ID}.light .sth-ov-panel{background:#fff;border-color:rgba(15,23,42,.18);box-shadow:0 20px 60px rgba(15,23,42,.3)}
-    #${BLOCK_ID}.light .sth-ov-h .sth-i{--ic:#d97706}
-    #${BLOCK_ID}.light .sth-ov-close{background:rgba(15,23,42,.05)}
-    `;
-
-    function ensureStyle(doc) {
-        if (doc.getElementById(STYLE_ID)) return;
-        const st = doc.createElement('style');
-        st.id = STYLE_ID;
-        st.textContent = CSS;
-        doc.head.appendChild(st);
-    }
-
     // ── Загрузка и разбор данных ────────────────────────────────────────────
     const toNum = (v) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v));
     const personName = (p) => {
@@ -657,8 +211,7 @@
     // GET → JSON. 404 даёт null («нет данных / нет сущности»), прочие ошибки пробрасываются
     async function getJson(url) {
         try {
-            const res = await apiGet(url);
-            const text = res?.fetchansver ?? '';
+            const text = await apiGet(url);
             return text ? JSON.parse(text) : null;
         } catch (e) {
             if (/HTTP 404/.test(String(e?.message))) return null;
@@ -697,16 +250,19 @@
         };
     }
 
-    async function loadService(studentId, base, light = false) {
+    async function loadService(studentId, base, light = false, details = true) {
         const sid = base.id;
-        // Краткий режим (ТП): промокод и отпуск не нужны — не запрашиваем
+        // Краткий режим (ТП): промокод и отпуск не нужны — не запрашиваем.
+        // Свёрнутая полоса: промокод и автоподбор видны только в таблице — догрузим при раскрытии.
         const skip = Promise.resolve(null);
+        const unknown = light ? skip : Promise.reject(new Error('не запрашивали'));
+        unknown.catch(() => { /* результат разбирает allSettled ниже */ });
         const [gen, promo, credit, vac, ap] = (await Promise.allSettled([
             getJson(SOURCES.general(studentId, sid)),
-            light ? skip : getJson(SOURCES.promocode(sid)),
+            light || !details ? unknown : getJson(SOURCES.promocode(sid)),
             getJson(SOURCES.credit(sid)),
             light ? skip : getJson(SOURCES.vacation(sid)),
-            light ? skip : getJson(SOURCES.autoPlan(sid))
+            light || !details ? unknown : getJson(SOURCES.autoPlan(sid))
         ])).map((r) => settled(r));
 
         const g = gen.ok ? (gen.v?.data ?? gen.v ?? {}) : {};
@@ -848,8 +404,6 @@
     }
 
     function crossChip(d) {
-        // Для проверки на ТП: localStorage.setItem('afSthCrossTest','1') и перезагрузить страницу (снять: removeItem)
-        let test = false; try { test = localStorage.getItem('afSthCrossTest') === '1'; } catch { /* ignore */ }
         if (!d?.crosssell?.show) return '';
         const c = d.crosssell;
         return `<span class="sth-role cross" title="${esc('Можно предложить кросс-продажу. Живых услуг из охвата: ' + c.count + ' (' + c.items.join(', ') + ')')}">${ico('crossUp')}Кроссейл</span>`;
@@ -903,11 +457,18 @@
     }
     // ── /Кроссейл ────────────────────────────────────────────────────────────
 
-    async function loadAll(id, mode = 'full') {
+    async function loadAll(id, mode = 'full', details = true) {
         const light = mode === 'tp';
         const extra = light; // уроки сегодня и задачи ТП — только в кратком режиме
-        const personP = getJson(SOURCES.person(id)).catch(() => null);
-        const listRes = await getJson(SOURCES.services(id));
+        // Эти запросы друг от друга не зависят — отправляем сразу, сбой каждого разбираем отдельно
+        const settle = (p) => p.then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }));
+        const listP = getJson(SOURCES.services(id));
+        const personP = settle(getJson(SOURCES.person(id)));
+        const kitsP = settle(getJson(`${BACKEND}/v1/persons/${id}/education-service-kits/`));
+        const historyP = settle(getJson(SOURCES.history(id)));
+        const futureP = settle(getJson(SOURCES.future(id)));
+        const tasksP = extra ? settle(getJson(SOURCES.tasks(id))) : null;
+        const listRes = await listP;
         const everything = Array.isArray(listRes?.data) ? listRes.data : [];
         // В списке персоны есть и услуги, которые она только оплачивает (ученик другой человек) — их не берём
         const all = everything.filter((s) => {
@@ -919,19 +480,19 @@
         const isClosed = (s) => s.stage === 'lost' || !isEmpty(s.incorrectnessReason);
         const open = all.filter((s) => !isClosed(s));
         const take = open.slice(0, MAX_SERVICES);
-        const services = await Promise.all(take.map((b) => loadService(id, b, light)));
+        const services = await Promise.all(take.map((b) => loadService(id, b, light, details)));
         // Комплектации (education-service-kits): код продукта-комплектации нужен для охвата кросселла (домашний лицей, самоподготовка и т.п.)
-        try {
-            const kr = await getJson(`${BACKEND}/v1/persons/${id}/education-service-kits/`);
+        const kits = await kitsP;
+        if (kits.status === 'fulfilled') { // не критично: без комплектаций охват считаем только по ключу услуги
             const kitOf = new Map();
-            for (const k of (Array.isArray(kr?.data) ? kr.data : [])) {
+            for (const k of (Array.isArray(kits.value?.data) ? kits.value.data : [])) {
                 const code = String(k.productKit?.code || '');
                 for (const es of (k.educationServices || [])) kitOf.set(String(es.id), code);
             }
             for (const x of services) x.kitCode = kitOf.get(String(x.id)) || '';
-        } catch { /* не критично: охват считаем только по ключу услуги */ }
+        }
         // Уроки по ученику: история (прошедшие) и расписание (будущие). Сбой запроса = «неизвестно» (null)
-        const [hr, fr] = await Promise.allSettled([getJson(SOURCES.history(id)), getJson(SOURCES.future(id))]);
+        const [hr, fr] = await Promise.all([historyP, futureP]);
         const arr = (r) => r.status === 'fulfilled' ? (Array.isArray(r.value?.data) ? r.value.data : []) : null;
         const futArr = arr(fr);
         applyLessons(services, arr(hr), futArr);
@@ -953,15 +514,13 @@
                     }
                 }
             }
-            try {
-                const tr = await getJson(SOURCES.tasks(id));
-                tasks = Array.isArray(tr?.data) ? tr.data : [];
-            } catch { tasks = null; }
+            const tr = await tasksP;
+            tasks = tr.status === 'fulfilled' ? (Array.isArray(tr.value?.data) ? tr.value.data : []) : null;
         }
         const person = await personP;
-        const age = ageOf(person?.data?.birthday);
+        const age = ageOf(person.status === 'fulfilled' ? person.value?.data?.birthday : null);
         return {
-            today, tasks, age,
+            details, today, tasks, age,
             totalCount: all.length,
             foreignCount: foreign,
             closedCount: all.length - open.length,
@@ -1043,10 +602,10 @@
             if (b !== null) {
                 if (b >= 1 && b <= 4 && !x.corp && !bfActive) {
                     const pr = known(x.promo) && x.promo ? x.promo : null;
-                    const code = pr?.name ? pr.name : 'ПРОМОКОД';
-                    const dt = pr?.expiredAt ? fmtDate(pr.expiredAt) : 'ДАТА';
-                    const tail = `дарю вам промокод «${code}». Он даёт до N уроков за оплату от N занятий, промо нужно активировать до оплаты, в окне промокодов. Промо активен до ${dt} включительно, не упустите выгоду.`;
-                    out.push({ title: 'Мало уроков', tone: 'act', svc, op: `На балансе ${b} ур. Напомни пополнить заранее. Подставь размер бонуса (N)${pr?.name ? '' : ', промокод и срок'}.`,
+                    const code = pr?.name ? pr.name : '{промокод}';
+                    const dt = pr?.expiredAt ? fmtDate(pr.expiredAt) : '{срок действия промокода}';
+                    const tail = `дарю вам промокод «${code}». Он даёт до {сколько уроков в подарок} уроков за оплату от {за сколько оплаченных занятий} занятий, промо нужно активировать до оплаты, в окне промокодов. Промо активен до ${dt} включительно, не упустите выгоду.`;
+                    out.push({ title: 'Мало уроков', tone: 'act', svc, op: `На балансе ${b} ур. Напомни пополнить заранее. Размер бонуса${pr?.name ? '' : ', промокод и срок'} спросим перед копированием.`,
                         text: { skyeng: `На балансе осталось ${b} ${plural(b)}. Чтобы занятия шли без перерыва, баланс можно пополнить заранее, ${tail}`, skysmart: `На балансе у ребёнка осталось ${b} ${plural(b)}. Чтобы занятия шли без перерыва, баланс можно пополнить заранее, ${tail}` } });
                 } else if (b === 0 && !creditOn && x.firstPaid !== false) { // оплаты ещё не было → «Оплаты нет», а не «Баланс кончился»
                     out.push({ title: 'Баланс кончился', tone: 'act', svc, op: 'На балансе 0 уроков. Не ставь занятие. Предложи оплату. Промокод корпоративным не предлагай.',
@@ -1065,7 +624,7 @@
             if (b !== null && b > 0 && !x.hasTeacher && !x.noTeacherNeeded && !vacActive) {
                 if (x.replacement) out.push({ title: 'Уже в подборе', tone: 'fact', svc, op: 'Подбор уже идёт. Второй не открывай. Скажи ученику, на каком он шаге.',
                     text: { skyeng: 'Мы уже подбираем вам преподавателя. Напишу, как только появится подходящий вариант.', skysmart: 'Мы уже подбираем преподавателя для ребёнка. Напишу, как только появится подходящий вариант.' } });
-                else out.push({ title: 'Нет преподавателя', tone: 'act', svc, op: `Преподавателя нет, на балансе ${b} ур. Расскажи про самостоятельный подбор и вставь ссылку вместо {ссылка…}.`,
+                else out.push({ title: 'Нет преподавателя', tone: 'act', svc, op: `Преподавателя нет, на балансе ${b} ур. Расскажи про самостоятельный подбор, ссылку спросим перед копированием.`,
                     text: {
                         skyeng: `У вас на балансе ${b} ${plural(b)}, а преподаватель пока не назначен.\nХочу рассказать про наш сервис самостоятельного подбора: вы можете самостоятельно выбрать преподавателя с удобным для вас расписанием. Для этого перейдите по ссылке ниже, укажите подходящие дни и время занятий и выберите преподавателя.\n\n{ссылка на самостоятельный подбор}\n\nЕсли вы хотите, чтобы мы помогли вам с подбором преподавателя, просто ответьте на пару вопросов.`,
                         skysmart: `У ребёнка на балансе ${b} ${plural(b)}, а преподаватель пока не назначен.\nХочу рассказать про наш сервис самостоятельного подбора: вы можете самостоятельно выбрать преподавателя с удобным расписанием. Для этого перейдите по ссылке ниже, укажите подходящие дни и время занятий и выберите преподавателя.\n\n{ссылка на самостоятельный подбор}\n\nЕсли вы хотите, чтобы мы помогли с подбором преподавателя, просто ответьте на пару вопросов.`
@@ -1197,99 +756,29 @@
     // Быстрые ссылки на преподавателя: карточка в CRM и TRM 2.0
     const teacherLinks = (id) => /^\d+$/.test(String(id || ''))
         ? `<a class="sth-ext crm" href="https://crm2.skyeng.ru/persons/${id}" target="_blank" rel="noopener noreferrer" title="Открыть преподавателя в CRM" aria-label="CRM">${ico('crmUser')}</a><a class="sth-ext trm" href="https://trm.skyeng.ru/teacher/${id}" target="_blank" rel="noopener noreferrer" title="Открыть преподавателя в TRM 2.0" aria-label="TRM">${ico('trmCap')}</a>` : '';
-    function loginLinkFor(userId) {
-        return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('таймаут')), 20000);
-            const done = (fn, v) => { clearTimeout(timer); fn(v); };
-            try {
-                chrome.runtime.sendMessage({
-                    action: 'getFetchRequest',
-                    fetchURL: 'https://id.skyeng.ru/admin/auth/login-links',
-                    requestOptions: {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                        body: new URLSearchParams({ 'login_link_form[id]': String(userId), 'login_link_form[target]': 'https://vimbox.skyeng.ru', 'login_link_form[lifetime]': '3600', 'login_link_form[create]': '' }).toString(),
-                        credentials: 'include'
-                    }
-                }, (r) => {
-                    if (chrome.runtime.lastError) return done(reject, new Error(chrome.runtime.lastError.message));
-                    if (!r || !r.success) return done(reject, new Error((r && r.error) || 'ошибка запроса'));
-                    const m = String(r.fetchansver || '').match(/https:\/\/id\.skyeng\.ru\/auth\/login-link\/[A-Za-z0-9_/-]+/g);
-                    if (!m) return done(reject, new Error('ссылка не найдена'));
-                    done(resolve, m[m.length - 1].replace(/["']+$/, ''));
-                });
-            } catch (error) { done(reject, error); }
+    async function runLoginKey(btn) {
+        if (btn.disabled) return;
+        const who = btn.dataset.who === 'teacher' ? 'преподавателя' : 'ученика';
+        const id = btn.dataset.uid;
+        const ok = await crmConfirm({
+            title: `Ссылка входа ${who}`,
+            message: `ID ${id}. По ссылке любой войдёт в этот аккаунт без пароля в течение часа. Не отправляйте её в чаты.`,
+            okText: 'Создать и скопировать'
         });
-    }
-
-    // ---- Тосты: небольшие уведомления снизу справа (не зависят от темы страницы) ----
-    const TOAST_ICONS = {
-        key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
-        ok: '<path d="M20 6 9 17l-5-5"/>',
-        err: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5h.01"/>'
-    };
-    const toastSvg = (n) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TOAST_ICONS[n]}</svg>`;
-    function ensureToastStyle(doc) {
-        if (doc.getElementById('sth-toast-css')) return;
-        const st = doc.createElement('style');
-        st.id = 'sth-toast-css';
-        st.textContent = `
-            #sth-toasts{position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;flex-direction:column;gap:8px;pointer-events:none}
-            .sth-toast{--tc:#fbbf24;position:relative;overflow:hidden;pointer-events:auto;display:flex;align-items:flex-start;gap:11px;width:max-content;min-width:270px;max-width:380px;padding:12px 15px 14px 12px;color:#edf2fb;background:rgba(15,23,42,.97);border:1px solid color-mix(in srgb,var(--tc) 55%,transparent);border-radius:14px;box-shadow:0 16px 44px rgba(3,9,22,.55),0 0 0 1px rgba(255,255,255,.04) inset,0 0 26px color-mix(in srgb,var(--tc) 22%,transparent);font:13px/1.35 Inter,'Segoe UI',system-ui,sans-serif;cursor:pointer;animation:sthToastIn .42s cubic-bezier(.2,1.25,.4,1) both}
-            .sth-toast.ok{--tc:#4ade80}.sth-toast.err{--tc:#f87171}
-            .sth-toast.out{animation:sthToastOut .26s ease forwards}
-            .sth-toast-ico{flex:0 0 auto;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:10px;color:var(--tc);background:color-mix(in srgb,var(--tc) 18%,transparent);border:1px solid color-mix(in srgb,var(--tc) 40%,transparent)}
-            .sth-toast.busy .sth-toast-ico svg{animation:sthKeySpin 1s linear infinite}
-            .sth-toast.ok .sth-toast-ico{animation:sthKeyPop .55s cubic-bezier(.3,1.7,.5,1)}
-            .sth-toast.err .sth-toast-ico{animation:sthKeyShake .45s}
-            .sth-toast-t{font-weight:700;color:#fff;letter-spacing:.1px}
-            .sth-toast-s{margin-top:2px;color:#a6b4cb;font-size:12px;overflow-wrap:anywhere}
-            .sth-toast-bar{position:absolute;left:0;bottom:0;height:3px;width:100%;background:var(--tc);transform-origin:left;animation:sthToastBar var(--d,3.5s) linear forwards}
-            @keyframes sthToastIn{from{opacity:0;transform:translateX(34px) scale(.92)}to{opacity:1;transform:none}}
-            @keyframes sthToastOut{to{opacity:0;transform:translateX(34px) scale(.94)}}
-            @keyframes sthToastBar{to{transform:scaleX(0)}}
-            @keyframes sthKeySpin{to{transform:rotate(360deg)}}
-            @keyframes sthKeyPop{0%{transform:scale(.6) rotate(-25deg)}60%{transform:scale(1.18) rotate(8deg)}100%{transform:none}}
-            @keyframes sthKeyShake{0%,100%{transform:none}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}`;
-        (doc.head || doc.documentElement).appendChild(st);
-    }
-    // Один тост на действие: сначала «busy», затем update() меняет его на успех или ошибку
-    function sthToast(doc, o) {
-        ensureToastStyle(doc);
-        let wrap = doc.getElementById('sth-toasts');
-        if (!wrap) { wrap = doc.createElement('div'); wrap.id = 'sth-toasts'; doc.body.appendChild(wrap); }
-        const el = doc.createElement('div');
-        let timer = null;
-        const close = () => { clearTimeout(timer); el.classList.add('out'); setTimeout(() => el.remove(), 260); };
-        const paint = (x) => {
-            clearTimeout(timer);
-            el.className = `sth-toast ${x.kind}`;
-            el.innerHTML = `<div class="sth-toast-ico">${toastSvg(x.icon)}</div><div><div class="sth-toast-t">${esc(x.title)}</div>${x.sub ? `<div class="sth-toast-s">${esc(x.sub)}</div>` : ''}</div>${x.ms ? `<i class="sth-toast-bar" style="--d:${x.ms}ms"></i>` : ''}`;
-            if (x.ms) timer = setTimeout(close, x.ms);
-        };
-        el.addEventListener('click', close);
-        paint(o);
-        wrap.appendChild(el);
-        return { update: paint, close };
-    }
-    async function runLoginKey(doc, btn) {
-        if (btn.classList.contains('busy')) return;
-        const title = btn.dataset.t0 || btn.title;
-        btn.dataset.t0 = title;
-        const who = btn.dataset.who === 'teacher' ? 'Преподаватель' : 'Ученик';
-        btn.classList.remove('done', 'err'); btn.classList.add('busy');
-        const toast = sthToast(doc, { kind: 'busy', icon: 'key', title: 'Генерирую ссылку-логинер…', sub: `${who} · ID ${btn.dataset.uid}` });
+        if (!ok) return;
+        btn.disabled = true;
+        btn.classList.add('busy');
         try {
-            copyText(doc, await loginLinkFor(btn.dataset.uid));
-            btn.classList.add('done'); btn.title = 'Ссылка-логинер скопирована';
-            toast.update({ kind: 'ok', icon: 'ok', title: 'Ссылка-логинер скопирована', sub: `${who} · ID ${btn.dataset.uid} · действует 1 час`, ms: 3500 });
+            await crmCopyLoginLink(id);
+            btn.classList.add('done');
+            crmToast(`ID ${id}, действует 1 час`, 'success', { title: `Ссылка входа ${who} скопирована` });
         } catch (error) {
-            const msg = (error && error.message) || 'ошибка';
-            btn.classList.add('err'); btn.title = 'Не удалось получить логинер: ' + msg;
-            toast.update({ kind: 'err', icon: 'err', title: 'Не удалось получить ссылку', sub: `${msg}. Проверьте вход в id.skyeng.ru`, ms: 5500 });
+            btn.classList.add('err');
+            crmToast(`${error.message}. Проверьте вход в id.skyeng.ru`, 'error', { title: 'Не удалось получить ссылку' });
         } finally {
+            btn.disabled = false;
             btn.classList.remove('busy');
-            setTimeout(() => { btn.classList.remove('done', 'err'); btn.title = title; }, 2500);
+            setTimeout(() => btn.classList.remove('done', 'err'), 2500);
         }
     }
     function lessonsCard(d) {
@@ -1337,10 +826,15 @@
     }
 
     function renderBody() {
-        if (state.loading || state.pending) return `<div class="sth-load" style="grid-column:1/-1"><i class="sth-spin"></i>Загружаю данные ученика…</div>`;
-        if (state.error) return `<div class="sth-err">Не удалось загрузить: ${esc(state.error)}</div>`;
+        // Пока обновляем в фоне, показываем прежние данные
+        if (!state.data && (state.loading || state.pending)) return `<div class="sth-load" style="grid-column:1/-1"><i class="sth-spin"></i>Загружаю данные ученика…</div>`;
         const d = state.data;
-        if (!d) return '';
+        if (!d) return state.error ? `<div class="sth-err">Не удалось загрузить: ${esc(state.error)}</div>` : '';
+        const old = state.error ? `<div class="sth-old">Не удалось обновить: ${esc(state.error)}. Показаны прежние данные.</div>` : '';
+        return old + renderData(d);
+    }
+
+    function renderData(d) {
         const sv = d.services;
         if (!sv.length) {
             return card('mute', 'info', 'Услуги', 'Рабочих услуг нет', `всего: ${d.totalCount}, закрытых (lost / некорректных): ${d.closedCount}`)
@@ -1454,17 +948,69 @@
         return [kmCard, vacCard, crCard, prCard, tCard, kmBanner(d), table].join('');
     }
 
-    function copyText(doc, text) {
-        const fallback = () => {
-            const ta = doc.createElement('textarea');
-            ta.value = text; ta.style.cssText = 'position:fixed;opacity:0;left:-999px';
-            doc.body.appendChild(ta); ta.select();
-            try { doc.execCommand('copy'); } catch { /* ignore */ }
-            ta.remove();
-        };
-        try {
-            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(fallback); else fallback();
-        } catch { fallback(); }
+    /** Копирует и отмечает кнопку. Если буфер недоступен — говорит об этом, а не показывает «Скопировано». */
+    async function copyFrom(btn, text, label) {
+        if (!(await crmCopy(text))) { crmToast('Не удалось скопировать', 'error'); return false; }
+        btn.classList.add('done');
+        const old = btn.textContent;
+        if (label) btn.textContent = label;
+        setTimeout(() => { btn.classList.remove('done'); if (label) btn.textContent = old; }, 1200);
+        return true;
+    }
+
+    // ── Незаполненные места шаблона: {промокод}, {ссылка …} ─────────────────
+    const FIELD_RE = /\{([^{}\n]+)\}/g;
+
+    /** Готовый текст копирует сразу; если в нём есть {поля} — сначала просит их заполнить. */
+    async function copyTemplate(btn, title, text) {
+        const names = [...new Set([...text.matchAll(FIELD_RE)].map((m) => m[1]))];
+        const ready = names.length ? await fillTemplate(title, text, names) : text;
+        if (ready !== null) copyFrom(btn, ready, 'Скопировано');
+    }
+
+    /** Окно с полями и предпросмотром. Промис: готовый текст или null, если отменили. */
+    function fillTemplate(title, text, names) {
+        return new Promise((resolve) => {
+            const overlay = document.createElement('div');
+            overlay.className = 'crm-scope crm-dialog-overlay';
+            overlay.innerHTML = `
+                <form class="crm-dialog crm-dialog-wide" role="dialog" aria-modal="true" aria-labelledby="sthFillTitle">
+                    <div class="crm-dialog-body">
+                        <div class="crm-dialog-title" id="sthFillTitle">Заполните шаблон «${esc(title)}»</div>
+                        <div class="crm-dialog-fields">${names.map((n, i) => `
+                            <label><span class="crm-label">${esc(n[0].toUpperCase() + n.slice(1))}</span><input class="crm-input" data-i="${i}" autocomplete="off" required></label>`).join('')}
+                        </div>
+                        <div class="crm-label" style="margin:12px 0 5px">Текст для ученика</div>
+                        <div class="sth-fill-preview"></div>
+                    </div>
+                    <div class="crm-dialog-foot">
+                        <button type="button" class="crm-btn" data-cancel>Отмена</button>
+                        <button type="submit" class="crm-btn crm-btn-primary">Скопировать</button>
+                    </div>
+                </form>`;
+            const inputs = [...overlay.querySelectorAll('input')];
+            const preview = overlay.querySelector('.sth-fill-preview');
+            const submit = overlay.querySelector('[type="submit"]');
+            const valueOf = (name) => inputs[names.indexOf(name)].value.trim();
+
+            const update = () => {
+                preview.innerHTML = text.split(FIELD_RE)
+                    .map((part, i) => (i % 2 ? `<mark>${esc(valueOf(part) || `{${part}}`)}</mark>` : esc(part))).join('');
+                submit.disabled = names.some((n) => !valueOf(n));
+            };
+            const finish = (result) => { overlay.remove(); restoreFocus(); resolve(result); };
+            const restoreFocus = crmModalKeys(overlay, () => finish(null));
+
+            overlay.addEventListener('input', update);
+            overlay.addEventListener('submit', (e) => {
+                e.preventDefault();
+                if (!submit.disabled) finish(text.replace(FIELD_RE, (_, name) => valueOf(name)));
+            });
+            overlay.querySelector('[data-cancel]').onclick = () => finish(null);
+            update();
+            document.body.appendChild(overlay);
+            inputs[0].focus();
+        });
     }
 
     // Плашки для свёрнутой полосы: главное видно без раскрытия
@@ -1497,9 +1043,6 @@
         if (!block) {
             block = doc.createElement('div');
             block.id = BLOCK_ID;
-            doc.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && state.tplFloat) { state.tplFloat = false; if (block.isConnected) renderBlock(doc); }
-            });
             block.addEventListener('toggle', (e) => {
                 const k = e.target?.dataset?.k;
                 if (k) state[k] = e.target.open;
@@ -1512,32 +1055,26 @@
                     return;
                 }
                 if (e.target.closest('a')) return; // клик по ссылке ничего не сворачивает
-                if (e.target.closest('.sth-refresh')) { refresh(true); return; }
-                if (e.target.closest('.sth-float-btn, .sth-tplbtn')) { e.stopPropagation(); state.tplFloat = true; renderBlock(doc); return; }
+                if (e.target.closest('.sth-refresh')) { refresh(); return; }
+                if (e.target.closest('.sth-float-btn, .sth-tplbtn')) { e.stopPropagation(); state.tplFloat = true; renderBlock(doc); loadDetails(); return; }
                 if (e.target.closest('.sth-ov-close') || e.target.classList.contains('sth-ov')) { state.tplFloat = false; renderBlock(doc); return; }
                 const po = e.target.closest('.sth-promoopen');
                 if (po) {
-                    copyText(doc, po.dataset.offer || '');
-                    try { window.open('https://billing-marketing.skyeng.ru/promocode/list', '_blank', 'noopener'); } catch { /* ignore */ }
-                    po.classList.add('done'); setTimeout(() => po.classList.remove('done'), 1500);
+                    copyFrom(po, po.dataset.offer || '');
+                    window.open('https://billing-marketing.skyeng.ru/promocode/list', '_blank', 'noopener');
                     return;
                 }
                 const lk = e.target.closest('.sth-key');
-                if (lk) { e.preventDefault(); e.stopPropagation(); runLoginKey(doc, lk); return; }
+                if (lk) { e.preventDefault(); e.stopPropagation(); runLoginKey(lk); return; }
                 const apc = e.target.closest('.sth-apcopy');
                 if (apc) {
-                    copyText(doc, apc.dataset.link || '');
-                    apc.classList.add('done'); setTimeout(() => apc.classList.remove('done'), 1200);
+                    copyFrom(apc, apc.dataset.link || '');
                     return;
                 }
                 const ev = e.target.closest('.sth-evbtn');
                 if (ev) {
                     const t = state.tplEv?.[+ev.dataset.j];
-                    if (t) {
-                        copyText(doc, t.text[state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng']);
-                        const old = ev.textContent; ev.classList.add('done'); ev.textContent = 'Скопировано';
-                        setTimeout(() => { ev.classList.remove('done'); ev.textContent = old; }, 1200);
-                    }
+                    if (t) copyTemplate(ev, t.title, t.text[state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng']);
                     return;
                 }
                 const tg = e.target.closest('.sth-tpl-toggle');
@@ -1545,18 +1082,15 @@
                 const cp = e.target.closest('.sth-copy');
                 if (cp) {
                     const t = state.tpl?.[+cp.dataset.i];
-                    if (t) {
-                        const br = state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng';
-                        copyText(doc, t.text[br]);
-                        cp.classList.add('done'); const old = cp.textContent; cp.textContent = 'Скопировано';
-                        setTimeout(() => { cp.classList.remove('done'); cp.textContent = old; }, 1200);
-                    }
+                    if (t) copyTemplate(cp, t.title, t.text[state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng']);
                     return;
                 }
                 if (e.target.closest('.sth-head')) {
                     state.collapsed = !state.collapsed; state.userToggled = true;
                     try { localStorage.setItem(COLLAPSE_KEY, state.collapsed ? '0' : '1'); } catch { /* ignore */ }
                     block.classList.toggle('collapsed', state.collapsed);
+                    block.querySelector('.sth-chev-btn')?.setAttribute('aria-expanded', String(!state.collapsed));
+                    loadDetails();
                 }
             });
         }
@@ -1595,8 +1129,9 @@
                 ${crossChip(state.data)}
                 <span class="sth-spacer"></span>
                 ${state.data && state.data.services?.length ? `<button class="sth-btn sth-tplbtn" type="button" title="Шаблоны для ученика (чат и почта)">${ico('tag')}Шаблоны</button>` : ''}
-                <button class="sth-btn sth-refresh" type="button" title="Обновить данные">${ico('refresh')}</button>
-                <span class="sth-btn sth-chev-wrap" style="border:0;background:none">${ico('chevron', 'sth-chev')}</span>
+                ${state.data && state.loadedAt ? `<span class="sth-at" title="Время загрузки данных">обновлено в ${new Date(state.loadedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>` : ''}
+                <button class="sth-btn sth-refresh${state.loading ? ' is-busy' : ''}" type="button" title="Обновить данные" aria-label="Обновить данные">${ico('refresh')}</button>
+                <button class="sth-btn sth-chev-btn" type="button" aria-expanded="${!state.collapsed}" title="Свернуть или развернуть" aria-label="Свернуть или развернуть полосу">${ico('chevron', 'sth-chev')}</button>
             </div>
             <div class="sth-body">${renderBody()}</div>
             ${state.tplFloat && state.data?.services ? renderOverlay(state.data) : ''}`;
@@ -1604,20 +1139,35 @@
         if (block._html !== html) { block._html = html; block.innerHTML = html; }
     }
 
+    // Esc закрывает окно «Шаблоны». Обработчик один на страницу: полоса при переходах создаётся заново.
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented || !state.tplFloat || document.querySelector('.crm-dialog-overlay')) return;
+        e.preventDefault();
+        state.tplFloat = false;
+        if (document.getElementById(BLOCK_ID)) renderBlock(document);
+    });
+
     // ── Жизненный цикл ──────────────────────────────────────────────────────
-    async function refresh(force = false) {
+    const isStale = (entry) => !!entry.data && !entry.loading && Date.now() - entry.loadedAt > CACHE_TTL_MS;
+    /** Полосу раскрыли, а промокоды и автоподбор ещё не запрашивали. */
+    function loadDetails() {
+        if (state.data && !state.data.details && !state.loading && (!state.collapsed || state.tplFloat)) refresh();
+    }
+
+    async function refresh() {
         const entry = state;
         const doc = getFrameDoc();
         if (!doc || !entry.id) return;
         const token = ++entry.reqToken;
         entry.mode = curMode;
         entry.loading = true; entry.pending = false; entry.error = null;
-        if (force) entry.data = null;
-        renderBlock(doc);
+        renderBlock(doc); // здесь же решается, свёрнута ли полоса
+        const details = entry.mode === 'tp' || !entry.collapsed || entry.tplFloat;
         try {
-            const data = await loadAll(entry.id, entry.mode);
+            const data = await loadAll(entry.id, entry.mode, details);
             if (token !== entry.reqToken) return; // запись сброшена/перезапущена, пока грузили
             entry.data = data;
+            entry.loadedAt = Date.now();
         } catch (e) {
             if (token !== entry.reqToken) return;
             entry.error = e?.message || 'ошибка запроса';
@@ -1625,7 +1175,7 @@
             if (token === entry.reqToken) {
                 entry.loading = false;
                 const d = getFrameDoc();
-                if (d && state === entry) renderBlock(d);
+                if (d && state === entry) { renderBlock(d); if (!entry.error) loadDetails(); }
             }
         }
     }
@@ -1650,7 +1200,6 @@
         if (!shared || shared.mode === 'off') { block?.remove(); return; }
         block?.classList.toggle('light', shared.theme === 'light');
         curMode = shared?.mode === 'tp' ? 'tp' : 'full';
-        ensureStyle(doc);
         if (state.id && state.mode && state.mode !== curMode && !state.loading) { state.id = null; state.data = null; state.error = null; state.reqToken++; state.pending = true; }
 
         // Другой пользователь: берём его запись из кеша (или новую)
@@ -1659,8 +1208,9 @@
             state = getEntry(id);
             stab = { sig: '', n: 0 };
             if (!state.id) state.pending = true;
-            else if (state.error && !state.loading) { refresh(); return; }
+            else if ((state.error || isStale(state)) && !state.loading) { refresh(); return; }
             renderBlock(doc);
+            loadDetails();
         }
 
         // Роль на странице может ещё показывать предыдущего пользователя — верим после нескольких одинаковых тиков
@@ -1683,6 +1233,11 @@
     }
 
     setInterval(tick, TICK_MS);
+
+    // Вернулись во вкладку, а данные устарели — обновляем
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && isStale(state) && state.id === personId() && document.getElementById(BLOCK_ID)) refresh();
+    });
 
     // Уроки идут во времени: раз в 10 сек обновляем обратный отсчёт на месте, а при смене фазы урока перерисовываем блок
     let lessonSig = '';

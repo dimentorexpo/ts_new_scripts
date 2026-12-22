@@ -645,12 +645,7 @@ const ttRoot = document.getElementById('AF_TimetableUI');
 const ttEl = id => ttRoot?.querySelector(`#${id}`);
 
 function ttEscape(value) {
-    return String(value ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+    return chmafEsc(value);
 }
 
 function ttArray(value) {

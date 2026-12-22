@@ -70,10 +70,11 @@ function crmIcon(name, size = 16) {
 }
 
 /**
- * Запрос через bg.js (обход CORS). Возвращает текст ответа.
+ * Запрос через bg.js (обход CORS). Возвращает { text, status, url, redirected }:
+ * url — итоговый адрес после перенаправлений.
  * Ошибка содержит .status (HTTP-код, если сервер ответил).
  */
-function crmRequest(url, options = {}) {
+function crmRequestFull(url, options = {}) {
     return new Promise((resolve, reject) => {
         try {
             chrome.runtime.sendMessage(
@@ -89,7 +90,7 @@ function crmRequest(url, options = {}) {
                         reject(err);
                         return;
                     }
-                    resolve(resp.fetchansver);
+                    resolve({ text: resp.fetchansver, status: resp.status, url: resp.url || url, redirected: !!resp.redirected });
                 }
             );
         } catch (e) {
@@ -97,6 +98,21 @@ function crmRequest(url, options = {}) {
             reject(new Error('Расширение обновилось — перезагрузите страницу'));
         }
     });
+}
+
+/** То же, но возвращает только текст ответа. */
+async function crmRequest(url, options = {}) {
+    return (await crmRequestFull(url, options)).text;
+}
+
+/** Вместо ответа пришла страница входа? Сервер отдаёт её с кодом 200, поэтому одного статуса мало. */
+function crmIsLoginPage(res) {
+    let host = '';
+    let path = '';
+    try { ({ hostname: host, pathname: path } = new URL(res.url)); } catch (_) { /* адреса нет — смотрим текст */ }
+    return host === 'accounts.google.com' ||
+        (res.redirected && /\/(login|signin|sign-in|auth)(\/|$)/i.test(path)) ||
+        /<input[^>]+type=["']?password/i.test(res.text);
 }
 
 /** То же, что crmRequest, но с разбором JSON. */
@@ -250,6 +266,36 @@ function crmToast(message, type = 'info', opts = {}) {
 }
 window.crmToast = crmToast;
 
+/** Элементы внутри root, на которые можно перейти по Tab. */
+function crmFocusable(root) {
+    return [...root.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => !el.disabled && !el.hidden && el.getClientRects().length);
+}
+
+/**
+ * Клавиатура модального окна: Tab ходит по кругу внутри, Esc вызывает onEsc и не доходит до страницы.
+ * Возвращает функцию, которая возвращает фокус туда, где он был до открытия.
+ */
+function crmModalKeys(overlay, onEsc) {
+    const opener = document.activeElement;
+    overlay.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (onEsc) onEsc();
+            return;
+        }
+        if (e.key !== 'Tab') return;
+        const items = crmFocusable(overlay);
+        if (!items.length) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+    return () => { if (opener && opener.isConnected && opener.getClientRects().length) opener.focus({ preventScroll: true }); };
+}
+
 /**
  * Модальный диалог подтверждения (замена confirm()).
  * Для разрушительных действий danger: true — фокус по умолчанию на «Отмена».
@@ -260,10 +306,10 @@ function crmConfirm({ title = 'Подтвердите действие', message
         const overlay = document.createElement('div');
         overlay.className = 'crm-scope crm-dialog-overlay';
         overlay.innerHTML = `
-            <div class="crm-dialog" role="alertdialog" aria-modal="true">
+            <div class="crm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="crmConfirmTitle" aria-describedby="crmConfirmMsg">
                 <div class="crm-dialog-body">
-                    <div class="crm-dialog-title"></div>
-                    <div class="crm-dialog-msg"></div>
+                    <div class="crm-dialog-title" id="crmConfirmTitle"></div>
+                    <div class="crm-dialog-msg" id="crmConfirmMsg"></div>
                 </div>
                 <div class="crm-dialog-foot">
                     <button type="button" class="crm-btn" data-answer="0"></button>
@@ -278,19 +324,15 @@ function crmConfirm({ title = 'Подтвердите действие', message
         okBtn.textContent = okText;
 
         const finish = (answer) => {
-            document.removeEventListener('keydown', onKey, true);
             overlay.remove();
+            restoreFocus();
             resolve(answer);
         };
-        const onKey = (e) => {
-            if (e.key === 'Escape') { e.stopPropagation(); finish(false); }
-        };
+        const restoreFocus = crmModalKeys(overlay, () => finish(false));
 
         cancelBtn.onclick = () => finish(false);
         okBtn.onclick = () => finish(true);
         overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) finish(false); });
-        document.addEventListener('keydown', onKey, true);
-
         document.body.appendChild(overlay);
         (danger ? cancelBtn : okBtn).focus();
     });
@@ -403,7 +445,7 @@ function crmAskDepartment() {
         };
     });
     // Esc не закрывает окно: без отдела полоса не знает, что показывать.
-    overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.stopPropagation(); }, true);
+    crmModalKeys(overlay, null);
 
     crmDeptDialog = overlay;
     document.body.appendChild(overlay);
@@ -467,6 +509,22 @@ function crmClampWindow(win) {
     const top = Math.min(maxTop, Math.max(8, rect.top));
     if (left !== rect.left) win.style.left = `${Math.round(left)}px`;
     if (top !== rect.top) win.style.top = `${Math.round(top)}px`;
+}
+
+/** Ставит окно целиком в видимую область (если оно выше или шире экрана — к верхнему левому краю). */
+function crmFitWindow(win) {
+    if (!win || win.style.display === 'none') return;
+    const left = Math.max(8, Math.min(win.offsetLeft, window.innerWidth - win.offsetWidth - 8));
+    const top = Math.max(8, Math.min(win.offsetTop, window.innerHeight - win.offsetHeight - 8));
+    if (left !== win.offsetLeft) win.style.left = `${left}px`;
+    if (top !== win.offsetTop) win.style.top = `${top}px`;
+}
+
+/** Верхнее из открытых окон расширения. */
+function crmTopWindow() {
+    return [...document.querySelectorAll('.showedwindows')]
+        .filter((w) => w.style.display !== 'none')
+        .sort((a, b) => (Number(b.style.zIndex) || 0) - (Number(a.style.zIndex) || 0))[0] || null;
 }
 
 /**
@@ -533,7 +591,20 @@ function createWindowCRM(id, topKey, leftKey, content, opts = {}) {
     win.innerHTML = content;
     document.body.append(win);
 
+    win.setAttribute('role', 'dialog');
+    win.tabIndex = -1;
+    const titleEl = win.querySelector('.crm-title > span:last-child, .kb-logo');
+    if (titleEl) win.setAttribute('aria-label', titleEl.textContent.trim());
+
     win.addEventListener('mousedown', () => crmBringToFront(win), true);
+
+    // Загрузились результаты и окно выросло — не даём нижнему краю уйти за экран.
+    let lastHeight = 0;
+    new ResizeObserver(() => {
+        const grown = win.offsetHeight > lastHeight;
+        lastHeight = win.offsetHeight;
+        if (grown && win.offsetTop + win.offsetHeight > window.innerHeight) crmFitWindow(win);
+    }).observe(win);
 
     const handle = win.querySelector('.crm-head');
     if (handle) {
@@ -555,14 +626,17 @@ function crmShowWindow(win) {
     if (!win) return;
     win.style.display = '';
     crmBringToFront(win);
-    requestAnimationFrame(() => crmClampWindow(win));
+    crmFitWindow(win);
+    if (!win.contains(document.activeElement)) win.focus({ preventScroll: true });
     win.dispatchEvent(new CustomEvent('crm:shown'));
 }
 
 /** Скрыть окно (модули могут слушать событие crm:hidden). */
 function crmHideWindow(win) {
     if (!win || win.style.display === 'none') return;
+    const hadFocus = win.contains(document.activeElement);
     win.style.display = 'none';
+    if (hadFocus && upmenubtn.isConnected) upmenubtn.focus({ preventScroll: true });
     win.dispatchEvent(new CustomEvent('crm:hidden'));
 }
 
@@ -619,7 +693,7 @@ function crmToolButton(id, icon, title) {
 }
 
 window.addEventListener('resize', () => {
-    document.querySelectorAll('.showedwindows').forEach(crmClampWindow);
+    document.querySelectorAll('.showedwindows').forEach(crmFitWindow);
 });
 
 /* ============================================================
@@ -632,8 +706,8 @@ function extractLoginLink(text) {
     return matches && matches.length ? matches[matches.length - 1] : null;
 }
 
-/** Создаёт ссылку входа для тестового пользователя и копирует её в буфер. */
-async function logginerfortestsCRM(userId) {
+/** Создаёт ссылку входа пользователя (действует час) и копирует её в буфер. */
+async function crmCopyLoginLink(userId) {
     if (!userId) throw new Error('ID тестового пользователя не задан в настройках');
 
     const body = new URLSearchParams({
@@ -661,20 +735,24 @@ async function logginerfortestsCRM(userId) {
  *  2. КНОПКА «МЕНЮ» И МЕНЮ МОДУЛЕЙ
  * ============================================================ */
 
-// [id, иконка, подпись, подсказка]. id используются модулями — не переименовывать.
+// [id, иконка, подпись, подсказка]; строка — заголовок группы.
+// id используются модулями — не переименовывать.
 const CRM_MENU_ITEMS = [
+    'Поиск и тексты',
     ['templatesCRM', '📑', 'Шаблоны ответов', 'Поиск, правка и вставка шаблона в поле ответа'],
+    ['knowledgebase', '📚', 'База знаний', 'Кейсы TSUP: чеклисты, поиск, избранное, недавние'],
+    ['confluencefinder', '📖', 'Поиск в Confluence', 'Страницы, блоги и вложения, фильтр по пространству'],
     ['jirafinder', '🔎', 'Поиск в Jira', 'Баги и задачи, избранное, Support Tab'],
     ['mattermostfinder', '💬', 'Поиск в Mattermost', 'Поиск сообщений по каналам'],
-    ['confluencefinder', '📖', 'Поиск в Confluence', 'Страницы, блоги и вложения, фильтр по пространству'],
-    ['knowledgebase', '📚', 'База знаний', 'Кейсы TSUP: чеклисты, поиск, избранное, недавние'],
-    ['smartroomformCRM', '🦐', 'Smartroom: пожелания', 'Отправить пожелание или негатив в документ Smartroom'],
+    'Ученик и уроки',
     ['butLessonInfoCRM', '🎓', 'Статусы уроков', 'Уроки преподавателя за период'],
     ['butAutoschedule', '🗓️', 'Автоподбор', 'Доступность автоподбора по услугам ученика'],
+    ['btnCreateTestRoom', '🎲', 'Тестовый урок', 'Создать тестовую комнату'],
+    ['smartroomformCRM', '🦐', 'Smartroom: пожелания', 'Отправить пожелание или негатив в документ Smartroom'],
+    'Работа',
     ['butdiagtoolsCRM', '🧰', 'Ссылки и инструменты', 'Быстрые ссылки и переходы по ID'],
     ['btnOperStatus', '🎧', 'Статусы операторов', 'Кто свободен, на линии, в DND'],
-    ['btnCreateTestRoom', '🎲', 'Тестовый урок', 'Создать тестовую комнату'],
-    ['btnAlarmclock', '🔕', 'Напоминания', 'Два напоминания на время'],
+    ['btnAlarmclock', '🔕', 'Напоминания', 'Напоминания на время, разовые и ежедневные'],
     ['btnSettingsApp', '⚙️', 'Настройки', 'Звук, автовзятие, тестовые аккаунты, резервная копия']
 ];
 
@@ -684,10 +762,12 @@ menubarcrm.className = 'crm-scope';
 menubarcrm.setAttribute('role', 'menu');
 menubarcrm.style.display = 'none';
 menubarcrm.innerHTML =
-    CRM_MENU_ITEMS.map(([id, icon, label, hint]) =>
-        `<button type="button" class="menubtnsCRM" id="${id}" role="menuitem" title="${crmEsc(hint)}">` +
-        `<span class="crm-menu-ico">${crmEmojiIcon(icon, 16)}</span><span class="crm-menu-text">${crmEsc(label)}</span></button>`
-    ).join('') +
+    CRM_MENU_ITEMS.map((item) => {
+        if (typeof item === 'string') return `<div class="crm-menu-group" role="presentation">${item}</div>`;
+        const [id, icon, label, hint] = item;
+        return `<button type="button" class="menubtnsCRM" id="${id}" role="menuitem" title="${crmEsc(hint)}">` +
+        `<span class="crm-menu-ico">${crmEmojiIcon(icon, 16)}</span><span class="crm-menu-text">${crmEsc(label)}</span></button>`;
+    }).join('') +
     `<div class="crm-menu-sep"></div>
      <div class="crm-menu-foot">
         <span class="crm-label" title="Ссылка входа для тестового пользователя копируется в буфер">Логинер</span>
@@ -702,6 +782,8 @@ upmenubtn.type = 'button';
 upmenubtn.id = 'MenubarCRM';
 upmenubtn.innerHTML = `${crmIcon('grid', 15)}<span>Меню</span>`;
 upmenubtn.title = 'Модули CRMHelper';
+upmenubtn.setAttribute('aria-haspopup', 'menu');
+upmenubtn.setAttribute('aria-expanded', 'false');
 
 /** Иконка пункта меню (например, индикатор напоминаний). */
 function crmSetMenuIcon(itemId, icon) {
@@ -712,22 +794,46 @@ function crmSetMenuIcon(itemId, icon) {
 function crmCloseMenu() {
     menubarcrm.style.display = 'none';
     upmenubtn.classList.remove('is-open');
+    upmenubtn.setAttribute('aria-expanded', 'false');
 }
 
 function crmOpenMenu() {
     menubarcrm.style.display = '';
     upmenubtn.classList.add('is-open');
+    upmenubtn.setAttribute('aria-expanded', 'true');
     const btnRect = upmenubtn.getBoundingClientRect();
     const width = menubarcrm.offsetWidth;
     const left = Math.min(Math.max(8, btnRect.left), window.innerWidth - width - 8);
     menubarcrm.style.left = `${Math.round(left)}px`;
-    menubarcrm.style.top = `${Math.round(btnRect.bottom + 6)}px`;
+    const top = Math.round(btnRect.bottom + 6);
+    menubarcrm.style.top = `${top}px`;
+    menubarcrm.style.maxHeight = `${window.innerHeight - top - 8}px`;
 }
 
 upmenubtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (menubarcrm.style.display === 'none') {
+        crmOpenMenu();
+        if (e.detail === 0) crmFocusable(menubarcrm)[0]?.focus(); // открыли с клавиатуры
+    } else crmCloseMenu();
+});
+
+// Стрелки, Home и End — по пунктам; Tab закрывает меню.
+menubarcrm.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') { crmCloseMenu(); return; }
+    const items = crmFocusable(menubarcrm);
+    const current = items.indexOf(document.activeElement);
+    const target = { ArrowDown: current + 1, ArrowUp: current - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (target === undefined) return;
+    e.preventDefault();
+    items[(target + items.length) % items.length].focus();
+});
+
+upmenubtn.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown') return;
+    e.preventDefault();
     if (menubarcrm.style.display === 'none') crmOpenMenu();
-    else crmCloseMenu();
+    crmFocusable(menubarcrm)[0]?.focus();
 });
 
 // Клик мимо меню или Esc — закрываем.
@@ -737,8 +843,22 @@ document.addEventListener('mousedown', (e) => {
     crmCloseMenu();
 }, true);
 
+// Esc: сначала меню, затем верхнее окно расширения. Если фокус в поле самой CRM — не вмешиваемся.
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && menubarcrm.style.display !== 'none') crmCloseMenu();
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (menubarcrm.style.display !== 'none') {
+        const inMenu = menubarcrm.contains(document.activeElement);
+        crmCloseMenu();
+        if (inMenu) upmenubtn.focus();
+        e.preventDefault();
+        return;
+    }
+    const win = crmTopWindow();
+    if (!win || win.id === 'AF_Knowledge') return; // у «Базы знаний» свой Esc: сначала очищает поиск
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== upmenubtn && !win.contains(active)) return;
+    e.preventDefault();
+    crmHideWindow(win);
 });
 
 /** Вставляет кнопку «Меню» в тулбар CRM, как только он появится (SPA). */
@@ -770,7 +890,7 @@ function setupTestLoginButton(buttonId, storageKey, label) {
         if (btn.disabled) return;
         crmSetBusy(btn, true);
         try {
-            await logginerfortestsCRM(localStorage.getItem(storageKey));
+            await crmCopyLoginLink(localStorage.getItem(storageKey));
             btn.classList.add('successbtn');
             crmToast(`Ссылка входа (${label}) скопирована`, 'success', { duration: 2500 });
         } catch (e) {
@@ -839,9 +959,17 @@ if (CRM_IS_CRM) {
  *  Плеер общий: настройки (SettingsApp.js) меняют источник и громкость.
  * ============================================================ */
 
-const CRM_DEFAULT_SOUND = 'https://dimentorexpo.github.io/Sounds/msg.mp3';
+const CRM_DEFAULT_SOUND = chrome.runtime.getURL('Sounds/msg.mp3');
+const CRM_LEGACY_SOUND = 'https://dimentorexpo.github.io/Sounds/msg.mp3'; // прежний стандартный звук, теперь он внутри расширения
+
+/** Адрес выбранного звука (пусто или прежний адрес — стандартный). */
+function crmSoundUrl() {
+    const saved = localStorage.getItem('sound_strCRM');
+    return !saved || saved === CRM_LEGACY_SOUND ? CRM_DEFAULT_SOUND : saved;
+}
+
 let soundintervalsetCRM = null;    // true — разовый звук проигран; число — id интервала повтора
-let audioCRM = new Audio(localStorage.getItem('sound_strCRM') || CRM_DEFAULT_SOUND);
+let audioCRM = new Audio(crmSoundUrl());
 audioCRM.volume = Math.min(1, Math.max(0, parseFloat(localStorage.getItem('audioCRMvol') ?? '1') || 0));
 
 /** Меняет источник звука, сохраняя громкость. */
@@ -876,8 +1004,7 @@ function checkforsoundplay() {
 
     const btn = Array.from(document.getElementsByClassName('mdc-button'))
         .find((b) => b.innerText.trim() === 'Взять новую задачу');
-    const btnActive = btn && !btn.classList.contains('mat-mdc-button-disabled') &&
-        document.getElementsByClassName('mat-mdc-button-disabled').length === 0;
+    const btnActive = btn && !btn.disabled && !btn.classList.contains('mat-mdc-button-disabled');
 
     if (!btnActive) { stopSoundInterval(); return; }
     if (soundintervalsetCRM) return; // уже играет / уже проиграно
@@ -979,6 +1106,8 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
 
 /* ============================================================
  *  5. SKYAUTO — АВТОВЗЯТИЕ ЗАДАЧИ ИЗ ПУЛА
+ *  По умолчанию выключено. Задачу берёт только одна вкладка: пауза общая для всех,
+ *  а фоновая вкладка не берёт следующую, если предыдущую взяла другая.
  * ============================================================ */
 (function () {
     'use strict';
@@ -987,7 +1116,9 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
     const BTN_TEXT = 'Взять новую задачу';
     const TARGET_PATH = '/customer-support/start';
     const COOLDOWN_MS = 20000;                 // пауза после клика / возврата на страницу
-    const LAST_CLICK_KEY = 'skyauto_lastclick';
+    const LAST_CLICK_KEY = 'skyauto_last';     // общее для вкладок: { at, tab }
+    const ENABLED_KEY = 'skyauto_enabled';
+    const CONSENT_KEY = 'skyauto_consent';     // автовзятие включают осознанно (с версии 2.1.0)
     const UI_POS_KEY = 'skyauto_ui_pos';
     const ALL_STATUSES = ['В работе', 'Оффлайн', 'Перерыв/обед', 'Тренинг', 'Встреча', 'Работа с выгрузкой', 'Работа в другом отделе'];
 
@@ -997,17 +1128,42 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
     let btnWasVisible = false;
     let isFirstTick = true;
 
-    // Восстанавливаем кулдаун после перезагрузки страницы.
-    const lastClick = parseInt(sessionStorage.getItem(LAST_CLICK_KEY), 10);
-    if (lastClick && location.pathname.includes(TARGET_PATH) && lastClick + COOLDOWN_MS > Date.now()) {
-        cooldownUntil = lastClick + COOLDOWN_MS;
+    // Раньше SkyAuto включался сам. Один раз выключаем его у всех и предупреждаем тех, у кого он работал.
+    if (localStorage.getItem(CONSENT_KEY) === null) {
+        const wasOn = localStorage.getItem(ENABLED_KEY) === '1';
+        localStorage.setItem(ENABLED_KEY, '0');
+        localStorage.setItem(CONSENT_KEY, '1');
+        if (wasOn) {
+            crmToast('Автовзятие задач теперь включается вручную: переключатель на панели SkyAuto или в «Настройках».',
+                'warning', { title: 'SkyAuto выключен', duration: 15000 });
+        }
     }
+
+    const TAB_ID = (() => {
+        const saved = sessionStorage.getItem('skyauto_tab');
+        if (saved) return saved;
+        const id = Math.random().toString(36).slice(2);
+        sessionStorage.setItem('skyauto_tab', id);
+        return id;
+    })();
+
+    const isEnabled = () => localStorage.getItem(ENABLED_KEY) === '1';
+
+    /** Последнее автонажатие в любой вкладке. */
+    const readLast = () => {
+        try {
+            const last = JSON.parse(localStorage.getItem(LAST_CLICK_KEY) || 'null');
+            if (last && Number.isFinite(last.at)) return last;
+        } catch (_) { /* битое значение */ }
+        return { at: 0, tab: null };
+    };
 
     /* ---------- Панель статуса ---------- */
     const ui = document.createElement('div');
     ui.className = 'crm-scope crm-skyauto';
     ui.innerHTML = `
-        <div class="crm-skyauto-head"><span>SkyAuto</span><span aria-hidden="true">⋮⋮</span></div>
+        <div class="crm-skyauto-head"><span>SkyAuto</span>
+            <label class="crm-switch" title="Автоматически нажимать «Взять новую задачу»"><input type="checkbox" aria-label="Автовзятие задач"><span class="crm-switch-track"></span></label></div>
         <div class="crm-skyauto-body">
             <div class="crm-skyauto-main"><span class="crm-dot"></span><span class="crm-skyauto-text"></span></div>
             <div class="crm-skyauto-sub"></div>
@@ -1016,6 +1172,15 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
     const mainEl = ui.querySelector('.crm-skyauto-main');
     const textEl = ui.querySelector('.crm-skyauto-text');
     const subEl = ui.querySelector('.crm-skyauto-sub');
+    const toggleEl = ui.querySelector('input');
+    ui.style.display = 'none'; // видна только на странице взятия задач
+
+    toggleEl.addEventListener('change', () => {
+        localStorage.setItem(ENABLED_KEY, toggleEl.checked ? '1' : '0');
+        const inSettings = document.getElementById('skyautoEnabledCRM');
+        if (inSettings) inSettings.checked = toggleEl.checked;
+        tick();
+    });
 
     try {
         const pos = JSON.parse(localStorage.getItem(UI_POS_KEY) || 'null');
@@ -1030,14 +1195,14 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
 
     // Позиция может быть задана через right — до перетаскивания переводим её в left/top,
     // которые и двигает crmDraggable.
-    header.addEventListener('mousedown', () => {
+    header.addEventListener('mousedown', (e) => {
+        if (!checkelementtype(e)) return;
         const rect = ui.getBoundingClientRect();
         ui.style.left = `${Math.round(rect.left)}px`;
         ui.style.top = `${Math.round(rect.top)}px`;
         ui.style.right = 'auto';
     });
     crmDraggable(header, ui, {
-        freeArea: () => true,
         onEnd: () => {
             const rect = ui.getBoundingClientRect();
             localStorage.setItem(UI_POS_KEY, JSON.stringify({ top: Math.round(rect.top), left: Math.round(rect.left) }));
@@ -1089,15 +1254,41 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
     const isDisabled = (btn) => !btn || btn.disabled ||
         btn.getAttribute('disabled') === 'true' || btn.classList.contains('mat-mdc-button-disabled');
 
+    /* ---------- Нажатие ---------- */
+
+    let taking = false;
+
+    /** Нажимает кнопку, если за время ожидания блокировки задачу не взяла другая вкладка. */
+    async function takeTask(btn) {
+        if (taking) return;
+        taking = true;
+        const click = () => {
+            if (Date.now() - readLast().at < COOLDOWN_MS || !isEnabled() || !btn.isConnected || isDisabled(btn)) return;
+            localStorage.setItem(LAST_CLICK_KEY, JSON.stringify({ at: Date.now(), tab: TAB_ID }));
+            lastClickedBtn = btn;
+            wasDisabled = false;
+            updateStatus('Беру задачу', 'ok', 'Нажата «Взять новую задачу»');
+            btn.click();
+        };
+        try {
+            if (navigator.locks) await navigator.locks.request('crmhelper-skyauto', click);
+            else click();
+        } finally {
+            taking = false;
+        }
+    }
+
     /* ---------- Основной цикл ---------- */
     const tick = () => {
         const now = Date.now();
 
-        if (!location.pathname.includes(TARGET_PATH)) {
-            updateStatus('Вне зоны', '', 'Работает только на странице /start');
+        const onPage = location.pathname.includes(TARGET_PATH);
+        ui.style.display = onPage ? '' : 'none';
+        if (!onPage) {
             btnWasVisible = false;
             return;
         }
+        toggleEl.checked = isEnabled();
 
         const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim().includes(BTN_TEXT));
         if (!btn) {
@@ -1117,8 +1308,8 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
         btnWasVisible = true;
         isFirstTick = false;
 
-        if (localStorage.getItem('skyauto_enabled') === '0') {
-            updateStatus('Выключено', 'bad', 'Автовзятие отключено в настройках');
+        if (!isEnabled()) {
+            updateStatus('Выключено', '', 'Включите, чтобы брать задачи автоматически');
             return;
         }
 
@@ -1128,8 +1319,16 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
             return;
         }
 
-        if (cooldownUntil > now) {
-            updateStatus('Кулдаун', 'info', `Автоклик через ${Math.ceil((cooldownUntil - now) / 1000)} с`);
+        const last = readLast();
+        const until = Math.max(cooldownUntil, last.at + COOLDOWN_MS);
+        if (until > now) {
+            updateStatus('Кулдаун', 'info', `Автоклик через ${Math.ceil((until - now) / 1000)} с`);
+            return;
+        }
+
+        // Прошлую задачу взяла другая вкладка: оператор, скорее всего, работает там.
+        if (last.tab && last.tab !== TAB_ID && document.hidden) {
+            updateStatus('Пауза', 'warn', 'Задачи берёт другая вкладка');
             return;
         }
 
@@ -1140,16 +1339,10 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
             return;
         }
 
-        if (btn !== lastClickedBtn || wasDisabled) {
-            lastClickedBtn = btn;
-            wasDisabled = false;
-            updateStatus('Беру задачу', 'ok', 'Нажата «Взять новую задачу»');
-            btn.click();
-            sessionStorage.setItem(LAST_CLICK_KEY, String(Date.now()));
-        } else {
-            updateStatus('Мониторинг', 'ok', 'Кнопка активна, клик уже был');
-        }
+        if (btn !== lastClickedBtn || wasDisabled) takeTask(btn);
+        else updateStatus('Мониторинг', 'ok', 'Кнопка активна, клик уже был');
     };
 
+    tick();
     setInterval(tick, 1000);
 })();

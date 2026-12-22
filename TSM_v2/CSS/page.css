@@ -1,0 +1,50 @@
+/* =========================================================
+   TSM — единственный элемент, который живёт прямо на странице Skyeng:
+   кнопка «Сбросить кэш учеников». Окна TSM изолированы в shadow DOM,
+   их стили — в CSS/styles.css и на страницу не попадают.
+   ========================================================= */
+
+#reactcachebtn {
+  --tsm-accent: #7cc4ff;
+  --tsm-font: "Segoe UI Variable Text", "Segoe UI", -apple-system, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --tsm-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ─── Кнопка сброса кэша (встраивается в шапку ЛКП) ─── */
+#reactcachebtn {
+  position: absolute !important;
+  right: 15px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  margin: 0;
+  font-family: var(--tsm-font);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: #0d1a29;
+  background: linear-gradient(180deg, #96cfff 0%, var(--tsm-accent) 100%);
+  border: 0;
+  border-radius: 999px;
+  box-shadow: 0 6px 16px -6px rgba(29, 116, 196, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  cursor: pointer;
+  transition: background-color 120ms var(--tsm-ease), opacity 120ms var(--tsm-ease);
+}
+#reactcachebtn:hover { background: linear-gradient(180deg, #add8ff 0%, #8fcdff 100%); }
+#reactcachebtn .tsm-reactcache-icon { font-size: 15px; line-height: 1; }
+#reactcachebtn.tsm-reactcache-busy { opacity: 0.6; cursor: progress; pointer-events: none; }
+#reactcachebtn.tsm-reactcache-busy .tsm-reactcache-icon { animation: tsm-page-spin 800ms linear infinite; }
+#reactcachebtn:focus-visible { outline: 2px solid var(--tsm-accent); outline-offset: 2px; }
+@keyframes tsm-page-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  #reactcachebtn,
+  #reactcachebtn * {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

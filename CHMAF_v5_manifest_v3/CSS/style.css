@@ -3901,6 +3901,47 @@ body.chmaf-en-lang #custom_templates_window {
 }
 .chmaf-toast-close:hover { color: #fff; }
 
+/* Кнопки внутри тоста: «Вернуть» и ответы на вопрос */
+.chmaf-toast-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.chmaf-toast-action {
+    margin-top: 10px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid #536a8e;
+    background: #293b56;
+    color: #f1f5f9;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.chmaf-toast-action:hover { background: #395892; border-color: #92afff; }
+.chmaf-toast-action:focus-visible { outline: 2px solid #9ab5ff; outline-offset: 2px; }
+.chmaf-toast-action.is-main { background: #4268c9; border-color: #7293ed; color: #fff; }
+.chmaf-toast-ask { cursor: default; }
+.chmaf-toast-ask.warning .is-main { background: #b45309; border-color: #f59e0b; }
+
+/* Окно выше экрана: прокрутка вместо обрезанных кнопок (fitWindowHeight в utils.js) */
+.chmaf-tall {
+    max-height: var(--chmaf-tall-h, calc(100vh - 8px)) !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+}
+.chmaf-tall .comp-check-result { position: static !important; width: auto !important; margin-bottom: 12px; }
+
+/* Кому уйдёт сообщение (окно шаблонов) */
+#afhRecipient {
+    margin: 8px 2px 0;
+    font-size: 13px;
+    line-height: 1.35;
+    color: #a9c0ff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#afhRecipient[data-state="notes"] { color: #fcd34d; }
+#afhRecipient[data-state="none"] { color: #94a3b8; }
+
 .chmaf-toast-progress {
     position: absolute;
     bottom: 0;

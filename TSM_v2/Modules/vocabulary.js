@@ -3,10 +3,15 @@
    ========================================================= */
 
 let allWordSets = [];
+/* Наборы, показанные сейчас: при поиске — только найденные слова */
+let visibleWordSets = [];
+let vocabSearchTimer = null;
 let globalWordsCounter = 0;
 let isTaskPaused = false;
 let isTaskCancelled = false;
 let isTaskRunning = false;
+/* Операция над словами (её можно остановить с итогом), а не загрузка словаря */
+let vocabTaskIsOperation = false;
 /* Каждая операция получает свой номер: устаревший цикл видит, что его заменили, и завершается */
 let vocabTaskId = 0;
 let vocabStudentId = "";
@@ -17,6 +22,77 @@ let vocabMode = "student";
 /* Исходные записи слов мобильного приложения (meaningId → запись). Нужны для выбора слов по статусу */
 const mobileRecords = new Map();
 const mobileLog = [];
+
+/* ---------- Язык словаря ---------- */
+
+/* Языки из переключателя словаря на vimbox. Ключ совпадает с предметом в адресе
+   (/kids/portuguese/…) и с параметром subjectArea в API */
+const VOCAB_LANGS = {
+    english: "Английский", chinese: "Китайский", french: "Французский", german: "Немецкий",
+    greek: "Греческий", italian: "Итальянский", japanese: "Японский", korean: "Корейский",
+    portuguese: "Португальский", spanish: "Испанский", turkish: "Турецкий"
+};
+const VOCAB_DEFAULT_LANG = "english";
+/* Язык загруженного словаря: все операции идут именно по нему */
+let vocabSubject = VOCAB_DEFAULT_LANG;
+let vocabPageLang = null;
+
+/* Язык из адреса страницы. На самой странице словаря подходит любой предмет, даже новый для TSM;
+   на остальных — только языки из списка: у математики и других предметов словаря нет */
+function detectVocabLang(url = location.href) {
+    let path;
+    try { path = new URL(url).pathname; } catch { return ""; }
+    const [, subject = "", rest = ""] = path.match(/^\/(?:kids\/)?([a-z][a-z-]*)(\/.*)?$/i) || [];
+    const key = subject.toLowerCase();
+    if (Object.hasOwn(VOCAB_LANGS, key)) return key;
+    return /\/vocabulary(\/|$)/.test(rest) && key !== "kids" ? key : "";
+}
+
+const vocabLangLabel = (key) => (Object.hasOwn(VOCAB_LANGS, key) ? VOCAB_LANGS[key] : key);
+
+function setVocabLang(key) {
+    const select = tsmById("vocabLang");
+    if (![...select.options].some((o) => o.value === key)) addOption(select, vocabLangLabel(key), key);
+    select.value = key;
+}
+
+/* Подставляет язык страницы, если он сменился с прошлой проверки. Язык, выбранный вручную,
+   не сбрасывается, пока пользователь не перейдёт на страницу другого языка */
+function syncVocabLang() {
+    const lang = detectVocabLang() || VOCAB_DEFAULT_LANG;
+    if (lang === vocabPageLang) return;
+    vocabPageLang = lang;
+    setVocabLang(lang);
+}
+
+/* Адреса повторяют сам сайт: для выбранного предмета он работает через *-gateway и добавляет
+   subjectArea в каждый запрос. Английский оставлен на прежних адресах — они проверены годами */
+function wordsApi(path, subject = vocabSubject) {
+    if (subject === VOCAB_DEFAULT_LANG) return `https://api-words.skyeng.ru/api${path}`;
+    return `https://words-gateway.skyeng.ru/api${path}${path.includes("?") ? "&" : "?"}subjectArea=${encodeURIComponent(subject)}`;
+}
+
+/* Все страницы списка. Обычно хватает первой; остальные запрашиваются, только если сервер
+   сам сообщил о них (meta.lastPage) — например, ограничил размер страницы */
+async function fetchWordPages(path, subject, isStale) {
+    const items = [];
+    let lastPage = 1;
+    for (let page = 1; page <= lastPage && page <= 50 && !isStale(); page++) {
+        const pagePath = page === 1 ? path : /[?&]page=\d+/.test(path) ? path.replace(/([?&]page=)\d+/, `$1${page}`) : `${path}&page=${page}`;
+        const response = await fetch(wordsApi(pagePath, subject), { headers: WORDS_API_HEADERS() });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const body = await response.json();
+        items.push(...(body?.data || []));
+        lastPage = Number(body?.meta?.lastPage) || 1;
+    }
+    return items;
+}
+
+function meaningsApi(idsParam, subject = vocabSubject) {
+    const query = `/for-services/v2/meanings?ids=${idsParam}&acceptLanguage=ru`;
+    if (subject === VOCAB_DEFAULT_LANG) return `https://dictionary.skyeng.ru/api${query}`;
+    return `https://dictionary-gateway.skyeng.ru/api${query}&subjectArea=${encodeURIComponent(subject)}`;
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -33,7 +109,7 @@ const win_Vocabulary = `
     <div class="tsm-window-header">
         <span class="tsm-window-title">${tsmIcon("book", 15)} Словарь <span id="vocabModeBadge" class="tsm-mobile-badge tsm-hidden" title="Режим мобильного приложения Skyeng Words">${tsmIcon("phone", 12)} Моб.</span></span>
         <span class="tsm-toolbar-spacer"></span>
-        <button type="button" class="tsm-btn tsm-btn-icon" id="ClearVocabulary" title="Очистить и остановить операции" aria-label="Очистить и остановить операции">${tsmIcon("trash")}</button>
+        <button type="button" class="tsm-btn tsm-btn-icon" id="ClearVocabulary" title="Очистить окно (слова ученика не удаляются)" aria-label="Очистить окно">${tsmIcon("eraser")}</button>
         <button type="button" class="tsm-btn tsm-btn-hide tsm-btn-icon" title="Скрыть" aria-label="Скрыть" id="hideVocabularyMenu">${tsmIcon("close")}</button>
     </div>
     <div class="tsm-mode-switch" id="vocabModeSwitch" role="tablist" aria-label="Источник словаря">
@@ -48,6 +124,7 @@ const win_Vocabulary = `
     <div id="vocabularbar">
         <div id="searchtoolswords" class="tsm-input-group">
             <input id="iduserwords" class="tsm-input" inputmode="numeric" autocomplete="off" placeholder="ID ученика">
+            <select id="vocabLang" class="tsm-select tsm-vocab-lang" title="Язык словаря — подставляется из адреса страницы" aria-label="Язык словаря">${Object.entries(VOCAB_LANGS).map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}</select>
             <button type="button" id="findwords" class="tsm-btn">Загрузить</button>
         </div>
         <div class="tsm-flex-row tsm-mb-8">
@@ -57,10 +134,11 @@ const win_Vocabulary = `
             </div>
             <button type="button" class="tsm-btn-pause tsm-hidden" id="btnPause" title="Пауза" aria-label="Пауза">${tsmIcon("pause", 13)}</button>
             <button type="button" class="tsm-btn-resume tsm-hidden" id="btnResume" title="Продолжить" aria-label="Продолжить">${tsmIcon("play", 13)}</button>
+            <button type="button" class="tsm-btn-pause tsm-btn-task-stop tsm-hidden" id="btnStopTask" title="Остановить операцию" aria-label="Остановить операцию">${tsmIcon("stop", 13)}</button>
         </div>
         <div class="tsm-vocab-tools">
             <button type="button" class="tsm-btn-vertical" id="selectallwords" title="Выделить / снять выделение со всех слов">
-                <span class="tsm-btn-vertical-icon">${tsmIcon("check-square", 18)}</span><span class="label">Выбрать все</span>
+                <span class="tsm-btn-vertical-icon">${tsmIcon("check-square", 18)}</span><span class="label" data-vocab-label="select">Выбрать все</span>
             </button>
             <button type="button" class="tsm-btn-vertical tsm-tone-ok" id="learncheckedwords" title="Отметить выбранные слова выученными">
                 <span class="tsm-btn-vertical-icon">${tsmIcon("check-circle", 18)}</span><span class="label" data-vocab-label="learn">Выучить</span>
@@ -87,18 +165,19 @@ wintVocabulary.className = "tsm-window tsm-window-vocabulary";
 /* ---------- Прогресс-бар ---------- */
 
 function setProgress(percent, label, tone) {
-    const bar = document.getElementById("dynamicProgressBar");
+    const bar = tsmById("dynamicProgressBar");
     bar.style.width = `${percent}%`;
-    /* FIX: пустой тон раньше не снимал старый data-tone — после удаления полоса оставалась красной */
+    /* Тон не передан — цвет операции сохраняется; пустая строка — сбрасывается */
     if (tone) bar.dataset.tone = tone;
-    else delete bar.dataset.tone;
-    document.getElementById("tsm-progress-label").textContent = label;
+    else if (tone === "") delete bar.dataset.tone;
+    tsmById("tsm-progress-label").textContent = label;
 }
 
 function setPauseControls(running) {
-    document.getElementById("btnPause").classList.toggle("tsm-hidden", !(running && !isTaskPaused));
-    document.getElementById("btnResume").classList.toggle("tsm-hidden", !(running && isTaskPaused));
-    const wrapper = document.getElementById("tsm-progress-container");
+    tsmById("btnPause").classList.toggle("tsm-hidden", !(running && !isTaskPaused));
+    tsmById("btnResume").classList.toggle("tsm-hidden", !(running && isTaskPaused));
+    tsmById("btnStopTask").classList.toggle("tsm-hidden", !(running && vocabTaskIsOperation));
+    const wrapper = tsmById("tsm-progress-container");
     wrapper.classList.toggle("is-running", running);
     wrapper.classList.toggle("is-paused", running && isTaskPaused);
 }
@@ -107,32 +186,53 @@ function startTask(tone, label) {
     isTaskPaused = false;
     isTaskCancelled = false;
     isTaskRunning = true;
+    vocabTaskIsOperation = tone !== "search";
     setProgress(0, label, tone);
     setPauseControls(true);
+    updateVocabButtons();
     return ++vocabTaskId;
 }
 
 const isTaskStale = (taskId) => isTaskCancelled || taskId !== vocabTaskId;
 
-function finishTask(label) {
+function finishTask(label, tone = "ok") {
     isTaskRunning = false;
     setPauseControls(false);
-    if (!isTaskCancelled) setProgress(100, label);
+    updateVocabButtons();
+    if (!isTaskCancelled) setProgress(100, label, tone);
 }
+
+/* Итог остановленной операции: сколько слов уже изменено */
+function reportStoppedTask(taskId, completed, total, failed = 0) {
+    const text = `Остановлено: обработано ${completed} из ${total}${failed ? `, ошибок: ${failed}` : ""}`;
+    createNotify(text, "error");
+    /* Окно могли очистить или занять новой задачей — тогда прогресс уже не наш */
+    if (taskId !== vocabTaskId) return false;
+    isTaskRunning = false;
+    setPauseControls(false);
+    updateVocabButtons();
+    setProgress(total ? Math.round((completed / total) * 100) : 0, text, "warn");
+    return true;
+}
+
+const vocabIdleLabel = () => (vocabMode === "mobile" ? `${MOBILE_TAG}: нажмите «Загрузить мои слова»` : "Введите ID ученика");
 
 function resetVocabularyState() {
     vocabTaskId++;
     isTaskCancelled = true;
     isTaskPaused = false;
     isTaskRunning = false;
+    clearTimeout(vocabSearchTimer);
     allWordSets = [];
+    visibleWordSets = [];
+    mobileRecords.clear();
     selectedWordIds.clear();
-    document.getElementById("wordsout").innerHTML = "";
-    document.getElementById("iduserwords").value = "";
-    const search = document.getElementById("searchwordinput");
+    tsmById("wordsout").innerHTML = "";
+    tsmById("iduserwords").value = "";
+    const search = tsmById("searchwordinput");
     search.value = "";
     search.classList.add("tsm-hidden");
-    setProgress(0, "Введите ID ученика", "");
+    setProgress(0, vocabIdleLabel(), "");
     setPauseControls(false);
     updateSelectionInfo();
 }
@@ -159,7 +259,7 @@ async function runConcurrentPool({ items, limit = 6, taskId, worker }) {
 
 /* ---------- Универсальный батч-раннер ---------- */
 
-async function runBatchOperation({ targetIds, confirmMessage, tone, doneLabel, successMessage, request }) {
+async function runBatchOperation({ title, targetIds, confirmMessage, tone, doneLabel, successMessage, request }) {
     if (isTaskRunning) {
         createNotify("Дождитесь окончания текущей операции", "error");
         return false;
@@ -168,14 +268,20 @@ async function runBatchOperation({ targetIds, confirmMessage, tone, doneLabel, s
         createNotify("Сначала загрузите словарь ученика", "error");
         return false;
     }
+    /* В поле уже другой ID или язык — на экране слова не того ученика, которого имеют в виду */
+    const fieldId = tsmById("iduserwords").value.replace(/\D/g, "");
+    if (fieldId !== vocabStudentId || tsmById("vocabLang").value !== vocabSubject) {
+        createNotify(`Загружен словарь ученика ${vocabStudentId} (${vocabLangLabel(vocabSubject)}), а в поле указано другое. Нажмите «Загрузить» и повторите`, "error");
+        return false;
+    }
     if (!targetIds.length) {
         createNotify("Нет слов для операции", "error");
         return false;
     }
 
     const confirmed = await tsmConfirm({
-        title: "Подтверждение",
-        message: confirmMessage,
+        title,
+        message: `Ученик: ${vocabStudentId}\nСловарь: ${vocabLangLabel(vocabSubject)}\n\n${confirmMessage}`,
         okText: "Выполнить",
         danger: true
     });
@@ -214,9 +320,13 @@ async function runBatchOperation({ targetIds, confirmMessage, tone, doneLabel, s
         }
     });
 
-    if (isTaskStale(taskId)) return false;
+    if (isTaskStale(taskId)) {
+        /* Остановили кнопкой — показываем итог и обновляем список; очистили окно — только итог */
+        if (reportStoppedTask(taskId, completed, total, failed)) await getwordsets(studentId);
+        return false;
+    }
 
-    finishTask(failed ? `${doneLabel}, ошибок: ${failed}` : doneLabel);
+    finishTask(failed ? `${doneLabel}, ошибок: ${failed}` : doneLabel, failed ? "warn" : "ok");
     const message = failed ? `${successMessage}, но ${failed} из ${total} не обработаны` : successMessage;
     createNotify(message, failed ? "error" : "message");
     selectedWordIds.clear();
@@ -226,11 +336,11 @@ async function runBatchOperation({ targetIds, confirmMessage, tone, doneLabel, s
 
 const WORD_OPERATIONS = {
     delete: (wordId, studentId) =>
-        fetch(`https://api-words.skyeng.ru/api/v2/words/${wordId}.json?studentId=${studentId}`, { headers: WORDS_API_HEADERS(), method: "DELETE" }),
+        fetch(wordsApi(`/v2/words/${wordId}.json?studentId=${studentId}`), { headers: WORDS_API_HEADERS(), method: "DELETE" }),
     learn: (wordId, studentId) =>
-        fetch(`https://api-words.skyeng.ru/api/for-vimbox/v1/words/${wordId}/skip.json?studentId=${studentId}`, { headers: WORDS_API_HEADERS(), method: "PUT" }),
+        fetch(wordsApi(`/for-vimbox/v1/words/${wordId}/skip.json?studentId=${studentId}`), { headers: WORDS_API_HEADERS(), method: "PUT" }),
     resetProgress: (wordId, studentId) =>
-        fetch(`https://api-words.skyeng.ru/api/trainings/v1/users/${studentId}/meanings/${wordId}/progress`, { headers: WORDS_API_HEADERS(), method: "DELETE" })
+        fetch(wordsApi(`/trainings/v1/users/${studentId}/meanings/${wordId}/progress`), { headers: WORDS_API_HEADERS(), method: "DELETE" })
 };
 
 function allWordIds() {
@@ -246,6 +356,7 @@ function deleteLearnedWords() {
         return;
     }
     return runBatchOperation({
+        title: "Удалить выученные слова",
         targetIds: learnedIds,
         confirmMessage: `Будут удалены все выученные слова: ${learnedIds.length} шт.`,
         tone: "bad",
@@ -262,6 +373,7 @@ function learnSelectedWords() {
         return;
     }
     return runBatchOperation({
+        title: "Отметить выученными",
         targetIds,
         confirmMessage: `Отметить выученными выбранные слова: ${targetIds.length} шт.`,
         tone: "ok",
@@ -271,10 +383,19 @@ function learnSelectedWords() {
     });
 }
 
+/* При активном поиске «ничего не выбрано» не значит «все слова»: на экране видна только часть */
+function needsSelectionInSearch() {
+    if (selectedWordIds.size || !isVocabSearchActive()) return false;
+    createNotify("Включён поиск — отметьте слова или очистите поиск, чтобы затронуть весь словарь", "error");
+    return true;
+}
+
 function resetProgressForSelectedWords() {
+    if (needsSelectionInSearch()) return;
     const hasSelection = selectedWordIds.size > 0;
     const targetIds = hasSelection ? [...selectedWordIds] : allWordIds();
     return runBatchOperation({
+        title: "Сбросить прогресс",
         targetIds,
         confirmMessage: hasSelection
             ? `Сбросить прогресс у выбранных слов: ${targetIds.length} шт.`
@@ -287,9 +408,11 @@ function resetProgressForSelectedWords() {
 }
 
 function deleteSelectedWords() {
+    if (needsSelectionInSearch()) return;
     const hasSelection = selectedWordIds.size > 0;
     const targetIds = hasSelection ? [...selectedWordIds] : allWordIds();
     return runBatchOperation({
+        title: "Удалить слова",
         targetIds,
         confirmMessage: hasSelection
             ? `Удалить выбранные слова: ${targetIds.length} шт.`
@@ -310,35 +433,34 @@ async function getwordsets(studentId) {
         return;
     }
     vocabStudentId = studentId;
+    const subject = tsmById("vocabLang").value || VOCAB_DEFAULT_LANG;
+    vocabSubject = subject;
+    if (!tsmById("iduserwords").value.trim()) tsmById("iduserwords").value = studentId;
     allWordSets = [];
+    visibleWordSets = [];
     globalWordsCounter = 0;
-    const out = document.getElementById("wordsout");
+    const out = tsmById("wordsout");
     out.innerHTML = "";
-    document.getElementById("searchwordinput").classList.add("tsm-hidden");
-    const taskId = startTask("search", "Загружаем наборы слов…");
+    tsmById("searchwordinput").classList.add("tsm-hidden");
+    const taskId = startTask("search", `${vocabLangLabel(subject)}: загружаем наборы слов…`);
     out.innerHTML = tsmSkeleton(6);
 
-    let wordsetsResponse;
+    let sets;
     try {
-        const resp = await fetch(`https://api-words.skyeng.ru/api/for-vimbox/v1/wordsets.json?studentId=${studentId}&pageSize=500`, {
-            headers: WORDS_API_HEADERS()
-        });
-        if (!resp.ok) throw new Error("HTTP " + resp.status);
-        wordsetsResponse = await resp.json();
+        sets = await fetchWordPages(`/for-vimbox/v1/wordsets.json?studentId=${studentId}&pageSize=500`, subject, () => isTaskStale(taskId));
     } catch (err) {
         if (isTaskStale(taskId)) return;
         console.error("[TSM Словарь] Ошибка загрузки:", err);
-        finishTask("Ошибка загрузки");
+        finishTask("Ошибка загрузки", "warn");
         out.innerHTML = tsmEmptyState("alert", "Не удалось загрузить словарь", `Проверьте ID ученика и авторизацию (${err.message})`, tsmRetryButton());
-        document.querySelector("#wordsout .tsm-empty-retry")?.addEventListener("click", () => getwordsets(studentId));
+        tsmQuery("#wordsout .tsm-empty-retry")?.addEventListener("click", () => getwordsets(studentId));
         return;
     }
 
     if (isTaskStale(taskId)) return;
-    const sets = wordsetsResponse?.data || [];
     if (!sets.length) {
-        finishTask("Словарь пуст");
-        out.innerHTML = tsmEmptyState("book", "У ученика нет слов в словаре");
+        finishTask("Словарь пуст", "");
+        out.innerHTML = tsmEmptyState("book", "У ученика нет слов в словаре", `Язык: ${vocabLangLabel(subject)}. Другой язык можно выбрать рядом с ID`);
         return;
     }
 
@@ -354,14 +476,10 @@ async function getwordsets(studentId) {
         taskId,
         worker: async (wordset, index) => {
             try {
-                const setWords = await fetch(
-                    `https://api-words.skyeng.ru/api/v1/wordsets/${wordset.id}/words.json?wordsetId=${wordset.id}&studentId=${studentId}&page=1&pageSize=500`,
-                    { headers: WORDS_API_HEADERS() }
-                ).then((r) => {
-                    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                    return r.json();
-                });
-                const words = setWords?.data || [];
+                const words = await fetchWordPages(
+                    `/v1/wordsets/${wordset.id}/words.json?wordsetId=${wordset.id}&studentId=${studentId}&page=1&pageSize=500`,
+                    subject, () => isTaskStale(taskId)
+                );
 
                 if (words.length) {
                     const missingIds = words
@@ -377,7 +495,7 @@ async function getwordsets(studentId) {
                         await Promise.all(chunks.map(async (chunk) => {
                             try {
                                 const idsParam = chunk.join(",");
-                                const meanings = await fetch(`https://dictionary.skyeng.ru/api/for-services/v2/meanings?ids=${idsParam}&acceptLanguage=ru`, {
+                                const meanings = await fetch(meaningsApi(idsParam, subject), {
                                     headers: WORDS_API_HEADERS()
                                 }).then((r) => (r.ok ? r.json() : []));
 
@@ -426,15 +544,17 @@ async function getwordsets(studentId) {
 
     allWordSets = loadedSets.filter(Boolean);
     globalWordsCounter = allWordSets.reduce((acc, s) => acc + s.words.length, 0);
-    renderWordSets(allWordSets, false);
-    document.getElementById("searchwordinput").classList.remove("tsm-hidden");
-    finishTask(`Найдено слов: ${globalWordsCounter} в ${allWordSets.length} наборах${failedSets ? `, не загружено наборов: ${failedSets}` : ""}`);
+    /* После операции список перечитан — применяем поиск, который остался в поле */
+    liveSearch(tsmById("searchwordinput").value);
+    tsmById("searchwordinput").classList.remove("tsm-hidden");
+    finishTask(`${vocabLangLabel(subject)} · слов: ${globalWordsCounter}, наборов: ${allWordSets.length}${failedSets ? `, не загружено: ${failedSets}` : ""}`, failedSets ? "warn" : "search");
     if (failedSets) createNotify(`Не удалось загрузить наборов: ${failedSets} из ${sets.length}. Список слов неполный — нажмите «Загрузить» ещё раз`, "error");
 }
 
 /* ---------- Рендер ---------- */
 
 function renderWordSets(wordSets, isSearch = false) {
+    visibleWordSets = wordSets;
     const html = wordSets.map((wordSet) => {
         const learned = wordSet.words.filter((w) => w.isLearned).length;
         const rows = wordSet.words.map((word) => {
@@ -453,7 +573,7 @@ function renderWordSets(wordSets, isSearch = false) {
         }).join("");
 
         return `<div class="tsm-wordset">
-            <div class="tsm-wordset-title" role="button" tabindex="0">
+            <div class="tsm-wordset-title${isSearch ? " active" : ""}" role="button" tabindex="0" aria-expanded="${isSearch}">
                 <span class="tsm-wordset-name">${escapeHTML(wordSet.title)}</span>
                 <span class="tsm-wordset-count" title="Выучено / всего">${learned}/${wordSet.words.length}</span>
             </div>
@@ -470,8 +590,8 @@ function renderWordSets(wordSets, isSearch = false) {
         </div>`;
     }).join("");
 
-    document.getElementById("wordsout").innerHTML = html || tsmEmptyState("book", "Ничего не найдено", "Измените поисковый запрос");
-    document.querySelectorAll("#wordsout .tsm-words-box").forEach(syncGroupToggle);
+    tsmById("wordsout").innerHTML = html || tsmEmptyState("book", "Ничего не найдено", "Измените поисковый запрос");
+    tsmQueryAll("#wordsout .tsm-words-box").forEach(syncGroupToggle);
     updateSelectionInfo();
 }
 
@@ -481,22 +601,51 @@ function syncGroupToggle(box) {
     if (toggle) toggle.checked = boxes.length > 0 && boxes.every((chk) => chk.checked);
 }
 
+const isVocabSearchActive = () => Boolean(tsmById("searchwordinput").value.trim()) && allWordSets.length > 0;
+const visibleWordIds = () => [...new Set(visibleWordSets.flatMap((set) => set.words.map((w) => String(w.meaningId))))];
+
 function updateSelectionInfo() {
-    const info = document.getElementById("vocabSelectionInfo");
-    info.textContent = selectedWordIds.size ? `Выбрано слов: ${selectedWordIds.size}` : "";
+    const info = tsmById("vocabSelectionInfo");
+    const visible = new Set(visibleWordIds());
+    const hidden = [...selectedWordIds].filter((id) => !visible.has(id)).length;
+    info.textContent = selectedWordIds.size
+        ? `Выбрано слов: ${selectedWordIds.size}${hidden ? ` (из них не видно из-за поиска: ${hidden})` : ""}` : "";
+    updateVocabButtons();
 }
 
+/* Подписи сразу говорят, что будет затронуто: выбранные слова или весь словарь */
+function updateVocabButtons() {
+    const count = selectedWordIds.size;
+    const searching = isVocabSearchActive();
+    const mobile = vocabMode === "mobile";
+    const setLabel = (key, text) => { tsmQuery(`#vocabularbar [data-vocab-label="${key}"]`).textContent = text; };
+
+    setLabel("select", searching ? `Выбрать найденные (${visibleWordIds().length})` : "Выбрать все");
+    setLabel("learn", `${VOCAB_LABELS[vocabMode].learn[0]}${count ? ` (${count})` : ""}`);
+    setLabel("reset", count ? `Сбросить прогресс (${count})` : "Сбросить весь прогресс");
+    setLabel("del", mobile
+        ? (count ? `Убрать из изучения (${count})` : "Убрать все из изучения")
+        : (count ? `Удалить (${count})` : "Удалить все"));
+
+    const idle = !isTaskRunning && allWordSets.length > 0;
+    ["selectallwords", "delunlearnallwords"].forEach((id) => { tsmById(id).disabled = !idle; });
+    tsmById("learncheckedwords").disabled = !idle || !count;
+    ["unlearnallwords", "deleteallwords"].forEach((id) => { tsmById(id).disabled = !idle || (searching && !count); });
+}
+
+/* «Выбрать все» при поиске отмечает только найденные слова; прежний выбор сохраняется */
 function toggleAllWordSelection() {
-    const ids = allWordIds();
+    const ids = visibleWordIds();
     const selectAll = ids.some((id) => !selectedWordIds.has(id));
-    selectedWordIds.clear();
-    if (selectAll) ids.forEach((id) => selectedWordIds.add(id));
-    document.querySelectorAll('#wordsout [name="checkfordel"]').forEach((chk) => { chk.checked = selectAll; });
-    document.querySelectorAll("#wordsout .tsm-words-box").forEach(syncGroupToggle);
+    ids.forEach((id) => (selectAll ? selectedWordIds.add(id) : selectedWordIds.delete(id)));
+    tsmQueryAll('#wordsout [name="checkfordel"]').forEach((chk) => { chk.checked = selectAll; });
+    tsmQueryAll("#wordsout .tsm-words-box").forEach(syncGroupToggle);
     updateSelectionInfo();
 }
 
 function liveSearch(query) {
+    clearTimeout(vocabSearchTimer);
+    if (!allWordSets.length) return;
     const q = query.toLowerCase().trim();
     if (!q) {
         renderWordSets(allWordSets, false);
@@ -560,33 +709,34 @@ function setVocabMode(mode) {
         return;
     }
     /* resetVocabularyState очищает поле ID — при переключении вкладок оставляем введённое значение */
-    const idField = document.getElementById("iduserwords");
+    const idField = tsmById("iduserwords");
     const savedStudentId = idField.value;
     resetVocabularyState();
     idField.value = savedStudentId;
     vocabMode = mode;
     const mobile = mode === "mobile";
     wintVocabulary.classList.toggle("tsm-vocab-mobile", mobile);
-    document.querySelectorAll("#vocabModeSwitch [data-mode]").forEach((btn) => {
+    tsmQueryAll("#vocabModeSwitch [data-mode]").forEach((btn) => {
         const active = btn.dataset.mode === mode;
         btn.classList.toggle("is-active", active);
         btn.setAttribute("aria-selected", String(active));
     });
-    document.getElementById("vocabMobileBanner").classList.toggle("tsm-hidden", !mobile);
-    document.getElementById("vocabModeBadge").classList.toggle("tsm-hidden", !mobile);
-    document.getElementById("findwords").textContent = mobile ? "Загрузить мои слова" : "Загрузить";
+    tsmById("vocabMobileBanner").classList.toggle("tsm-hidden", !mobile);
+    tsmById("vocabModeBadge").classList.toggle("tsm-hidden", !mobile);
+    tsmById("findwords").textContent = mobile ? "Загрузить мои слова" : "Загрузить";
     for (const [key, id] of Object.entries(VOCAB_BUTTON_IDS)) {
-        const btn = document.getElementById(id);
+        const btn = tsmById(id);
         const [label, title] = VOCAB_LABELS[mode][key];
         btn.querySelector(".label").textContent = label;
         btn.title = title;
     }
-    setProgress(0, mobile ? `${MOBILE_TAG}: нажмите «Загрузить мои слова»` : "Введите ID ученика", "");
+    setProgress(0, vocabIdleLabel(), "");
+    updateVocabButtons();
     renderMobileLog();
 }
 
 function renderMobileLog() {
-    const box = document.getElementById("vocabMobileLog");
+    const box = tsmById("vocabMobileLog");
     box.innerHTML = mobileLog.slice(-5).map((e) => `<div>${escapeHTML(e.time)} · ${escapeHTML(e.text)}</div>`).join("");
 }
 
@@ -641,28 +791,32 @@ async function mobileFetchAllPages(buildPath, taskId) {
 }
 
 async function loadMobileWords() {
-    const out = document.getElementById("wordsout");
+    const out = tsmById("wordsout");
     out.innerHTML = tsmSkeleton(6);
-    document.getElementById("searchwordinput").classList.add("tsm-hidden");
+    tsmById("searchwordinput").classList.add("tsm-hidden");
     allWordSets = [];
-    const taskId = startTask("search", `${MOBILE_TAG}: загружаем наборы…`);
+    visibleWordSets = [];
+    mobileRecords.clear();
+    const subject = tsmById("vocabLang").value || VOCAB_DEFAULT_LANG;
+    vocabSubject = subject;
+    const taskId = startTask("search", `${MOBILE_TAG} · ${vocabLangLabel(subject)}: загружаем наборы…`);
 
     let sets;
     try {
-        sets = await mobileFetchAllPages((page) => `/for-mobile/v2/wordsets.json?pageSize=200&page=${page}&imageWidths=315&subjectArea=english`, taskId);
+        sets = await mobileFetchAllPages((page) => `/for-mobile/v2/wordsets.json?pageSize=200&page=${page}&imageWidths=315&subjectArea=${encodeURIComponent(subject)}`, taskId);
     } catch (err) {
         if (isTaskStale(taskId)) return;
         console.error("[TSM Словарь/Моб.] Ошибка загрузки наборов:", err);
-        finishTask("Ошибка загрузки");
+        finishTask("Ошибка загрузки", "warn");
         out.innerHTML = tsmEmptyState("alert", `${MOBILE_TAG}: не удалось загрузить словарь`, `Проверьте, что вы вошли на сайт Skyeng (${err.message})`, tsmRetryButton());
-        document.querySelector("#wordsout .tsm-empty-retry")?.addEventListener("click", loadMobileWords);
+        tsmQuery("#wordsout .tsm-empty-retry")?.addEventListener("click", loadMobileWords);
         createNotify(`${MOBILE_TAG}: не удалось загрузить словарь — ${err.message}`, "error");
         return;
     }
     if (isTaskStale(taskId)) return;
     if (!sets.length) {
-        finishTask("Словарь пуст");
-        out.innerHTML = tsmEmptyState("book", `В мобильном приложении нет наборов слов`);
+        finishTask("Словарь пуст", "");
+        out.innerHTML = tsmEmptyState("book", "В мобильном приложении нет наборов слов", `Язык: ${vocabLangLabel(subject)}. Другой язык можно выбрать рядом с кнопкой загрузки`);
         return;
     }
 
@@ -677,7 +831,7 @@ async function loadMobileWords() {
         taskId,
         worker: async (wordset, index) => {
             try {
-                const words = await mobileFetchAllPages((page) => `/for-training/v1/wordsets/${wordset.id}/words.json?pageSize=300&page=${page}&subjectArea=english`, taskId);
+                const words = await mobileFetchAllPages((page) => `/for-training/v1/wordsets/${wordset.id}/words.json?pageSize=300&page=${page}&subjectArea=${encodeURIComponent(subject)}`, taskId);
                 words.forEach((w) => { if (!records.has(String(w.meaningId))) records.set(String(w.meaningId), w); });
                 loadedSets[index] = { title: wordset.title, words };
             } catch (err) {
@@ -696,7 +850,11 @@ async function loadMobileWords() {
     for (let i = 0; i < ids.length; i += 60) {
         if (isTaskStale(taskId)) return;
         try {
-            const list = await fetch(`https://dictionary.skyeng.ru/api/public/v1/meanings?ids=${ids.slice(i, i + 60).join(",")}`).then((r) => (r.ok ? r.json() : []));
+            const chunk = ids.slice(i, i + 60).join(",");
+            const list = await (subject === VOCAB_DEFAULT_LANG
+                ? fetch(`https://dictionary.skyeng.ru/api/public/v1/meanings?ids=${chunk}`)
+                : fetch(meaningsApi(chunk, subject), { headers: WORDS_API_HEADERS() })
+            ).then((r) => (r.ok ? r.json() : []));
             if (Array.isArray(list)) list.forEach((m) => { if (m?.id) meanings.set(String(m.id), m); });
         } catch (mErr) {
             console.warn("[TSM Словарь/Моб.] Не удалось получить тексты слов:", mErr);
@@ -723,12 +881,13 @@ async function loadMobileWords() {
         })
     }));
     globalWordsCounter = records.size;
-    renderWordSets(allWordSets, false);
-    document.getElementById("searchwordinput").classList.remove("tsm-hidden");
+    /* После операции список перечитан — применяем поиск, который остался в поле */
+    liveSearch(tsmById("searchwordinput").value);
+    tsmById("searchwordinput").classList.remove("tsm-hidden");
 
     const counts = { "in progress": 0, known: 0, hidden: 0 };
     records.forEach((r) => { if (r.status in counts) counts[r.status]++; });
-    finishTask(`Слов ${records.size}: учится ${counts["in progress"]} · выучено ${counts.known} · скрыто ${counts.hidden}`);
+    finishTask(`${vocabLangLabel(subject)} · слов ${records.size}: учится ${counts["in progress"]} · выучено ${counts.known} · скрыто ${counts.hidden}`, failedSets ? "warn" : "search");
     if (failedSets) createNotify(`${MOBILE_TAG}: не загружено наборов ${failedSets} из ${sets.length}. Список неполный — нажмите «Загрузить мои слова» ещё раз`, "error");
 }
 
@@ -780,7 +939,7 @@ async function postMobileBatches(words, taskId, label) {
         if (isTaskStale(taskId)) return { okIds, failed, stopped: true };
         const batch = words.slice(i, i + MOBILE_BATCH_SIZE);
         try {
-            await mobileFetch("/v1/words/synchronize.json?subjectArea=english", { method: "POST", body: { currentDateTime: mobileNow(), words: batch } });
+            await mobileFetch(`/v1/words/synchronize.json?subjectArea=${encodeURIComponent(vocabSubject)}`, { method: "POST", body: { currentDateTime: mobileNow(), words: batch } });
             batch.forEach((w) => okIds.push(String(w.meaningId)));
         } catch (err) {
             failed += batch.length;
@@ -788,7 +947,7 @@ async function postMobileBatches(words, taskId, label) {
             createNotify(`${MOBILE_TAG}: пачка из ${batch.length} слов не записана — ${err.message}`, "error");
         }
         const handled = Math.min(i + MOBILE_BATCH_SIZE, words.length);
-        setProgress(Math.round((handled / words.length) * 100), `${label}: ${handled} / ${words.length}${failed ? ` · ошибок: ${failed}` : ""}`);
+        if (!isTaskStale(taskId)) setProgress(Math.round((handled / words.length) * 100), `${label}: ${handled} / ${words.length}${failed ? ` · ошибок: ${failed}` : ""}`);
         if (handled < words.length) await sleep(MOBILE_BATCH_PAUSE_MS);
     }
     return { okIds, failed, stopped: false };
@@ -803,6 +962,10 @@ async function runMobileOperation(opKey, requestedIds, scopeNote) {
         createNotify(`${MOBILE_TAG}: сначала нажмите «Загрузить мои слова»`, "error");
         return false;
     }
+    if (tsmById("vocabLang").value !== vocabSubject) {
+        createNotify(`Загружен словарь «${vocabLangLabel(vocabSubject)}», а выбран другой язык. Загрузите слова заново`, "error");
+        return false;
+    }
     const op = MOBILE_OPS[opKey];
     const targets = requestedIds.map((id) => mobileRecords.get(String(id))).filter(Boolean).filter(op.pick);
     const skipped = requestedIds.length - targets.length;
@@ -813,7 +976,7 @@ async function runMobileOperation(opKey, requestedIds, scopeNote) {
 
     const confirmed = await tsmConfirm({
         title: `📱 ${MOBILE_TAG}: ${op.title}`,
-        message: `Это словарь мобильного приложения Skyeng Words — аккаунта, под которым вы вошли на сайте, а не ученика.\n\n${op.what}: ${targets.length} шт.${skipped ? `\nПропущено: ${skipped} (${op.skipNote}).` : ""}\n${scopeNote}`,
+        message: `Это словарь мобильного приложения Skyeng Words — аккаунта, под которым вы вошли на сайте, а не ученика.\nСловарь: ${vocabLangLabel(vocabSubject)}\n\n${op.what}: ${targets.length} шт.${skipped ? `\nПропущено: ${skipped} (${op.skipNote}).` : ""}\n${scopeNote}`,
         okText: "Выполнить",
         danger: true
     });
@@ -824,10 +987,11 @@ async function runMobileOperation(opKey, requestedIds, scopeNote) {
     const { okIds, failed, stopped } = await postMobileBatches(targets.map((r) => op.apply(r, now)), taskId, MOBILE_TAG);
     if (stopped) {
         addMobileLog(`${op.title}: остановлено, записано ${okIds.length} из ${targets.length}`);
+        if (reportStoppedTask(taskId, okIds.length + failed, targets.length, failed)) await loadMobileWords();
         return false;
     }
 
-    finishTask(failed ? `${op.doneLabel}, ошибок: ${failed}` : op.doneLabel);
+    finishTask(failed ? `${op.doneLabel}, ошибок: ${failed}` : op.doneLabel, failed ? "warn" : "ok");
     addMobileLog(`${op.title}: ${okIds.length} слов${failed ? `, ошибок ${failed}` : ""}`);
     const summary = `${MOBILE_TAG}: ${op.doneLabel.toLowerCase()} — ${okIds.length} слов${failed ? `, не обработано ${failed}` : ""}`;
     createNotify(summary, failed ? "error" : "message");
@@ -839,8 +1003,8 @@ async function runMobileOperation(opKey, requestedIds, scopeNote) {
 const mobileScope = () => (selectedWordIds.size ? `Затронуты выбранные слова (${selectedWordIds.size}).` : "Ничего не выбрано — затронуты ВСЕ слова словаря.");
 const mobileTargets = () => (selectedWordIds.size ? [...selectedWordIds] : allWordIds());
 
-function mobileResetSelected() { return runMobileOperation("reset", mobileTargets(), mobileScope()); }
-function mobileHideSelected() { return runMobileOperation("hide", mobileTargets(), mobileScope()); }
+function mobileResetSelected() { return needsSelectionInSearch() ? undefined : runMobileOperation("reset", mobileTargets(), mobileScope()); }
+function mobileHideSelected() { return needsSelectionInSearch() ? undefined : runMobileOperation("hide", mobileTargets(), mobileScope()); }
 function mobileLearnSelected() {
     if (!selectedWordIds.size) {
         createNotify("Отметьте слова, которые нужно сделать выученными", "error");
@@ -859,7 +1023,7 @@ function mobileHideLearned() {
 
 /* ---------- Делегированные обработчики ---------- */
 
-const wordsOut = document.getElementById("wordsout");
+const wordsOut = tsmById("wordsout");
 
 wordsOut.addEventListener("click", async (event) => {
     const title = event.target.closest(".tsm-wordset-title");
@@ -867,6 +1031,7 @@ wordsOut.addEventListener("click", async (event) => {
         const box = title.nextElementSibling;
         const open = !box.classList.toggle("tsm-hidden");
         title.classList.toggle("active", open);
+        title.setAttribute("aria-expanded", String(open));
         return;
     }
     const copyBtn = event.target.closest('[data-action="copy-word"]');
@@ -903,54 +1068,93 @@ wordsOut.addEventListener("change", (event) => {
     updateSelectionInfo();
 });
 
-document.getElementById("searchwordinput").addEventListener("input", function () { liveSearch(this.value); });
+tsmById("searchwordinput").addEventListener("input", function () {
+    clearTimeout(vocabSearchTimer);
+    vocabSearchTimer = setTimeout(() => liveSearch(this.value), 150);
+});
 
-document.getElementById("btnPause").onclick = () => {
+tsmById("btnPause").onclick = () => {
     isTaskPaused = true;
     setPauseControls(true);
 };
-document.getElementById("btnResume").onclick = () => {
+tsmById("btnResume").onclick = () => {
     isTaskPaused = false;
     setPauseControls(true);
 };
+
+tsmById("btnStopTask").onclick = () => {
+    isTaskCancelled = true;
+    isTaskPaused = false;
+};
+
+/* Сменили язык вручную: сразу показываем словарь на нём, чтобы список и подпись не расходились */
+tsmById("vocabLang").addEventListener("change", function () {
+    if (isTaskRunning) {
+        this.value = vocabSubject;
+        createNotify("Дождитесь окончания текущей операции", "error");
+        return;
+    }
+    if (vocabMode === "mobile" ? allWordSets.length : tsmById("iduserwords").value.trim()) startWordSearch();
+});
 
 function startWordSearch() {
     if (isTaskRunning) {
         createNotify("Дождитесь окончания текущей операции или нажмите «Очистить»", "error");
         return;
     }
-    document.getElementById("searchwordinput").value = "";
+    clearTimeout(vocabSearchTimer);
+    tsmById("searchwordinput").value = "";
     selectedWordIds.clear();
     if (vocabMode === "mobile") {
         loadMobileWords();
         return;
     }
-    getwordsets(document.getElementById("iduserwords").value.trim());
+    getwordsets(tsmById("iduserwords").value.trim());
 }
 
-document.getElementById("findwords").onclick = startWordSearch;
-document.getElementById("iduserwords").addEventListener("keydown", (e) => { if (e.key === "Enter") startWordSearch(); });
-document.getElementById("ClearVocabulary").onclick = resetVocabularyState;
-document.getElementById("hideVocabularyMenu").onclick = () => {
-    resetVocabularyState();
+/* Язык на сайте переключается без перезагрузки — сверяемся с адресом перед каждой загрузкой */
+function searchFromPage() {
+    if (!isTaskRunning) syncVocabLang();
+    startWordSearch();
+}
+
+tsmById("findwords").onclick = searchFromPage;
+tsmById("iduserwords").addEventListener("keydown", (e) => { if (e.key === "Enter") searchFromPage(); });
+tsmById("ClearVocabulary").onclick = resetVocabularyState;
+tsmById("hideVocabularyMenu").onclick = () => {
     wintVocabulary.style.display = "none";
+    /* Идущую операцию скрытие окна (в том числе по Escape) не прерывает: итог придёт уведомлением */
+    if (isTaskRunning && vocabTaskIsOperation) {
+        createNotify("Операция продолжается в фоне. Откройте словарь, чтобы увидеть ход или остановить её");
+        return;
+    }
+    resetVocabularyState();
 };
-document.getElementById("selectallwords").onclick = toggleAllWordSelection;
-document.getElementById("delunlearnallwords").onclick = () => (vocabMode === "mobile" ? mobileHideLearned() : deleteLearnedWords());
-document.getElementById("learncheckedwords").onclick = () => (vocabMode === "mobile" ? mobileLearnSelected() : learnSelectedWords());
-document.getElementById("unlearnallwords").onclick = () => (vocabMode === "mobile" ? mobileResetSelected() : resetProgressForSelectedWords());
-document.getElementById("deleteallwords").onclick = () => (vocabMode === "mobile" ? mobileHideSelected() : deleteSelectedWords());
-document.getElementById("vocabModeSwitch").addEventListener("click", (event) => {
+tsmById("selectallwords").onclick = toggleAllWordSelection;
+tsmById("delunlearnallwords").onclick = () => (vocabMode === "mobile" ? mobileHideLearned() : deleteLearnedWords());
+tsmById("learncheckedwords").onclick = () => (vocabMode === "mobile" ? mobileLearnSelected() : learnSelectedWords());
+tsmById("unlearnallwords").onclick = () => (vocabMode === "mobile" ? mobileResetSelected() : resetProgressForSelectedWords());
+tsmById("deleteallwords").onclick = () => (vocabMode === "mobile" ? mobileHideSelected() : deleteSelectedWords());
+tsmById("vocabModeSwitch").addEventListener("click", (event) => {
     const btn = event.target.closest("[data-mode]");
     if (btn) setVocabMode(btn.dataset.mode);
 });
 
 async function OpenVocabularyMenu() {
     if (!toggleTSMWindow(wintVocabulary)) return;
+    if (isTaskRunning) return;
+    syncVocabLang();
+    updateVocabButtons();
     if (vocabMode === "mobile") return;
-    const idField = document.getElementById("iduserwords");
-    if (idField.value.trim()) return;
+    const idField = tsmById("iduserwords");
+    if (idField.value.trim()) {
+        /* Словарь загружен на другом языке, чем открытая сейчас страница, — перечитываем */
+        if (allWordSets.length && tsmById("vocabLang").value !== vocabSubject) startWordSearch();
+        return;
+    }
     const userId = await getUserId();
+    /* Пока ждали ответа, окно могли закрыть, переключить режим или ввести другой ID */
+    if (wintVocabulary.style.display === "none" || vocabMode === "mobile" || idField.value.trim()) return;
     if (userId) {
         idField.value = userId;
         startWordSearch();

@@ -808,30 +808,11 @@ document.getElementById('linktojirasend').addEventListener('click', async () => 
     const getval = input.value.trim();
     const chatId = getChatId();
 
+    if (getval && !chatId) createAndShowButton('Сначала откройте чат', 'warning');
     if (getval && chatId) {
-        if (window.location.href.includes('tickets/assigned')) {
-            sendComment(getval);
-        }
-
-        try {
-            const res = await fetch(`https://skyeng.autofaq.ai/api/conversation/${chatId}/payload`, {
-                method: "POST",
-                headers: {
-                    "content-type": "application/json",
-                    "x-csrf-token": aftoken
-                },
-                body: JSON.stringify({
-                    conversationId: chatId,
-                    elements: [{ name: "taskUrl", value: getval }]
-                }),
-                mode: "cors",
-                credentials: "include"
-            });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            input.value = "";
-        } catch (err) {
-            console.error('Jira link send error:', err);
-        }
+        if (window.location.href.includes('tickets/assigned')) sendCommentQuiet(getval, chatId);
+        const saved = await setChatPayload(chatId, [{ name: "taskUrl", value: getval }], 'Ссылка на задачу не записана в чат');
+        if (saved) input.value = "";
     }
 });
 

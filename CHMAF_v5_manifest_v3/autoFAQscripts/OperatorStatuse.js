@@ -358,10 +358,8 @@ const afosState = {
 const afosTable = document.getElementById(AFOS_CONFIG.tableId);
 const afosConn = document.getElementById(AFOS_CONFIG.connId);
 
-function afosEsc(text) {
-    const span = document.createElement('span');
-    span.textContent = String(text ?? '');
-    return span.innerHTML;
+function afosEsc(value) {
+    return chmafEsc(value);
 }
 
 function afosSetConn(text, tone) {

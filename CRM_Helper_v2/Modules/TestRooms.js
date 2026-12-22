@@ -144,7 +144,7 @@
 
         crmSetBusy(btn, true);
         try {
-            await crmRequest(`https://${subject}.skyeng.ru/admin/tech-support-room/create?uniqid=${hash}`, {
+            const res = await crmRequestFull(`https://${subject}.skyeng.ru/admin/tech-support-room/create?uniqid=${hash}`, {
                 method: 'POST',
                 headers: {
                     accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -155,6 +155,11 @@
                 body,
                 credentials: 'include'
             });
+            if (crmIsLoginPage(res)) throw new Error('вместо ответа пришла страница входа');
+            // После создания админка уводит на список комнат; осталась на форме — урок не создан.
+            if (!res.redirected || /\/create\/?$/.test(new URL(res.url).pathname)) {
+                throw new Error('админка не подтвердила создание, посмотрите список комнат');
+            }
             showMessage('ok', 'Урок создан. Приглашение появится в личных кабинетах У и П.');
             crmToast('Тестовый урок создан', 'success');
             clearFields();

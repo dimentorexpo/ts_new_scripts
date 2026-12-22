@@ -678,11 +678,7 @@
     let loadingMore = false;
     let hiddenChannels = new Set();   // каналы, скрытые фильтром-чипсами (п.3/4)
 
-    const escapeHtml = (s) => String(s)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+    const escapeHtml = chmafEsc;
 
     // Убирает markdown-разметку для короткого превью сообщения
     const previewOf = (message) => {

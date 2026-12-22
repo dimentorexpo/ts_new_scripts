@@ -63,7 +63,6 @@ let flag = 0;
 let audio;
 let selectedinpth = 'calendarmyinputsdark';
 let otherinpth = 'othercalendardark';
-let flagTokenGlobal = '';
 
 // Очистка мусора AutoFAQ
 const LS_GARBAGE_RE = /^(SMART_TABLE\.|messageContent\.)/;
@@ -124,7 +123,6 @@ async function whoAmI() {
     const tokenMatch = document.cookie.match(/csrf_token=([^;]*)/);
     if (!tokenMatch) return false;
     aftoken = tokenMatch[1];
-    applyLoginStatus();
 
     // ⚡ Кандидаты: имя в шапке сайта + ВСЕ mantine-селекторы в iframe.
     // Берём первый текст, прошедший валидацию "ОТДЕЛ-Имя"; мусорные селекторы
@@ -198,14 +196,78 @@ function changeStatus(status, token = aftoken) {
     }).then((r) => { console.log(`[AutoStatus] POST статус ${status} → HTTP ${r.status}`); return r; }).catch((e) => { console.error('[AutoStatus] POST статус: ошибка', e); });
 }
 
+const STATUS_LABELS = { Online: 'Онлайн', Busy: 'Занят', Pause: 'Перерыв', Offline: 'Офлайн' };
+
+/** Статус из шапки AutoFAQ (Online / Busy / Pause / Offline) или '' — нужен, чтобы предложить «Вернуть». */
+function readHeaderStatus() {
+    const known = Object.entries(STATUS_LABELS);
+    const nodes = [
+        ...document.querySelectorAll('.user_menu-status-name'),
+        ...(getIframeDoc()?.querySelectorAll('[class*="currentOperatorStatusText"]') || [])
+    ];
+    for (const el of nodes) {
+        const text = el.textContent.trim().toLowerCase();
+        const hit = known.find(([, label]) => label.toLowerCase() === text);
+        if (hit) return hit[0];
+    }
+    return '';
+}
+
+/** Смена статуса человеком (горячая клавиша, будильник): автостатус больше не вмешивается, результат виден в тосте. */
+async function setStatusByOperator(status, { undo = true, prefix = '' } = {}) {
+    markManualStatus();
+    const previous = readHeaderStatus();
+    const label = STATUS_LABELS[status] || status;
+    const response = await changeStatus(status);
+    if (!response?.ok) {
+        window.showCustomAlert?.(`${prefix}Статус «${label}» не установлен${response ? ` (HTTP ${response.status})` : ' — нет связи'}. Поставьте его вручную.`, 'error');
+        return false;
+    }
+    const canUndo = undo && previous && previous !== status;
+    window.showCustomAlert?.(`${prefix}Статус: ${label}`, 'success', canUndo ? {
+        duration: 7000,
+        action: { label: `Вернуть «${STATUS_LABELS[previous]}»`, onClick: () => setStatusByOperator(previous, { undo: false }) }
+    } : {});
+    return true;
+}
+window.setStatusByOperator = setStatusByOperator;
+
 // ── «Статус при входе» ───────────────────────────────────────────────────
-// Раньше статус ставился один раз: либо сразу при загрузке (AutoFAQ мог перебить его своим «Online»),
-// либо только на странице ровно /tickets/common (у отделов с другой стартовой страницей, например Prem, не срабатывал).
-// Теперь: на любой странице AutoFAQ после появления шапки ставим статус, проверяем по currentState
-// и повторяем (3 раза за ~35 с), если AutoFAQ вернул свой. Каждый шаг пишется в консоль с префиксом [AutoStatus].
-let loginStatusApplied = false;
+// Ставится ТОЛЬКО после входа через /login. Обновление страницы, новая вкладка и возврат в AutoFAQ
+// статус не трогают: раньше он сбрасывал вручную поставленные «Перерыв», «Занят» и «Офлайн».
+// После входа ~35 с следим лишь за одним случаем: сам AutoFAQ вернул «Онлайн» вместо выбранного.
+// Любое ручное действие со статусом (клик в меню, Alt+O / Alt+I, будильник, другая вкладка) прекращает слежение.
+const LOGIN_PENDING_KEY = 'chmafLoginPending';     // sessionStorage: в этой вкладке был вход
+const MANUAL_STATUS_KEY = 'chmafManualStatusAt';   // localStorage: когда статус меняли вручную (видно всем вкладкам)
+const LOGIN_PAGE_MIN_MS = 3000;                    // мимолётный редирект через /login входом не считаем
+const STATUS_ITEM_SEL = '.ant-dropdown-menu-item, li[class*="operatorStatusListItem"]';
+let loginStatusRunning = false;
+let loginPageSince = 0;
 const asLog = (...a) => console.log('[AutoStatus]', ...a);
 const asSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function markManualStatus() { try { localStorage.setItem(MANUAL_STATUS_KEY, String(Date.now())); } catch { } }
+function manualStatusSince(ts) { try { return Number(localStorage.getItem(MANUAL_STATUS_KEY) || 0) >= ts; } catch { return false; } }
+
+const manualWatchDocs = new WeakSet();
+function watchManualStatus(doc) {
+    if (!doc || manualWatchDocs.has(doc)) return;
+    manualWatchDocs.add(doc);
+    doc.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
+        const item = e.target.closest?.(STATUS_ITEM_SEL);
+        if (!item) return;
+        const text = item.textContent.trim().toLowerCase();
+        if (Object.values(STATUS_LABELS).some((label) => label.toLowerCase() === text)) markManualStatus();
+    }, true);
+}
+
+function markLoginPending() { try { sessionStorage.setItem(LOGIN_PENDING_KEY, String(Date.now())); } catch { } }
+['pointerdown', 'keydown'].forEach((type) => document.addEventListener(type, (e) => {
+    if (e.isTrusted && location.host === 'skyeng.autofaq.ai' && location.pathname === '/login') markLoginPending();
+}, true));
+
+/** null — оператора нет в списке (Офлайн), undefined — прочитать не удалось. */
 async function asMyStatus(fullName) {
     try {
         const state = await fetchStaticData();
@@ -213,58 +275,131 @@ async function asMyStatus(fullName) {
         return me ? me.operator.status : null;
     } catch (e) { asLog('не удалось прочитать текущий статус:', e.message); return undefined; }
 }
+
 async function runLoginStatus() {
+    const startedAt = Date.now();
     const settingStatus = window.Settings.get('defaultStatusAfterLogin') || window.Settings.get('afterLoginFunction');
     const desired = settingStatus || 'Online';
     if (!settingStatus) { try { window.Settings.set('defaultStatusAfterLogin', desired); } catch { } }
-    asLog('старт: нужный статус =', desired, '| страница', location.pathname);
+    asLog('вход выполнен, нужный статус =', desired);
     let name = '';
     for (let i = 0; i < 100 && !name; i++) {            // ждём имя в шапке до ~30 с
         name = (document.querySelector('.user_menu-dropdown-user_name')?.textContent || '').trim();
         if (!name) await asSleep(300);
     }
     if (!name) { asLog('шапка с именем оператора не появилась за 30 с — статус не меняю'); return; }
-    asLog('оператор:', name);
     if (name.includes('Обратная связь')) { asLog('это ТП ОС — автостатус не нужен'); return; }
-    const delays = [0, 1000, 1000, 1000, 2000, 3000, 4000, 8000, 15000, 25000, 30000];   // паузы между проверками (≈ на 0,1,2,3,5,8,12,20,35,60,90 с); AutoFAQ может сам вернуть статус
-    for (let n = 0; n < delays.length; n++) {
-        if (delays[n]) await asSleep(delays[n]);
+
+    const delays = [0, 1000, 2000, 3000, 5000, 8000, 15000];   // проверки на 0, 1, 3, 6, 11, 19 и 34-й секунде
+    let applied = false;
+    for (const delay of delays) {
+        if (delay) await asSleep(delay);
+        if (manualStatusSince(startedAt)) { asLog('статус изменён вручную — больше не вмешиваюсь'); return; }
         const cur = await asMyStatus(name);
-        asLog(`проверка ${n + 1}/${delays.length}: сейчас =`, cur === null ? 'нет в списке' : cur, '| нужно =', desired);
-        if (cur === desired) { asLog('статус нужный, продолжаю следить'); continue; }
-        if (cur === null && desired === 'Offline') { asLog('оператора нет в списке — это Offline'); continue; }
-        const r = await changeStatus(desired, aftoken);
-        if (r && !r.ok) asLog('запрос статуса отклонён, HTTP', r.status);
+        if (cur === undefined) continue;                                   // не знаем статус — ничего не отправляем
+        if (cur === desired || (cur === null && desired === 'Offline')) { applied = true; continue; }
+        // После того как нужный статус встал, исправляем только автоматический «Онлайн» самого AutoFAQ
+        if (applied && cur !== 'Online') { asLog('статус сменился на', cur, '— не вмешиваюсь'); return; }
+        if (manualStatusSince(startedAt)) return;
+        const r = await changeStatus(desired, getCsrfToken());
+        if (!r?.ok) asLog('запрос статуса отклонён', r ? `HTTP ${r.status}` : '(нет связи)');
     }
     asLog('наблюдение за статусом завершено');
 }
+
+/** Раз в секунду (uiTick): отмечает вход на /login и один раз запускает установку статуса после него. */
 function applyLoginStatus() {
-    if (loginStatusApplied || window.location.pathname === '/login' || !aftoken) return;
-    loginStatusApplied = true;
-    runLoginStatus().catch((e) => console.error('[AutoStatus] ошибка:', e));
+    if (location.host !== 'skyeng.autofaq.ai') return;
+    watchManualStatus(document);
+    watchManualStatus(getIframeDoc());
+
+    if (location.pathname === '/login') {
+        if (!loginPageSince) loginPageSince = Date.now();
+        if (Date.now() - loginPageSince >= LOGIN_PAGE_MIN_MS) markLoginPending();
+        return;
+    }
+    loginPageSince = 0;
+
+    let pending = false;
+    try { pending = !!sessionStorage.getItem(LOGIN_PENDING_KEY); } catch { }
+    if (!pending || loginStatusRunning || !readCsrfFromCookie()) return;
+    try { sessionStorage.removeItem(LOGIN_PENDING_KEY); } catch { }
+    aftoken = readCsrfFromCookie();   // после повторного входа токен новый
+    loginStatusRunning = true;
+    runLoginStatus()
+        .catch((e) => console.error('[AutoStatus] ошибка:', e))
+        .finally(() => { loginStatusRunning = false; });
 }
 
 function resetFlags() { template_flag = 0; template_flag2 = 0; }
 
+/** Ошибка, о которой оператору уже показали тост: выше по цепочке второй раз не сообщаем. */
+function toastedError(message, cause) {
+    window.showCustomAlert?.(message, 'error');
+    const error = new Error(message);
+    error.toasted = true;
+    if (cause) error.cause = cause;
+    return error;
+}
+window.toastedError = toastedError;
+
+/**
+ * Заметка в чат. Ждёт ответа сервера и бросает ошибку, если заметка не ушла (тост уже показан).
+ * activeConvId — чат, для которого заметка; без него берётся открытый сейчас.
+ */
 async function sendComment(txt, activeConvId) {
-    const values = await window.getInfo?.(0);
-    if (!values) return;
-    const conversationId = activeConvId || values[1];
-    const sessionId = values[2];
-    resetFlags();
+    const conversationId = activeConvId || getChatId();
+    if (!conversationId) throw toastedError('Заметка не отправлена: сначала откройте чат');
+
+    const values = await window.getInfo?.(0, conversationId);
     const formData = new FormData();
-    formData.append('payload', JSON.stringify({ sessionId, conversationId, text: txt, isComment: true }));
-    afApiFetch(`${AF_ORIGIN}/api/reason8/answers`, { method: 'POST', body: formData }).catch(console.error);
+    formData.append('payload', JSON.stringify({ sessionId: values?.[2] || '', conversationId, text: txt, isComment: true }));
+
+    let response;
+    try {
+        response = await afApiFetch(`${AF_ORIGIN}/api/reason8/answers`, { method: 'POST', body: formData });
+    } catch (error) {
+        throw toastedError('Нет ответа от AutoFAQ. Проверьте, появилась ли заметка в чате, прежде чем отправлять ещё раз', error);
+    }
+    if (!response.ok) throw toastedError(`Заметка не отправлена (HTTP ${response.status})`);
+    resetFlags();
+    return response;
 }
 
+/** Заметка «выстрелил и забыл» для быстрых кнопок: об ошибке скажет тост, исключение наружу не идёт. */
+function sendCommentQuiet(txt, chatId) {
+    return sendComment(txt, chatId).then(() => true).catch((error) => {
+        console.error('[ChMAF] Заметка не отправлена:', error);
+        if (!error.toasted) window.showCustomAlert?.('Заметка не отправлена', 'error');
+        return false;
+    });
+}
+window.sendCommentQuiet = sendCommentQuiet;
+
+/**
+ * Запись полей чата (теги, тема, ссылка на задачу). Возвращает true/false, об ошибке сообщает тостом.
+ * failText — начало сообщения об ошибке, например «Теги не поставлены».
+ */
+async function setChatPayload(chatId, elements, failText) {
+    if (!chatId) return false;
+    try {
+        const response = await afApiFetch(`${AF_ORIGIN}/api/conversation/${chatId}/payload`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ conversationId: chatId, elements })
+        });
+        if (response.ok) return true;
+        window.showCustomAlert?.(`${failText} (HTTP ${response.status})`, 'error');
+    } catch (error) {
+        console.error('[ChMAF] payload:', error);
+        window.showCustomAlert?.(`${failText}: нет связи с AutoFAQ`, 'error');
+    }
+    return false;
+}
+window.setChatPayload = setChatPayload;
+
 function newTaggg(tagName) {
-    const chatId = getChatId();
-    if (!chatId) return;
-    afApiFetch(`${AF_ORIGIN}/api/conversation/${chatId}/payload`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ conversationId: chatId, elements: [{ name: 'tags', value: [tagName] }] })
-    }).catch(() => { });
+    return setChatPayload(getChatId(), [{ name: 'tags', value: [tagName] }], 'Тег не поставлен');
 }
 
 async function doOperationsWithHistory(body = '') {
@@ -929,6 +1064,8 @@ function startUiTick() {
 function uiTick() {
     ensureMaskButtonsPlacement();
     updateContactPlaceholders();
+    updateRecipientLabel();
+    applyLoginStatus();
     injectChatCardStyle();
 }
 
@@ -959,6 +1096,29 @@ function updateContactPlaceholders() {
     if (phoneInput) phoneInput.placeholder = phone === '-' || phone === '' ? 'Телефон' : phone;
     if (emailInput) emailInput.placeholder = email === '-' || email === '' ? 'Почта' : email;
 }
+
+/** Полное имя собеседника открытого чата — для строки «Кому» (без бейджа роли и панели расширения). */
+function getActiveConvFullName() {
+    const nameField = getIframeDoc()?.querySelector('[class^="User_Preview"]');
+    if (!nameField) return '';
+    const clone = nameField.cloneNode(true);
+    clone.querySelectorAll('.UsersInfo, #userTypeId, #diskettocopy').forEach((n) => n.remove());
+    return clone.textContent.replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+/** Строка над полем ответа: кому уйдёт сообщение. */
+function updateRecipientLabel() {
+    const el = document.getElementById('afhRecipient');
+    if (!el) return;
+    const chatId = getChatId();
+    const notes = document.getElementById('msg')?.textContent === 'Заметки';
+    const text = !chatId ? 'Чат не выбран'
+        : `${notes ? 'Заметка в чат' : 'Кому'}: ${getActiveConvFullName() || 'имя не определено'}`;
+    if (el.textContent !== text) el.textContent = text;
+    const state = !chatId ? 'none' : notes ? 'notes' : 'chat';
+    if (el.dataset.state !== state) el.dataset.state = state;
+}
+window.updateRecipientLabel = updateRecipientLabel;
 
 function SearchinAFnewUI(whatsearch) {
     const doc = getIframeDoc();
@@ -1102,32 +1262,31 @@ function injectChatCardStyle() {
 // ============================================================
 // Синхронизация токенов с CLEANUP
 // ============================================================
+// Токен CRM нужен одной кнопке синхронизации в окне услуг. Хранится только в chrome.storage расширения:
+// раньше он копировался в localStorage AutoFAQ, где его мог прочитать любой скрипт страницы.
 async function getToken() {
     return (await chrome.storage.local.get('token_global')).token_global;
 }
 function setToken(token) { return chrome.storage.local.set({ token_global: token }); }
 
 if (location.host === 'crm2.skyeng.ru') {
-    const crmTokenInterval = setInterval(async () => {
+    let lastCrmToken = '';
+    const syncCrmToken = async () => {
         const token = localStorage.getItem('token_global');
-        if (!token) return;
-        await setToken(token);
-        clearInterval(crmTokenInterval);
-        console.log('Токен CRM получен');
-    }, 3000);
+        if (!token || token === lastCrmToken) return;
+        try {
+            await setToken(token);
+            lastCrmToken = token;   // CRM обновила токен — подхватываем без перезагрузки страницы
+        } catch (error) {
+            clearInterval(crmTokenInterval);   // расширение обновлено, страница старая
+        }
+    };
+    const crmTokenInterval = setInterval(syncCrmToken, 3000);
     window.cleanupRegistry?.register(() => clearInterval(crmTokenInterval));
 }
 
 if (location.host === 'skyeng.autofaq.ai') {
-    const respondTokenInterval = setInterval(async () => {
-        const token = await getToken();
-        if (!token) return;
-        flagTokenGlobal = token;
-        try { localStorage.setItem('token_global', flagTokenGlobal); } catch { }
-        clearInterval(respondTokenInterval);
-        console.log('Токен установлен на AutoFAQ');
-    }, 4000);
-    window.cleanupRegistry?.register(() => clearInterval(respondTokenInterval));
+    try { localStorage.removeItem('token_global'); } catch { }   // копия от прежних версий
 }
 
 function formatServiceType(serviceTypeKey) {
@@ -1151,9 +1310,7 @@ function highlightSearchText(item, searchText) {
     // item и searchText — внешние данные (Jira/задачи/ввод оператора):
     // экранируем до вставки в innerHTML, иначе <img onerror=...> в тексте
     // задачи превратится в исполняемый HTML
-    const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (ch) => (
-        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
-    ));
+    const escapeHtml = chmafEsc;
     const escaped = searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = new RegExp(escaped, 'i');
     const replacement = `<span style="color:MediumSpringGreen;font-weight:700;">${escapeHtml(searchText.toUpperCase())}</span>`;
@@ -1173,8 +1330,9 @@ applyEnLangHue();
 if (window.location.host === 'skyeng.autofaq.ai' && window.location.pathname !== '/login') {
     document.addEventListener('keydown', (event) => {
         if (!event.altKey) return;
-        if (event.code === 'KeyO') changeStatus('Offline');
-        else if (event.code === 'KeyI') changeStatus('Busy');
+        if (event.repeat) return;
+        if (event.code === 'KeyO') setStatusByOperator('Offline');
+        else if (event.code === 'KeyI') setStatusByOperator('Busy');
     });
 }
 

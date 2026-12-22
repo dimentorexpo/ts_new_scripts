@@ -235,9 +235,7 @@
         <div class="${CONFIG.prefix}-content" id="${CONFIG.prefix}-table-root"></div>
     `;
 
-    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    })[ch]);
+    const esc = chmafEsc;
 
     class NaborStatusWidget {
         constructor() {
@@ -247,17 +245,15 @@
 
         // Универсальный метод для запросов через Chrome API
         async request(url, payload) {
-            return new Promise((resolve) => {
-                chrome.runtime.sendMessage({
-                    action: 'getFetchRequest',
-                    fetchURL: url,
-                    requestOptions: {
-                        method: "POST",
-                        headers: { "content-type": "application/json; charset=UTF-8" },
-                        body: JSON.stringify(payload)
-                    }
-                }, (res) => resolve(res));
-            });
+            return chmafBg({
+                action: 'getFetchRequest',
+                fetchURL: url,
+                requestOptions: {
+                    method: "POST",
+                    headers: { "content-type": "application/json; charset=UTF-8" },
+                    body: JSON.stringify(payload)
+                }
+            }).catch((error) => ({ success: false, error: error.message }));
         }
 
         init() {

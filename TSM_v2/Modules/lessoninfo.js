@@ -70,21 +70,23 @@ const wintLessonInfo = createTSMWindow("AFMS_LessonInfo", "winTopLessonInfo", "w
 wintLessonInfo.className = "tsm-window tsm-window-lesson";
 
 const DOM = {
-    subject: () => document.getElementById("subjectnamefield"),
-    status: () => document.getElementById("statusroom"),
-    hash: () => document.getElementById("hashroom"),
-    lesType: () => document.getElementById("lessonType"),
-    particCounter: () => document.getElementById("participantCounter"),
-    teacher: () => document.getElementById("partteachid"),
-    student: () => document.getElementById("partstudid"),
-    creationType: () => document.getElementById("creationType"),
-    hashInput: () => document.getElementById("hashfield"),
-    btnClass: () => document.getElementById("setstclass"),
-    btnSuccess: () => document.getElementById("setstsucc")
+    subject: () => tsmById("subjectnamefield"),
+    status: () => tsmById("statusroom"),
+    hash: () => tsmById("hashroom"),
+    lesType: () => tsmById("lessonType"),
+    particCounter: () => tsmById("participantCounter"),
+    teacher: () => tsmById("partteachid"),
+    student: () => tsmById("partstudid"),
+    creationType: () => tsmById("creationType"),
+    hashInput: () => tsmById("hashfield"),
+    btnClass: () => tsmById("setstclass"),
+    btnSuccess: () => tsmById("setstsucc")
 };
 
 /* Комната, данные которой сейчас показаны */
 let currentLessonRoom = null;
+/* Номер загрузки: ответ на устаревший запрос отбрасывается */
+let lessonLoadId = 0;
 
 function subjectFromPath(pathname) {
     /* /kids/<subject>/room/<hash> или /<subject>/room/<hash> */
@@ -116,13 +118,20 @@ function parseRoomURL(rawUrl = location.href) {
         return { subjectName, roomHash: trimmed };
     }
 
-    const url = trimmed.startsWith("http") ? new URL(trimmed) : new URL(trimmed, location.origin);
+    let url;
+    try {
+        url = trimmed.startsWith("http") ? new URL(trimmed) : new URL(trimmed, location.origin);
+    } catch {
+        throw new Error("Некорректная ссылка на комнату");
+    }
     const pathParts = url.pathname.split("/").filter(Boolean);
     const roomIndex = pathParts.indexOf("room");
     const subjectName = subjectFromPath(url.pathname);
-    const roomHash = roomIndex >= 0 ? pathParts[roomIndex + 1] : pathParts[3];
+    /* Тестовая комната: /kids/<предмет>/room/test/<хеш> */
+    const isTest = roomIndex >= 0 && pathParts[roomIndex + 1] === "test";
+    const roomHash = roomIndex >= 0 ? pathParts[roomIndex + (isTest ? 2 : 1)] : pathParts[3];
     if (!subjectName || !roomHash) throw new Error("Ссылка не похожа на ссылку комнаты");
-    return { subjectName, roomHash };
+    return { subjectName, roomHash, isTest };
 }
 
 function getApiEndpoint(subjectName, version) {
@@ -147,24 +156,30 @@ function setStatusButtons(enabled) {
 }
 
 /* FIX: «Очистить» раньше прятал кнопки смены статуса навсегда */
-function clearUI() {
+function clearRoomFields() {
     ["subject", "status", "hash", "lesType", "teacher", "student", "creationType"].forEach((key) => {
         const el = DOM[key]();
         el.textContent = "";
         el.removeAttribute("title");
         el.dataset.state = "";
+        el._tsmCopySource = "";
     });
-    DOM.hashInput().value = "";
     DOM.particCounter().textContent = "0";
-    document.getElementById("participantsTbody").innerHTML = "";
+    tsmById("participantsTbody").innerHTML = "";
     currentLessonRoom = null;
     setStatusButtons(false);
+}
+
+function clearUI() {
+    lessonLoadId++;
+    clearRoomFields();
+    DOM.hashInput().value = "";
 }
 
 function filterParticipants(query) {
     const q = query.toLowerCase();
     const isNumeric = /^\d+$/.test(q);
-    document.querySelectorAll("#participantsTbody tr").forEach((row) => {
+    tsmQueryAll("#participantsTbody tr").forEach((row) => {
         const target = row.children[isNumeric ? 1 : 2]?.textContent.toLowerCase() || "";
         row.style.display = !q || target.includes(q) ? "" : "none";
     });
@@ -185,23 +200,28 @@ function fillParticipantField(target, participant) {
     if (!participant) {
         target.textContent = "—";
         target.removeAttribute("title");
+        target._tsmCopySource = "";
         return;
     }
-    target.textContent = participant.userId;
+    target.innerHTML = `${participant.name ? `<span class="tsm-field-name">${escapeHTML(participant.name)}</span>` : ""}${escapeHTML(participant.userId)}`;
     target.title = `Имя: ${participant.name}\nСоздание: ${toMoscowTime(participant.startAt)}\nПодключение: ${toMoscowTime(participant.joinedAt)}`;
     markCopyable(target, String(participant.userId));
 }
 
 function renderParticipantsTable(participants) {
-    document.getElementById("participantsTbody").innerHTML = sortParticipants(participants)
+    tsmById("participantsTbody").innerHTML = sortParticipants(participants)
         .map((p) => `<tr class="${p.joinedAt ? "" : "tsm-row-muted"}"><td>${p.role === "teacher" ? "Преподаватель" : escapeHTML(p.role)}</td><td>${escapeHTML(p.userId)}</td><td>${escapeHTML(p.name)}</td><td>${toMoscowTime(p.joinedAt)}</td></tr>`)
         .join("");
 }
 
-async function loadRoomInfo(subjectName, roomHash, button) {
+async function loadRoomInfo(subjectName, roomHash, button, isTest = false) {
+    const loadId = ++lessonLoadId;
+    /* Прежняя комната больше не активна: если новая не загрузится, статус старой не изменить по ошибке */
+    clearRoomFields();
     setBusy(button, true);
     try {
         const data = await apiRequest(getApiEndpoint(subjectName, 2) + roomHash);
+        if (loadId !== lessonLoadId) return;
         const participants = Array.isArray(data.participants) ? data.participants : [];
 
         DOM.status().textContent = data.status ?? "—";
@@ -219,9 +239,10 @@ async function loadRoomInfo(subjectName, roomHash, button) {
         if (students.length > 1) DOM.student().textContent = `${students.length} — см. список`;
         renderParticipantsTable(participants);
 
-        currentLessonRoom = { subjectName, roomHash: data.hash ?? roomHash };
+        currentLessonRoom = { subjectName, roomHash: data.hash ?? roomHash, isTest };
         setStatusButtons(true);
     } catch (e) {
+        if (loadId !== lessonLoadId) return;
         console.error("[TSM Комната] Ошибка загрузки:", e);
         createNotify(`Не удалось загрузить комнату: ${e.message}`, "error");
     } finally {
@@ -230,7 +251,7 @@ async function loadRoomInfo(subjectName, roomHash, button) {
 }
 
 function toggleParticipantsModal() {
-    const modal = document.getElementById("allParticipants");
+    const modal = tsmById("allParticipants");
     if (!modal) return;
     if (modal.style.display !== "none") {
         modal.style.display = "none";
@@ -248,8 +269,8 @@ function toggleParticipantsModal() {
     void modal.offsetWidth;
     modal.classList.add("tsm-modal-animate");
 
-    makeDraggable(modal, document.getElementById("participantsDragHandle"));
-    document.getElementById("searchForParticipant").focus();
+    makeDraggable(modal, tsmById("participantsDragHandle"));
+    tsmById("searchForParticipant").focus();
 }
 
 async function changeRoomStatus(status, button) {
@@ -257,7 +278,7 @@ async function changeRoomStatus(status, button) {
         createNotify("Сначала загрузите комнату", "error");
         return;
     }
-    const { subjectName, roomHash } = currentLessonRoom;
+    const { subjectName, roomHash, isTest } = currentLessonRoom;
 
     /* FIX: смена статуса раньше выполнялась без подтверждения */
     const confirmed = await tsmConfirm({
@@ -277,7 +298,7 @@ async function changeRoomStatus(status, button) {
         createNotify(`Статус комнаты изменён на «${status}»`);
         /* Перезагружаем страницу, только если она и есть эта комната */
         if (location.pathname.includes(roomHash)) setTimeout(() => location.reload(), 1200);
-        else loadRoomInfo(subjectName, roomHash);
+        else loadRoomInfo(subjectName, roomHash, null, isTest);
     } catch (e) {
         console.error("[TSM Комната] Ошибка изменения статуса:", e);
         createNotify(`Не удалось изменить статус: ${e.message}`, "error");
@@ -286,13 +307,19 @@ async function changeRoomStatus(status, button) {
     }
 }
 
-function openMenu(isSearch, button) {
-    if (!isSearch && location.origin !== ORIGIN_VIMBOX) return;
+const LESSON_PAGE_HINT = "Текущая страница — не комната. Откройте комнату в vimbox или вставьте ссылку на неё";
+
+function openMenu(isSearch, button, byClick = false) {
+    if (!isSearch && location.origin !== ORIGIN_VIMBOX) {
+        if (byClick) createNotify(LESSON_PAGE_HINT, "error");
+        return;
+    }
     try {
-        const { subjectName, roomHash } = isSearch ? parseRoomURL(DOM.hashInput().value) : parseRoomURL();
-        loadRoomInfo(subjectName, roomHash, button);
+        const { subjectName, roomHash, isTest } = isSearch ? parseRoomURL(DOM.hashInput().value) : parseRoomURL();
+        loadRoomInfo(subjectName, roomHash, button, isTest);
     } catch (e) {
         if (isSearch) createNotify(e.message, "error");
+        else if (byClick) createNotify(LESSON_PAGE_HINT, "error");
         else console.info("[TSM Комната] Текущая страница не является комнатой:", e.message);
     }
 }
@@ -303,23 +330,23 @@ DOM.btnSuccess().onclick = function () { changeRoomStatus("success", this); };
 DOM.particCounter().onclick = toggleParticipantsModal;
 DOM.hash().onclick = async () => {
     if (!currentLessonRoom) return;
-    const link = `${ORIGIN_VIMBOX}/kids/${currentLessonRoom.subjectName}/room/${currentLessonRoom.roomHash}`;
+    const link = `${ORIGIN_VIMBOX}/kids/${currentLessonRoom.subjectName}/room/${currentLessonRoom.isTest ? "test/" : ""}${currentLessonRoom.roomHash}`;
     if (await copyToClipboardTSM(link)) createNotify("Ссылка на комнату скопирована");
 };
-document.getElementById("ClearInfo").onclick = clearUI;
-document.getElementById("RefreshInfo").onclick = function () { openMenu(false, this); };
-document.getElementById("searchHash").onclick = function () { openMenu(true, this); };
+tsmById("ClearInfo").onclick = clearUI;
+tsmById("RefreshInfo").onclick = function () { openMenu(false, this, true); };
+tsmById("searchHash").onclick = function () { openMenu(true, this); };
 DOM.hashInput().addEventListener("keydown", (event) => {
-    if (event.key === "Enter") openMenu(true, document.getElementById("searchHash"));
+    if (event.key === "Enter") openMenu(true, tsmById("searchHash"));
 });
-document.getElementById("hideMeLessonInfo").onclick = () => { wintLessonInfo.style.display = "none"; };
-document.getElementById("closeParticipantsBtn").onclick = () => {
-    document.getElementById("allParticipants").style.display = "none";
+tsmById("hideMeLessonInfo").onclick = () => { wintLessonInfo.style.display = "none"; };
+tsmById("closeParticipantsBtn").onclick = () => {
+    tsmById("allParticipants").style.display = "none";
 };
-document.getElementById("searchForParticipant").addEventListener("input", function () {
+tsmById("searchForParticipant").addEventListener("input", function () {
     filterParticipants(this.value.trim());
 });
 
 function OpenLessonInfoMenu() {
-    if (toggleTSMWindow(wintLessonInfo)) openMenu(false, document.getElementById("RefreshInfo"));
+    if (toggleTSMWindow(wintLessonInfo)) openMenu(false, tsmById("RefreshInfo"));
 }

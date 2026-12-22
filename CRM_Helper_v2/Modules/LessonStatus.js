@@ -122,7 +122,7 @@
                 const status = l.classStatus?.status;
                 const tone = status ? (STATUS_TONE[status] || 'bad') : '';
                 return `<tr>
-                    <td><a class="crm-link crm-mono" data-id="${crmEsc(l.studentId)}" title="Открыть в CRM. Правый клик — скопировать">${crmEsc(l.studentId)}</a></td>
+                    <td><a class="crm-link crm-mono" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(l.studentId)}" target="_blank" rel="noopener" data-id="${crmEsc(l.studentId)}" title="Открыть в CRM. Правый клик — скопировать">${crmEsc(l.studentId)}</a></td>
                     <td class="is-nowrap">${crmEsc(fmt(l.startAt, true))}</td>
                     <td>${status ? `<span class="crm-pill" data-tone="${tone}">${crmEsc(status)}</span>` : '<span class="is-muted">—</span>'}</td>
                     <td class="is-muted is-nowrap">${crmEsc(fmt(l.classStatus?.createdAt))}</td>
@@ -148,10 +148,6 @@
         }
     }
 
-    out.addEventListener('click', (e) => {
-        const link = e.target.closest('[data-id]');
-        if (link) window.open(`https://crm2.skyeng.ru/persons/${link.dataset.id}`, '_blank', 'noopener');
-    });
     out.addEventListener('contextmenu', async (e) => {
         const link = e.target.closest('[data-id]');
         if (!link) return;

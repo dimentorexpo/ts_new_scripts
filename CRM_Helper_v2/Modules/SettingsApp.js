@@ -7,7 +7,7 @@
     'use strict';
 
     // Значения по умолчанию.
-    const DEFAULTS = { splinterCRM: '3', audioCRMvol: '1', audioCRM: '1', repeatsound: '0', skyauto_enabled: '1', crmsth_enabled: '1' };
+    const DEFAULTS = { splinterCRM: '3', audioCRMvol: '1', audioCRM: '1', repeatsound: '0', skyauto_enabled: '0', crmsth_enabled: '1' };
     Object.entries(DEFAULTS).forEach(([key, value]) => {
         if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
     });
@@ -52,7 +52,7 @@
                 <input type="checkbox" id="skyautoEnabledCRM"><span class="crm-switch-track"></span>
                 <span>Автовзятие задач (SkyAuto)</span>
             </label>
-            <div class="crm-hint" style="margin-top:6px">Работает на странице /customer-support/start в статусе «В работе».</div>
+            <div class="crm-hint" style="margin-top:6px">Работает на странице /customer-support/start в статусе «В работе». Выключить можно и на самой панели SkyAuto. Если открыто несколько вкладок, задачу берёт одна.</div>
         </div>
 
         <div class="crm-section">
@@ -119,7 +119,7 @@
                 <span class="crm-label">Версия</span>
                 <span class="crm-label crm-mono" id="crmVersionLabel"></span>
                 <span class="crm-grow"></span>
-                <button type="button" class="crm-btn" id="checkUpdateCRM" title="Сверить версию с репозиторием расширения на GitHub">Проверить обновления</button>
+                <button type="button" class="crm-btn" id="checkUpdateCRM" title="Проверить, есть ли новая версия в Chrome Web Store">Проверить обновления</button>
             </div>
             <div class="crm-hint" id="updateStatusCRM" style="margin-top:6px; min-height:16px"></div>
         </div>`;
@@ -153,7 +153,7 @@
 
     /** Выбирает в списке текущий звук; неизвестный адрес — «свой звук». */
     function syncSoundSelect() {
-        const current = localStorage.getItem('sound_strCRM') || CRM_DEFAULT_SOUND;
+        const current = crmSoundUrl();
         const match = Array.from(soundList.options).find((o) => o.value && o.value === current);
         if (match) {
             soundList.value = match.value;
@@ -166,7 +166,8 @@
     }
 
     function applySound(url) {
-        localStorage.setItem('sound_strCRM', url);
+        // Стандартный звук лежит в расширении, его адрес у каждого свой — храним пустую строку.
+        localStorage.setItem('sound_strCRM', url === CRM_DEFAULT_SOUND ? '' : url);
         crmSetSound(url);
         stopSoundInterval();
         resetTestButton();
@@ -354,7 +355,16 @@
     // Старые ключи remindertextCRM* и т. п. оставлены: резервные копии, сделанные
     // до перехода на crm_reminders_v2, при импорте всё ещё восстанавливаются
     // (AlarmClock мигрирует их в новый формат).
-    const EXPORT_KEYS = /^(audioCRM|audioCRMvol|splinterCRM|repeatsound|sound_strCRM|skyauto_enabled|crm_department|crm_ny|crmsth_enabled|crmsth_theme|skyauto_ui_pos|test_studCRM|test_teachCRM|CRM_LinksCustom|customquery|bugsarray|jiraFavsV2|jiraRecentQueries|mmsRecentQueries|mms_.*|cfs_.*|kbFavorites|kbRecent|crm_reminders_v2|tplWidgetCyberV3\..*|winTop.*|winLeft.*|remindertextCRM1?|setchasCRM1?|setminutaCRM1?|chronostamp1?)$/;
+    const EXPORT_KEYS = /^(audioCRM|audioCRMvol|splinterCRM|repeatsound|sound_strCRM|skyauto_enabled|crm_department|crm_ny|crmsth_enabled|crmsth_theme|skyauto_ui_pos|test_studCRM|test_teachCRM|CRM_LinksCustom|customquery|bugsarray|jiraFavsV2|jiraRecentQueries|mmsRecentQueries|mms_.*|cfs_.*|kbFavorites|kbRecent|crm_reminders_v2|tplWidgetCyberV3\.(?!cache$).*|winTop.*|winLeft.*|remindertextCRM1?|setchasCRM1?|setminutaCRM1?|chronostamp1?)$/;
+
+    /** Проверка значений из файла: переключатели — только 0/1, звук — только http(s). Списки проверяют сами модули. */
+    const FLAG_KEYS = new Set(['audioCRM', 'repeatsound', 'skyauto_enabled', 'crm_ny', 'crmsth_enabled']);
+    function isValidSetting(key, value) {
+        if (value.length > 500000) return false;
+        if (FLAG_KEYS.has(key)) return /^[01]$/.test(value);
+        if (key === 'sound_strCRM') return !value || /^https?:\/\//i.test(value);
+        return true;
+    }
 
     $('savesettingstofileCRM').onclick = () => {
         const data = {};
@@ -391,7 +401,10 @@
                 return;
             }
 
-            const entries = Object.entries(parsed).filter(([k]) => EXPORT_KEYS.test(k));
+            const entries = Object.entries(parsed)
+                .filter(([k]) => EXPORT_KEYS.test(k))
+                .map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)])
+                .filter(([k, v]) => isValidSetting(k, v));
             const skipped = Object.keys(parsed).length - entries.length;
             if (!entries.length) {
                 crmToast('В файле нет настроек расширения', 'warning', { title: 'Импорт' });
@@ -401,13 +414,20 @@
             const ok = await crmConfirm({
                 title: 'Загрузить настройки?',
                 message: `Будет заменено настроек: ${entries.length}.` +
-                    (skipped ? `\nКлючи CRM из старого файла (${skipped}) пропускаются.` : '') +
+                    (skipped ? `\nЧужие и некорректные ключи (${skipped}) пропускаются.` : '') +
                     '\nПосле загрузки страница перезагрузится.',
                 okText: 'Загрузить'
             });
             if (!ok) return;
 
-            entries.forEach(([k, v]) => localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)));
+            entries.forEach(([k, v]) => localStorage.setItem(k, v));
+            // Напоминаниями владеет bg.js — отдаём ему список из файла.
+            const saved = entries.find(([k]) => k === 'crm_reminders_v2');
+            if (saved) {
+                try {
+                    chrome.runtime.sendMessage({ action: 'reminder', op: 'replace', list: JSON.parse(saved[1]) }, () => void chrome.runtime.lastError);
+                } catch (_) { /* битый список — оставляем текущие напоминания */ }
+            }
             // Отдел живёт ещё и в chrome.storage — переносим туда восстановленное значение.
             crmSetDepartment(localStorage.getItem('crm_department'));
             crmToast('Настройки загружены. Перезагружаю страницу…', 'success', { title: 'Импорт' });
@@ -418,69 +438,57 @@
 
     /* ---------- Обновления ---------- */
 
-    // manifest.json в ветке main репозитория расширения — источник актуальной версии.
-    const UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/dimentorexpo/ts_new_scripts/main/CRM_Helper_v2/manifest.json';
-    const APP_VERSION = chrome.runtime.getManifest().version;
+    // Расширение ставится из Chrome Web Store: новую версию скачивает и устанавливает сам Chrome.
+    // Кнопка просит его проверить магазин прямо сейчас, не дожидаясь очередной проверки по расписанию.
+    const MANIFEST = chrome.runtime.getManifest();
+    const FROM_STORE = !!MANIFEST.update_url; // это поле Chrome добавляет при установке из магазина
 
-    /** Сравнение «x.y.z»: > 0, если a новее b. */
-    function compareVersions(a, b) {
-        const pa = String(a).split('.').map(Number);
-        const pb = String(b).split('.').map(Number);
-        for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-            const diff = (pa[i] || 0) - (pb[i] || 0);
-            if (diff) return diff;
-        }
-        return 0;
+    $('crmVersionLabel').textContent = `v${MANIFEST.version}`;
+
+    /** Ответ Chrome: { status: 'update_available' | 'no_update' | 'throttled', version }. */
+    function requestUpdateCheck() {
+        return new Promise((resolve, reject) => {
+            chrome.runtime.sendMessage({ action: 'checkUpdate' }, (resp) => {
+                if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+                else if (!resp || !resp.success) reject(new Error((resp && resp.error) || 'нет ответа от расширения'));
+                else resolve(resp);
+            });
+        });
     }
-
-    $('crmVersionLabel').textContent = `v${APP_VERSION}`;
-
-    let updateSeq = 0;
 
     $('checkUpdateCRM').onclick = async () => {
         const btn = $('checkUpdateCRM');
         const status = $('updateStatusCRM');
-        const seq = ++updateSeq;
+        if (!FROM_STORE) {
+            status.textContent = 'Расширение загружено из папки, а не из магазина: замените файлы и нажмите «Обновить» на странице chrome://extensions.';
+            return;
+        }
         crmSetBusy(btn, true);
-        status.textContent = 'Проверяю…';
+        status.textContent = 'Проверяю Chrome Web Store…';
         try {
-            const res = await fetch(UPDATE_MANIFEST_URL, { cache: 'no-store' });
-            const manifest = await res.json();
-            if (seq !== updateSeq) return;
-
-            const remote = String(manifest.version || '').trim();
-            if (!remote) throw new Error('в манифесте на сервере нет версии');
-            const cmp = compareVersions(remote, APP_VERSION);
-
-            if (cmp > 0) {
-                status.textContent = `Доступна новая версия: v${remote}.`;
-                const ok = await crmConfirm({
-                    title: 'Обновить расширение?',
-                    message: `Установлена v${APP_VERSION}, в репозитории v${remote}.\n` +
-                        'После обновления вкладки CRM нужно перезагрузить (Ctrl+R).',
-                    okText: 'Обновить'
-                });
-                if (ok) {
-                    status.textContent = `Обновляю до v${remote}…`;
-                    try {
-                        // После chrome.runtime.reload() промис отклонится («контекст исчез») — глушим.
-                        const p = chrome.runtime.sendMessage({ action: 'reloadExtension' });
-                        if (p && p.catch) p.catch(() => {});
-                    } catch (_) {
-                        crmToast('Расширение обновилось — перезагрузите страницу', 'warning');
-                    }
-                }
-            } else if (cmp < 0) {
-                status.textContent = `Установлена v${APP_VERSION} — новее, чем в репозитории (v${remote}).`;
+            const result = await requestUpdateCheck();
+            if (result.status === 'update_available') {
+                status.textContent = `Найдена v${result.version || ''}. Chrome установит её сам, обычно в течение пары минут. Когда всё будет готово, появится сообщение.`;
+            } else if (result.status === 'throttled') {
+                status.textContent = 'Chrome ограничил частоту проверок. Попробуйте позже: обновления всё равно ставятся автоматически.';
             } else {
-                status.textContent = `У вас последняя версия (v${APP_VERSION}).`;
+                status.textContent = `У вас последняя версия из магазина (v${MANIFEST.version}).`;
             }
         } catch (e) {
-            if (seq === updateSeq) status.textContent = `Не удалось проверить обновления: ${e.message}`;
+            status.textContent = `Не удалось проверить обновления: ${e.message}`;
         } finally {
-            if (seq === updateSeq) crmSetBusy(btn, false);
+            crmSetBusy(btn, false);
         }
     };
+
+    // После обновления открытая вкладка теряет связь с расширением, и запросы в ней перестают работать.
+    const updateWatch = setInterval(() => {
+        if (chrome.runtime?.id) return;
+        clearInterval(updateWatch);
+        $('updateStatusCRM').textContent = 'Расширение обновлено. Перезагрузите страницу (Ctrl+R).';
+        crmToast('Сохраните введённый текст и перезагрузите страницу (Ctrl+R): до этого функции CRMHelper здесь не работают.',
+            'warning', { title: 'CRMHelper обновился', sticky: true });
+    }, 3000);
 
     /* ---------- Открытие окна ---------- */
 
@@ -488,7 +496,7 @@
         $('audioCRMswitcher').checked = localStorage.getItem('audioCRM') !== '0';
         $('repeatsoundselectCRM').checked = localStorage.getItem('repeatsound') === '1';
         $('soundplayintervalCRM').value = localStorage.getItem('splinterCRM') || '3';
-        $('skyautoEnabledCRM').checked = localStorage.getItem('skyauto_enabled') !== '0';
+        $('skyautoEnabledCRM').checked = localStorage.getItem('skyauto_enabled') === '1';
         $('crmSthEnabledCRM').checked = localStorage.getItem('crmsth_enabled') !== '0';
         syncNewYear();
         $('crmSthThemeCRM').value = localStorage.getItem('crmsth_theme') === 'light' ? 'light' : 'dark';

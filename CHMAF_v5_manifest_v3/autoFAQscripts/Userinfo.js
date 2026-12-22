@@ -670,21 +670,8 @@ const openLinkInNewTab = (userId, url) => {
     window.open(url, '_blank', 'noopener,noreferrer');
 };
 
-const sendMessageAsync = (message) => {
-    return new Promise((resolve, reject) => {
-        // Таймаут 20с: если service worker «умер», колбэк не придёт никогда,
-        // и кнопка навсегда оставалась бы в состоянии загрузки.
-        const timer = setTimeout(() => {
-            reject(new Error('Расширение не ответило за 20 секунд — обновите страницу и повторите'));
-        }, 20000);
-        chrome.runtime.sendMessage(message, (response) => {
-            clearTimeout(timer);
-            if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-            if (response && response.success) resolve(response);
-            else reject(new Error(response?.error || 'Unknown error from extension'));
-        });
-    });
-};
+// 20 с: если service worker «умер», колбэк не придёт, и кнопка осталась бы в состоянии загрузки
+const sendMessageAsync = (message) => chmafBgOk(message, 20_000);
 
 // --- ИНИЦИАЛИЗАЦИЯ ОБРАБОТЧИКОВ КНОПОК КОПИРОВАНИЯ (ОДИН РАЗ!) ---
 const initCopyButtons = () => {
@@ -945,9 +932,7 @@ const teacherLoginerBtn = (teacherId) => teacherId
     ? `<span class="af-gl-icon-btn af-gl-teacher-loginer" data-loginer-id="${escapeUserinfoHtml(teacherId)}" title="Ссылка-логинер преподавателя">${GLI.key}</span>`
     : '';
 
-const escapeUserinfoHtml = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-})[ch]);
+const escapeUserinfoHtml = chmafEsc;
 
 function createFutureLessonHTML(lesson, type) {
     const { startedAt, lessonType, educationService = {}, teacher } = lesson;
@@ -1223,8 +1208,9 @@ async function getservices(stidNew) {
                 btn.onclick = async function () {
                     const srvId = this.getAttribute('data-srvid');
                     this.innerHTML = GLI.loader;
-                    const gToken = localStorage.getItem('token_global');
                     try {
+                        const gToken = await getToken();
+                        if (!gToken) throw new Error('нет токена CRM — откройте любую страницу CRM и повторите');
                         await sendMessageAsync({
                             action: 'getFetchRequest',
                             fetchURL: `https://skysmart-core.skyeng.ru/api/v1/academic-activity/upsert-education-service-history/${srvId}`,
@@ -1233,9 +1219,11 @@ async function getservices(stidNew) {
                         this.innerHTML = GLI.check;
                         setTimeout(() => this.innerHTML = GLI.refresh, 3000);
                     } catch (response) {
-                        if (typeof createAndShowButton === 'function') createAndShowButton('Не удалось выполнить запрос: ' + (response?.error || response.message), 'error');
+                        if (typeof createAndShowButton === 'function') createAndShowButton('Не удалось выполнить запрос: ' + (/HTTP 401/.test(response?.message || '')
+                            ? 'токен CRM устарел — обновите страницу CRM и повторите'
+                            : (response?.error || response.message)), 'error');
                         this.innerHTML = GLI.close;
-                        localStorage.removeItem('token_global');
+                        setTimeout(() => this.innerHTML = GLI.refresh, 3000);
                     }
                 };
             });

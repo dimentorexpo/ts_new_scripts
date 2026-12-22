@@ -259,8 +259,7 @@
     const $ = (id) => document.getElementById(id);
     const format = (v) => String(Number(v)).padStart(2, '0');
     const safeParseInt = (val) => { const n = parseInt(val, 10); return isNaN(n) ? null : n; };
-    const esc = (s) => String(s)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const esc = chmafEsc;
     const hhmm = (ts) => { const d = new Date(Number(ts)); return `${format(d.getHours())}:${format(d.getMinutes())}`; };
     const endOfToday = () => { const d = new Date(); d.setHours(23, 59, 59, 999); return d.getTime(); };
 
@@ -323,14 +322,12 @@
     //  АВТОСТАТУС «ЗАНЯТ»
     // ═══════════════════════════════════════════════════════════════════
 
-    const setOperatorBusy = () => {
-        afApiFetch('https://skyeng.autofaq.ai/api/reason8/operator/status', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ command: 'DO_SET_OPERATOR_STATUS', status: 'Busy', source: 'Operator' })
-        }).catch(err => console.warn('Status update failed:', err));
-        safeShowAlert('⏰ Время ставить занят! Будильник сработал!', 1);
-    };
+    // Результат показывает setStatusByOperator (content.js): «Статус: Занят» или причина, почему он не встал
+    const setOperatorBusy = () => setStatusByOperator('Busy', { prefix: '⏰ Будильник. ' })
+        .catch(err => {
+            console.warn('Status update failed:', err);
+            safeShowAlert('⏰ Будильник сработал, но статус «Занят» не установлен — поставьте вручную');
+        });
 
     const clearAlarmStorage = (cfg) => {
         localStorage.removeItem(cfg.key);
@@ -727,8 +724,18 @@
         const id = btn.closest('.alc-item')?.dataset.id;
         const act = btn.dataset.act;
         if (act === 'del') {
+            const removed = loadReminders().find(x => x.id === id);
             deleteReminder(id);
-            safeShowAlert('🗑️ Напоминание удалено');
+            window.showCustomAlert?.('Напоминание удалено', 'info', removed ? {
+                duration: 7000,
+                action: {
+                    label: 'Вернуть',
+                    onClick: () => {
+                        if (removed.at <= Date.now()) { safeShowAlert('Время напоминания уже вышло'); return; }
+                        addReminder(removed.text, removed.at, true);
+                    }
+                }
+            } : {});
         } else if (act === 'edit') {
             editingId = id; renderReminderList();
             $('alc_e_text')?.focus();

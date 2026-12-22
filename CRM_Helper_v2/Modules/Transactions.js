@@ -42,8 +42,8 @@
         #ps-fab-btn, #ps-checker-panel {
             --bg: #141920; --bg-2: #1a2029; --bg-3: #222a35; --bg-hover: #2a3442;
             --line: rgba(148,163,184,.13); --line-strong: rgba(148,163,184,.26);
-            --text: #e6ebf2; --text-2: #a3afc0; --text-3: #6f7b8e;
-            --accent: #7cc4ff; --primary: #2f6db3; --primary-hover: #3a7cc6;
+            --text: #e6ebf2; --text-2: #a3afc0; --text-3: #909cb0;
+            --accent: #7cc4ff; --primary: #2f6db3; --primary-hover: #3674bd;
             --ok: #5fcf98; --warn: #f2a65a; --bad: #f07a7e; --violet: #a99cff;
             font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
         }

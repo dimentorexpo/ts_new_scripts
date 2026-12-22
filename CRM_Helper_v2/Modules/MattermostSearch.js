@@ -9,6 +9,7 @@
     const MM_ORIGIN = 'https://mm-time.skyeng.tech';
     const CACHE_KEY = 'mms_cache_v1';
     const TEAM_KEY = 'mms_team_id';
+    const MATCH_KEY = 'mms_match';         // 'all' — все слова запроса, 'any' — любое
     const RECENT_KEY = 'mmsRecentQueries';  // история поисковых запросов
     const RECENT_MAX = 8;
     const SEARCH_LIMIT = 20;
@@ -28,6 +29,10 @@
             <div class="crm-row">
                 <select class="crm-select" id="mms-team" style="width:190px" title="Команда"><option value="">Загрузка команд…</option></select>
                 <input class="crm-input crm-grow" id="mms-query" placeholder="Что ищем? Enter — найти" autocomplete="off">
+                <select class="crm-select" id="mms-match" style="width:138px" title="Как искать запрос из нескольких слов">
+                    <option value="all">Все слова</option>
+                    <option value="any">Любое слово</option>
+                </select>
                 <button type="button" class="crm-btn crm-btn-primary" id="mms-search">Найти</button>
             </div>
             <div class="crm-recent crm-hidden" id="mms-recent" style="margin-top:8px"></div>
@@ -45,6 +50,7 @@
     const dom = {
         team: document.getElementById('mms-team'),
         query: document.getElementById('mms-query'),
+        match: document.getElementById('mms-match'),
         status: document.getElementById('mms-status'),
         results: document.getElementById('mms-results'),
         channelBar: document.getElementById('mms-channel-bar'),
@@ -359,7 +365,7 @@
         const res = await mm(`/api/v4/teams/${teamId}/posts/search`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ terms: searchTerms, is_or_search: true, page, per_page: SEARCH_LIMIT })
+            body: JSON.stringify({ terms: searchTerms, is_or_search: dom.match.value === 'any', page, per_page: SEARCH_LIMIT })
         });
         const posts = (res && res.posts) || {};
         const order = Array.isArray(res && res.order) ? res.order : Object.keys(posts);
@@ -492,6 +498,12 @@
     });
 
     /* ---------- События ---------- */
+
+    dom.match.value = localStorage.getItem(MATCH_KEY) === 'any' ? 'any' : 'all';
+    dom.match.addEventListener('change', () => {
+        localStorage.setItem(MATCH_KEY, dom.match.value);
+        if (searchTerms) runSearch();
+    });
 
     dom.searchBtn.onclick = runSearch;
     dom.query.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });

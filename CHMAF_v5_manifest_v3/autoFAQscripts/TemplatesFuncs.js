@@ -64,7 +64,7 @@ function tplWarnOnce(key, message, data) {
 function tplRun(promise, label) {
     Promise.resolve(promise).catch((error) => {
         tplErr(`${label}: исключение`, { error: error?.message || error, stack: error?.stack });
-        tplFail(`⚠️ ${label}: ошибка отправки — подробности в консоли (ChMAF:Tpl)`);
+        if (!error?.toasted) tplFail(`⚠️ ${label}: ошибка отправки — подробности в консоли (ChMAF:Tpl)`);
     });
 }
 
@@ -440,28 +440,14 @@ function requestsRed(taketaskElement) {
     }
 }
 
-/** Добавляет несколько тегов в чат (строкой «тег1,тег2»). */
-function newTags(tagName) {
-    const chatId = getChatId();
-    if (!chatId) {
-        tplLog('newTags: chatId пуст — тег не добавлен', tagName);
-        return;
-    }
-
+/** Ставит теги чата (строкой «тег1,тег2»). chatId — чат, для которого нажали шаблон. */
+function newTags(tagName, chatId = getChatId()) {
     const tags = String(tagName).split(',').map((t) => t.trim()).filter(Boolean);
-    if (!tags.length) return;
-
-    afApiFetch(`${AF_API_ORIGIN}/api/conversation/${chatId}/payload`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-            conversationId: chatId,
-            elements: [{ name: 'tags', value: tags }]
-        })
-    }).then((resp) => {
-        if (!resp.ok) tplErr(`newTags: HTTP ${resp.status}`, { chatId, tags });
-        else tplLog('newTags: OK', tags);
-    }).catch((e) => tplErr('newTags: ошибка сети', e));
+    if (!chatId || !tags.length) {
+        tplLog('newTags: нет чата или тегов', { chatId, tagName });
+        return Promise.resolve(false);
+    }
+    return setChatPayload(chatId, [{ name: 'tags', value: tags }], 'Теги не поставлены');
 }
 
 /** Красная плашка «идёт урок» на активной карточке чата. */
@@ -589,9 +575,18 @@ function buildUsersPanel(iframeDoc, usernameField) {
     copyCrmFromName.id = 'diskettocopy';
     nameRow.append(copyCrmFromName);
     let copyResetTimer = null;
-    copyCrmFromName.onclick = function () {
+    copyCrmFromName.onclick = async function () {
         const idaf = SearchinAFnewUI('id');
-        copyToClipboard('https://crm2.skyeng.ru/persons/' + idaf);
+        if (!idaf) {
+            createAndShowButton('ID пользователя не найден — ссылка не скопирована', 'error');
+            return;
+        }
+        try {
+            await copyToClipboard('https://crm2.skyeng.ru/persons/' + idaf);
+        } catch (error) {
+            createAndShowButton('Не удалось скопировать ссылку на CRM', 'error');
+            return;
+        }
         createAndShowButton('💾 Cкопировано', 'message');
 
         clearTimeout(copyResetTimer);
@@ -741,19 +736,20 @@ function startTimer() {
 // Действия кнопок панели UsersInfo
 // ============================================================
 
-/** Ссылка на Troubleshooter за последние сутки (логика дат — как в оригинале). */
+/** Ссылка на Troubleshooter: вчера и сегодня. */
 function buildTroubleshooterUrl(userId) {
     const now = new Date();
     const pad2 = (n) => String(n).padStart(2, '0');
     const year = now.getFullYear();
     const month = pad2(now.getMonth() + 1);
     const day = pad2(now.getDate());
-    // Для 1-го числа «предыдущий день» = текущий день (поведение оригинала)
-    const prevDay = now.getDate() - 1 === 0 ? day : pad2(now.getDate() - 1);
+    // «Вчера» считаем датой, а не вычитанием из числа: 1-го числа это последний день прошлого месяца
+    const prev = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const prevDate = `${prev.getFullYear()}-${pad2(prev.getMonth() + 1)}-${pad2(prev.getDate())}`;
 
     return (
         'https://video-trouble-shooter.skyeng.ru/?userId=' + userId +
-        '&from=' + `${year}-${month}-${prevDay}T00:00:00` +
+        '&from=' + `${prevDate}T00:00:00` +
         '&to=' + `${year}-${month}-${day}T23:59:00&order=desc`
     );
 }
@@ -775,16 +771,18 @@ function buttonsfunctionsinfo(iframeDoc, usertypeis) {
         setTimeout(() => btn.style.removeProperty('background'), 1000);
     }
 
+    /** true — новая ссылка получена и лежит в буфере. При ошибке буфер не меняется. */
     async function handleLoginLinkClick(idNode, buttonStyle) {
         buttonStyle.background = 'coral';
         try {
             await getLoginLink(idNode);
-            buttonStyle.background = 'rgb(29, 235, 10)';
+            return true;
         } catch (error) {
-            console.log('Ошибка: ', error);
-            buttonStyle.background = 'rgb(201, 17, 17)';
+            console.error('[ChMAF] Логинер:', error);
+            createAndShowButton(`Ссылка-логинер не получена: ${error?.message || 'неизвестная ошибка'}. Буфер обмена не изменён`, 'error');
+            return false;
         } finally {
-            setTimeout(() => { buttonStyle.background = ''; }, 1000);
+            buttonStyle.background = '';
         }
     }
 
@@ -836,11 +834,7 @@ function buttonsfunctionsinfo(iframeDoc, usertypeis) {
         };
     }
 
-    /**
-     * Кнопка логинера. Повторяет оригинальное поведение:
-     * зелёная вспышка и тост показываются после попытки копирования
-     * независимо от её результата.
-     */
+    /** Кнопка логинера: зелёная вспышка и тост — только когда ссылка действительно скопирована. */
     function bindLoginer(btnId, getIdNode) {
         const btn = iframeDoc.getElementById(btnId);
         if (!btn) {
@@ -855,9 +849,12 @@ function buttonsfunctionsinfo(iframeDoc, usertypeis) {
                 return;
             }
 
-            await handleLoginLinkClick(idNode, this.style);
-            flashImportant(this, 'rgba(46, 213, 115, 0.9)');
-            createAndShowButton('💾 Ссылка-логинер скопирована', 'message');
+            if (this.disabled) return;
+            this.disabled = true;
+            const copied = await handleLoginLinkClick(idNode, this.style);
+            this.disabled = false;
+            flashImportant(this, copied ? 'rgba(46, 213, 115, 0.9)' : 'rgba(255, 71, 87, 0.9)');
+            if (copied) createAndShowButton('💾 Ссылка-логинер скопирована', 'success');
         };
     }
 
@@ -996,19 +993,43 @@ function pickGreetingName(raw) {
     return /^[\p{L}][\p{L}'’-]*$/u.test(n) ? n : '';
 }
 
+/**
+ * Снимок чата в момент клика. Пока шаблон ищется в AutoFAQ, оператор может открыть другой чат,
+ * поэтому адресат, имя и контакты берутся отсюда, а не с экрана после ожидания.
+ */
+function makeSendContext() {
+    const field = (id) => {
+        const el = document.getElementById(id);
+        return el ? (el.value || el.placeholder) : null;
+    };
+    return {
+        chatId: getChatId() || '',
+        userName: getActiveConvUserName(),
+        phone: field('phone_tr'),
+        email: field('email_tr')
+    };
+}
+window.makeSendContext = makeSendContext;
+
+/** Режим «Доработать»: чат сменился, пока грузился шаблон, — в поле ответа другого чата его не вставляем. */
+function chatSwitchedSince(ctx) {
+    if (!ctx.chatId || getChatId() === ctx.chatId) return false;
+    window.showCustomAlert?.('Вы открыли другой чат, пока загружался шаблон, поэтому он не вставлен. Нажмите шаблон ещё раз', 'warning');
+    return true;
+}
+
 /** Подставляет телефон/почту/имя в шаблон вместо маркеров (phone)/(email)/(name). */
-function transfPageButtons(textFromTable) {
+function transfPageButtons(textFromTable, ctx = makeSendContext()) {
     if (textFromTable == null) return textFromTable;
     const langEl = document.getElementById('languageAF');
     if (!langEl) tplWarnOnce('noLangEl', 'transfPageButtons: кнопка #languageAF не найдена — проверка языка имени пропущена');
 
     if (textFromTable.includes('(phone)')) {
-        const phoneInput = document.getElementById('phone_tr');
-        if (!phoneInput) {
+        if (ctx.phone === null) {
             tplWarnOnce('noPhoneTr', 'transfPageButtons: поле #phone_tr не найдено — маркер (phone) оставлен как есть');
             return textFromTable;
         }
-        let phone = phoneInput.value || phoneInput.placeholder;
+        const phone = ctx.phone;
 
         const phonePattern = /^(\+?[0-9]{7,20})$/;
         if (!phonePattern.test(phone) || phone === 'Телефон') {
@@ -1020,12 +1041,11 @@ function transfPageButtons(textFromTable) {
     }
 
     if (textFromTable.includes('(email)')) {
-        const emailInput = document.getElementById('email_tr');
-        if (!emailInput) {
+        if (ctx.email === null) {
             tplWarnOnce('noEmailTr', 'transfPageButtons: поле #email_tr не найдено — маркер (email) оставлен как есть');
             return textFromTable;
         }
-        let email = emailInput.value || emailInput.placeholder;
+        const email = ctx.email;
 
         const emailPattern = /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,6}$/;
         if (!emailPattern.test(email) || email === 'Почта') {
@@ -1037,7 +1057,7 @@ function transfPageButtons(textFromTable) {
     }
 
     if (/(\(name\))/i.test(textFromTable)) {
-        const tempname = getActiveConvUserName();
+        const tempname = ctx.userName;
         // Имя подставляем любое (кириллицей или латиницей, напр. Anastasia); нет имени — убираем и запятую рядом
         const name = pickGreetingName(tempname);
         if (name) {
@@ -1115,7 +1135,7 @@ async function buttonsFromDocInner(butName) {
     }
 
     if (butName === 'Привет') {
-        tplRun(sendAnswerTemplate2(buildGreeting()), 'Привет');
+        tplRun(sendAnswerTemplate2(buildGreeting(), 0, makeSendContext()), 'Привет');
         return;
     }
 
@@ -1128,30 +1148,8 @@ async function buttonsFromDocInner(butName) {
     msgFromTable(butName);
 }
 
-async function addJiraURL(URLvalue) {
-    const hashRoom = document.URL.split('/')[5];
-
-    try {
-        const response = await afApiFetch(`${AF_API_ORIGIN}/api/conversation/${hashRoom}/payload`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            },
-            body: JSON.stringify({
-                conversationId: hashRoom,
-                elements: [{ name: 'taskUrl', value: URLvalue }]
-            })
-        });
-
-        if (!response.ok) {
-            console.error('Ошибка при отправке Jira URL:', response.statusText);
-        } else {
-            console.log('Jira URL успешно добавлен');
-        }
-    } catch (error) {
-        console.error('Ошибка сети при отправке Jira URL:', error);
-    }
+async function addJiraURL(URLvalue, chatId = getChatId()) {
+    return setChatPayload(chatId, [{ name: 'taskUrl', value: URLvalue }], 'Ссылка на задачу не записана в чат');
 }
 
 async function servFromDoc(eventOrName) {
@@ -1186,18 +1184,19 @@ async function servFromDoc(eventOrName) {
         tplLog('servFromDoc:', JSON.stringify(btnName));
 
         // Остальная логика функции без изменений
-        msgFromTable(btnName);
+        const ctx = makeSendContext();
+        msgFromTable(btnName, ctx);
 
         const linkInput = document.getElementById('avariyalink');
         if (linkInput && linkInput.value.trim() !== '') {
             const linkToSend = linkInput.value.trim();
-            sendComment(linkToSend);
-            await addJiraURL(linkToSend);
+            await sendCommentQuiet(linkToSend, ctx.chatId);
+            await addJiraURL(linkToSend, ctx.chatId);
         }
 
         const themeSelect = document.getElementById('avariyatema');
         if (themeSelect && themeSelect.selectedIndex > 0) {
-            setTheme(encodeURIComponent(themeSelect.value));
+            setTheme(encodeURIComponent(themeSelect.value), ctx.chatId);
         }
     } catch (error) {
         tplErr('servFromDoc: исключение', { btnName, error: error?.message || error, stack: error?.stack });
@@ -1210,8 +1209,8 @@ async function servFromDoc(eventOrName) {
  * sessionId берётся из кэша; вне режима «Доработать» (или при flag1 = 0)
  * дополнительно запускается фоновый запрос для обновления кэша.
  */
-async function getInfo(flag1 = 1) {
-    const activeConvId = getChatId() || '';
+async function getInfo(flag1 = 1, chatId = getChatId()) {
+    const activeConvId = chatId || '';
     const url = `${AF_API_ORIGIN}/tickets/assigned/${activeConvId}`;
 
     const cached = chatsArray.find((chat) => chat.id === activeConvId);
@@ -1236,24 +1235,12 @@ async function getInfo(flag1 = 1) {
     return [url, activeConvId, ''];
 }
 
-function setTheme(valueId) {
-    const chatId = getChatId();
+function setTheme(valueId, chatId = getChatId()) {
     if (!chatId) {
         tplLog('setTheme: chatId пуст — тема не установлена', valueId);
-        return;
+        return Promise.resolve(false);
     }
-
-    afApiFetch(`${AF_API_ORIGIN}/api/conversation/${chatId}/payload`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-            conversationId: chatId,
-            elements: [{ name: 'topicId', value: String(valueId) }]
-        })
-    }).then((resp) => {
-        if (!resp.ok) tplErr(`setTheme: HTTP ${resp.status}`, { chatId, valueId });
-        else tplLog('setTheme: OK', valueId);
-    }).catch((e) => tplErr('setTheme: ошибка сети', e));
+    return setChatPayload(chatId, [{ name: 'topicId', value: String(valueId) }], 'Тема не поставлена');
 }
 
 /** Пустая ли ячейка таблицы шаблонов. */
@@ -1262,18 +1249,18 @@ function isEmptyCell(value) {
 }
 
 /** Тематика (сразу) и теги (через 1 с) для строки шаблонов. */
-function applyRowThemeAndTags(row) {
+function applyRowThemeAndTags(row, chatId) {
     if (isEmptyCell(row[8])) tplLog('applyRowThemeAndTags: нет значения тематики (колонка 8)');
-    else setTheme(row[8]);
+    else setTheme(row[8], chatId);
 
     setTimeout(() => {
         if (isEmptyCell(row[9])) tplLog('applyRowThemeAndTags: нет значения тегов (колонка 9)');
-        else newTags(row[9]);
+        else newTags(row[9], chatId);
     }, 1000);
 }
 
 /** Шаблоны, тематики и теги из таблицы по имени кнопки. */
-function msgFromTable(btnName) {
+function msgFromTable(btnName, ctx = makeSendContext()) {
     if (!Array.isArray(table) || table.length === 0) {
         tplWarnOnce('emptyTable',
             'msgFromTable: таблица шаблонов пуста — кнопки нажимаются вхолостую. Проверь загрузку (getText) и scriptAdr.',
@@ -1291,7 +1278,7 @@ function msgFromTable(btnName) {
         const enKind = String(row[5] ?? '');
         tplLog('msgFromTable: совпадение', { btnName, row: l, ruKind, enKind });
 
-        applyRowThemeAndTags(row);
+        applyRowThemeAndTags(row, ctx.chatId);
 
         const langBtn = document.getElementById('languageAF');
         const isRussian = langBtn ? langBtn.innerHTML === 'Русский' : true;
@@ -1299,11 +1286,11 @@ function msgFromTable(btnName) {
 
         if (isRussian) {
             if (ruKind === 'Быстрый шаблон') {
-                tplRun(sendAnswerTemplate2(row[2]), `Быстрый шаблон «${btnName}»`);
+                tplRun(sendAnswerTemplate2(row[2], 0, ctx), `Быстрый шаблон «${btnName}»`);
             } else if (ruKind === 'Текст') {
-                tplRun(sendAnswer(transfPageButtons(row[2])), `Текст «${btnName}»`);
+                tplRun(sendAnswer(transfPageButtons(row[2], ctx), 1, ctx), `Текст «${btnName}»`);
             } else if (ruKind === 'Шаблон') {
-                tplRun(sendAnswerTemplate(row[2], row[3]), `Шаблон «${btnName}»`);
+                tplRun(sendAnswerTemplate(row[2], row[3], 0, '', 0, ctx), `Шаблон «${btnName}»`);
             } else if (ruKind.indexOf('Рандом') !== -1) {
                 // Формат типа: "РандомN" — N вариантов в колонках 2..2+N
                 const variantsCount = Number(ruKind[7]);
@@ -1315,8 +1302,8 @@ function msgFromTable(btnName) {
                     const cell = String(row[2 + variantIndex] ?? '');
                     const [kind, value] = cell.split('$');
 
-                    if (kind === 'Текст') tplRun(sendAnswer(transfPageButtons(value)), `Рандом «${btnName}»`);
-                    else if (kind === 'Шаблон') tplRun(sendAnswerTemplate(value, value), `Рандом «${btnName}»`);
+                    if (kind === 'Текст') tplRun(sendAnswer(transfPageButtons(value, ctx), 1, ctx), `Рандом «${btnName}»`);
+                    else if (kind === 'Шаблон') tplRun(sendAnswerTemplate(value, value, 0, '', 0, ctx), `Рандом «${btnName}»`);
                     else {
                         tplErr(`msgFromTable: пустой/неверный вариант ${2 + variantIndex} в «${ruKind}» для «${btnName}»:`, JSON.stringify(cell));
                         setInputMessage('Шаблон  указан не верно, повторите попытку еще раз!');
@@ -1342,8 +1329,8 @@ function msgFromTable(btnName) {
                 const cell = String(row[2 + ruCount + variantIndex] ?? '');
                 const [kind, value] = cell.split('$');
 
-                if (kind === 'Текст') tplRun(sendAnswer(transfPageButtons(value)), `Рандом EN «${btnName}»`);
-                else if (kind === 'Шаблон') tplRun(sendAnswerTemplate(value, value), `Рандом EN «${btnName}»`);
+                if (kind === 'Текст') tplRun(sendAnswer(transfPageButtons(value, ctx), 1, ctx), `Рандом EN «${btnName}»`);
+                else if (kind === 'Шаблон') tplRun(sendAnswerTemplate(value, value, 0, '', 0, ctx), `Рандом EN «${btnName}»`);
                 else {
                     tplErr(`msgFromTable: пустой/неверный EN-вариант в «${ruKind}» для «${btnName}»:`, JSON.stringify(cell));
                     setInputMessage('Шаблон  указан не верно, повторите попытку еще раз!');
@@ -1356,11 +1343,11 @@ function msgFromTable(btnName) {
             break;
         } else {
             if (enKind === 'Быстрый шаблон') {
-                tplRun(sendAnswerTemplate2(row[6]), `Быстрый шаблон EN «${btnName}»`);
+                tplRun(sendAnswerTemplate2(row[6], 0, ctx), `Быстрый шаблон EN «${btnName}»`);
             } else if (enKind === 'Текст') {
-                tplRun(sendAnswer(transfPageButtons(row[6])), `Текст EN «${btnName}»`);
+                tplRun(sendAnswer(transfPageButtons(row[6], ctx), 1, ctx), `Текст EN «${btnName}»`);
             } else if (enKind === 'Шаблон') {
-                tplRun(sendAnswerTemplate(row[6], row[7]), `Шаблон EN «${btnName}»`);
+                tplRun(sendAnswerTemplate(row[6], row[7], 0, '', 0, ctx), `Шаблон EN «${btnName}»`);
             } else {
                 tplWarn(`msgFromTable: неизвестный тип шаблона (EN) у «${btnName}»: «${enKind}»`);
             }
@@ -1527,33 +1514,39 @@ function toParagraphHtml(text) {
         .join('<p><br></p>');
 }
 
-/** POST в /answers с payload через нативный FormData (boundary генерирует браузер). */
+/**
+ * POST в /answers с payload через нативный FormData (boundary генерирует браузер).
+ * Ответ не принят — бросает ошибку (тост уже показан), поэтому поле ввода не очищается.
+ */
 async function sendAnswersRequest(payloadObj) {
+    if (!payloadObj.conversationId) throw toastedError('Ответ не отправлен: сначала откройте чат');
+
     const formData = new FormData();
     formData.append('payload', JSON.stringify(payloadObj));
 
-    const response = await afApiFetch(ANSWERS_URL, {
-        method: 'POST',
-        body: formData
-    });
+    let response;
+    try {
+        response = await afApiFetch(ANSWERS_URL, { method: 'POST', body: formData });
+    } catch (error) {
+        // Таймаут или обрыв: сервер мог успеть принять сообщение
+        tplErr('sendAnswersRequest: нет ответа', { conversationId: payloadObj.conversationId, error: error?.message || error });
+        throw toastedError('Нет ответа от AutoFAQ. Проверьте, появилось ли сообщение в чате, прежде чем отправлять ещё раз', error);
+    }
 
     if (!response.ok) {
-        let details = '';
-        try { details = (await response.text()).slice(0, 300); } catch (e) { /* ignore */ }
         tplErr(`sendAnswersRequest: HTTP ${response.status}`, {
             conversationId: payloadObj.conversationId,
-            sessionId: payloadObj.sessionId || '(пусто)',
-            details
+            sessionId: payloadObj.sessionId || '(пусто)'
         });
-        tplFail(`❌ Ответ не отправлен (HTTP ${response.status}) — подробности в консоли (ChMAF:Tpl)`);
-    } else {
-        tplLog('sendAnswersRequest: OK', { conversationId: payloadObj.conversationId, sessionId: payloadObj.sessionId || '(пусто)' });
+        throw toastedError(`❌ Ответ не отправлен (HTTP ${response.status})`);
     }
+
+    tplLog('sendAnswersRequest: OK', { conversationId: payloadObj.conversationId, sessionId: payloadObj.sessionId || '(пусто)' });
     return response;
 }
 
 /** Быстрый шаблон: короткий текст ищется в AutoFAQ, иначе отправляется как есть. */
-async function sendAnswerTemplate2(word, flag = 0) {
+async function sendAnswerTemplate2(word, flag = 0, ctx = makeSendContext()) {
     let tmpTxt = '';
 
     if (word.length < 50) {
@@ -1581,13 +1574,14 @@ async function sendAnswerTemplate2(word, flag = 0) {
     if (!tmpTxt) tmpTxt = word;
 
     if (isEditMode() && flag === 0) {
+        if (chatSwitchedSince(ctx)) return;
         if (!setInpValue(tmpTxt)) return;
         template_flag = 1;
         template_flag2 = 1;
         return;
     }
 
-    const values = await getInfo(0);
+    const values = await getInfo(0, ctx.chatId);
     await sendAnswersRequest({
         sessionId: values[2],
         conversationId: values[1],
@@ -1600,7 +1594,7 @@ async function sendAnswerTemplate2(word, flag = 0) {
 }
 
 /** Шаблон AutoFAQ с метаданными (documentId, accuracy и т.д.). */
-async function sendAnswerTemplate(template, word, flag = 0, newText = '', flag2 = 0) {
+async function sendAnswerTemplate(template, word, flag = 0, newText = '', flag2 = 0, ctx = makeSendContext()) {
     if (flag === 1) {
         template = template_text;
         word = word_text;
@@ -1611,12 +1605,15 @@ async function sendAnswerTemplate(template, word, flag = 0, newText = '', flag2 
     if (!curTemplate) {
         // Причина уже залогирована/показана в loadTemplates
         tplLog('sendAnswerTemplate: шаблон не получен, отправка отменена', { template, word });
+        if (flag === 1) throw toastedError('Ответ не отправлен: шаблон не найден в AutoFAQ. Текст остался в поле');
         return;
     }
 
-    const textAfterSubstitution = transfPageButtons(curTemplate[5]);
+    // Текст уже отредактирован оператором — маркеры в нём подставлены раньше
+    const textAfterSubstitution = flag === 1 ? newText : transfPageButtons(curTemplate[5], ctx);
 
     if (isEditMode() && flag2 === 0) {
+        if (chatSwitchedSince(ctx)) return;
         setInpValue(String(textAfterSubstitution ?? '').replace(/\\n/g, '\n'));
         template_text = template;
         word_text = word;
@@ -1629,10 +1626,9 @@ async function sendAnswerTemplate(template, word, flag = 0, newText = '', flag2 
         return;
     }
 
-    let textToSend = textAfterSubstitution;
-    if (flag === 1) textToSend = newText;
+    const textToSend = textAfterSubstitution;
 
-    const values = await getInfo(0);
+    const values = await getInfo(0, ctx.chatId);
 
     await sendAnswersRequest({
         sessionId: values[2],
@@ -1677,13 +1673,13 @@ function setInpValue(value) {
 }
 
 /** Обычный текстовый ответ в чат. */
-async function sendAnswer(txt, flag = 1) {
+async function sendAnswer(txt, flag = 1, ctx = makeSendContext()) {
     if (txt == null) {
         tplLog('sendAnswer: пустой текст (проверка телефона/почты не прошла?) — отправка отменена');
         return;
     }
 
-    const values = await getInfo(flag);
+    const values = await getInfo(flag, ctx.chatId);
     const adr1 = values[1];
     const uid = values[2];
 
@@ -1706,7 +1702,7 @@ async function sendAnswer(txt, flag = 1) {
 // Мост событий из iframe (быстрые теги)
 // ============================================================
 window.addEventListener('callNewTaggg', (event) => newTaggg(event.detail.tagName));
-window.addEventListener('CallNewComment', (event) => sendComment(event.detail.comment));
+window.addEventListener('CallNewComment', (event) => sendCommentQuiet(event.detail.comment));
 
 // Явные экспорты в window (content.js вызывает их через window.*)
 window.buttonsFromDoc = buttonsFromDoc;

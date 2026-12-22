@@ -2112,17 +2112,9 @@
 
         if (state.mutationRunning) return;
 
-        if (
-            !(await chmafDialog.confirm({
-                title: 'Удаление слота',
-                message: 'Удалить этот слот?',
-                okText: 'Удалить',
-                danger: true
-            }))
-        ) return;
-
+        // Отдельного «Удалить этот слот?» нет: окно с причиной уже подтверждает удаление
         const rawReason = await chmafDialog.prompt({
-            title: 'Причина удаления',
+            title: 'Удаление слота',
             label: 'Укажите причину удаления:',
             okText: 'Удалить',
             placeholder: 'Например: слот создан по ошибке'
@@ -2529,13 +2521,13 @@
     );
 
     window.addEventListener(
-        'beforeunload',
-        () => {
+        'pagehide',
+        event => {
+            if (event.persisted) return;
             stopAutoRefresh();
             stopBookingTimer();
             observer.disconnect();
-        },
-        { once: true }
+        }
     );
 
     window.__chmafCalendarInitialized = true;

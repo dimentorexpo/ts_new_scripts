@@ -32,7 +32,7 @@ const CF_ICO_PATHS = {
 const cfIco = (name, cls = 'cfs-ico') =>
     `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CF_ICO_PATHS[name] || ''}</svg>`;
 
-const cfEsc = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const cfEsc = chmafEsc;
 
 const cfStyles = `
 <style>
@@ -216,26 +216,17 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
     const state = { q: '', start: 0, total: 0, loading: false, authorized: false, searchId: 0 };
 
     /** Запрос к Confluence через bg.js. Возвращает текст ответа или бросает Error. */
-    function cfFetch(path) {
-        return new Promise((resolve, reject) => {
-            try {
-                chrome.runtime.sendMessage({
-                    action: 'getFetchRequest',
-                    fetchURL: cfBase() + path,
-                    requestOptions: {
-                        method: 'GET',
-                        credentials: 'include',
-                        headers: { Accept: 'application/json' }
-                    }
-                }, response => {
-                    if (chrome.runtime.lastError) { reject(new Error(chrome.runtime.lastError.message)); return; }
-                    if (response && response.success) resolve(response.fetchansver);
-                    else reject(new Error((response && response.error) || 'Нет ответа от background'));
-                });
-            } catch (error) {
-                reject(error);
+    async function cfFetch(path) {
+        const response = await chmafBgOk({
+            action: 'getFetchRequest',
+            fetchURL: cfBase() + path,
+            requestOptions: {
+                method: 'GET',
+                credentials: 'include',
+                headers: { Accept: 'application/json' }
             }
         });
+        return response.fetchansver;
     }
 
     const isAuthError = (message) => /HTTP 40[13]\b/.test(String(message));

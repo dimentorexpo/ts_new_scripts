@@ -41,12 +41,7 @@
   const $ = (id) => document.getElementById(id);
 
   function escapeHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+    return chmafEsc(value);
   }
 
   function notify(message, type = "message") {
@@ -4024,7 +4019,7 @@
       await openConversation(conversation.id);
     } catch (error) {
       console.error(error);
-      notify(error.message, "error");
+      if (!error.toasted) notify(error.message, "error");
 
       // При ошибке текст остаётся в поле.
     } finally {

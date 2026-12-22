@@ -184,28 +184,52 @@ async function yafLoadSession(surveyId, questionIds = [], force = false) {
     return { authorized: true, authConfirmed: yafCache.authConfirmed, token, options: yafCache.options };
 }
 
+const YAF_SUBMIT_TIMEOUT = 60 * 1000;
+const yafInFlight = new Map(); /* та же заявка, пока первая ещё отправляется, второй раз не уходит */
+
+function yafSubmitOnce(msg) {
+    const key = JSON.stringify([msg.surveyId, msg.values, !!msg.dryRun]);
+    if (!yafInFlight.has(key)) {
+        yafInFlight.set(key, yafSubmit(msg).finally(() => yafInFlight.delete(key)));
+    }
+    return yafInFlight.get(key);
+}
+
+/* uncertain: true — запрос ушёл, но ответа нет или сервер упал: заявка могла сохраниться,
+   повторять её без проверки нельзя. */
 async function yafSubmit({ surveyId, values, dryRun }, retried = false) {
     const session = await yafLoadSession(surveyId);
     if (!session.authorized) return session;
 
-    const res = await fetch(YAF_SUBMIT_URL, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-            "accept": "application/json, text/plain, */*",
-            "content-type": "application/json",
-            "x-csrf-token": session.token,
-            "x-form-referer": yafFormUrl(surveyId),
-            "x-use-collab": "1"
-        },
-        body: JSON.stringify({
-            surveyId,
-            values,
-            parent: yafFormUrl(surveyId),
-            dryRun: !!dryRun,
-            timestamp: new Date().toISOString()
-        })
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), YAF_SUBMIT_TIMEOUT);
+    let res, raw;
+    try {
+        res = await fetch(YAF_SUBMIT_URL, {
+            method: "POST",
+            credentials: "include",
+            signal: controller.signal,
+            headers: {
+                "accept": "application/json, text/plain, */*",
+                "content-type": "application/json",
+                "x-csrf-token": session.token,
+                "x-form-referer": yafFormUrl(surveyId),
+                "x-use-collab": "1"
+            },
+            body: JSON.stringify({
+                surveyId,
+                values,
+                parent: yafFormUrl(surveyId),
+                dryRun: !!dryRun,
+                timestamp: new Date().toISOString()
+            })
+        });
+        raw = await res.text();
+    } catch (e) {
+        return { authorized: true, ok: false, uncertain: true, error: e?.name === "AbortError" ? "форма не ответила за 60 с" : String(e?.message || e) };
+    } finally {
+        clearTimeout(timer);
+    }
 
     /* Протухший токен: один раз берём новый и повторяем */
     if ((res.status === 403 || res.status === 419) && !retried) {
@@ -214,11 +238,10 @@ async function yafSubmit({ surveyId, values, dryRun }, retried = false) {
     }
     if (res.status === 401 || res.status === 403) return { authorized: false, loginUrl: yafFormUrl(surveyId), status: res.status };
 
-    const raw = await res.text();
     let data = null;
     try { data = JSON.parse(raw); } catch { /* не JSON */ }
     if (!res.ok) {
-        return { authorized: true, ok: false, status: res.status, error: data?.message || data?.errors || raw.slice(0, 400) };
+        return { authorized: true, ok: false, uncertain: res.status >= 500, status: res.status, error: data?.message || data?.errors || raw.slice(0, 400) };
     }
     return { authorized: true, ok: true, status: res.status, data };
 }
@@ -231,7 +254,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             case "yaForms:status":
                 return yafLoadSession(msg.surveyId, msg.questionIds || [], !!msg.force);
             case "yaForms:submit":
-                return yafSubmit(msg);
+                return yafSubmitOnce(msg);
             case "yaForms:login":
                 await chrome.tabs.create({ url: yafFormUrl(msg.surveyId), active: true });
                 return { opened: true };

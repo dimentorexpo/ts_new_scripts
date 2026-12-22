@@ -8,11 +8,7 @@
 (function () {
     let dataChts = [];
 
-    const esc = (s) => String(s)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+    const esc = chmafEsc;
 
     const state = {
         refreshInterval: null,

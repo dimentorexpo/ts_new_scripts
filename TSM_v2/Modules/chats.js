@@ -63,13 +63,27 @@ function buildChatManagementOptions(firstUserId, secondUserId, action) {
 
 let chatStatusTimer = null;
 function showChatStatus(text, kind) {
-    const status = document.getElementById("outputstatus");
+    const status = tsmById("outputstatus");
     status.textContent = text;
     status.className = `tsm-status tsm-status-${kind} tsm-status-visible`;
     clearTimeout(chatStatusTimer);
+    /* Ошибка остаётся на экране до следующего действия — её нужно успеть прочитать */
+    if (kind === "error") return;
     chatStatusTimer = setTimeout(() => {
         status.className = "tsm-status";
     }, 4000);
+}
+
+/* Вместо ответа пришла страница входа (сессия истекла) — операция НЕ выполнена */
+function isChatLoginPage(response) {
+    if (response?.finalUrl) {
+        try {
+            const url = new URL(response.finalUrl);
+            if (url.origin !== new URL(CHAT_MANAGEMENT_URL).origin || /\/(login|auth|sign-?in)\b/i.test(url.pathname)) return true;
+        } catch { /* адрес не разобрать — смотрим на содержимое */ }
+    }
+    const text = String(response?.fetchAnswer || "");
+    return /<(!doctype|html|form|input)\b/i.test(text) && /type=["']?password/i.test(text);
 }
 
 function checkChatResponseError(text) {
@@ -98,8 +112,8 @@ function checkChatResponseError(text) {
 }
 
 async function manageChat(action, button) {
-    const firstUserId = document.getElementById("userid1").value.replace(/\D/g, "");
-    const secondUserId = document.getElementById("userid2").value.replace(/\D/g, "");
+    const firstUserId = tsmById("userid1").value.replace(/\D/g, "");
+    const secondUserId = tsmById("userid2").value.replace(/\D/g, "");
 
     if (!firstUserId || !secondUserId) {
         showChatStatus("Укажите оба ID — только цифры", "error");
@@ -110,6 +124,16 @@ async function manageChat(action, button) {
         return;
     }
 
+    if (action !== "add") {
+        const confirmed = await tsmConfirm({
+            title: "Удалить чат",
+            message: `Чат между пользователями ${firstUserId} и ${secondUserId} будет удалён.`,
+            okText: "Удалить чат",
+            danger: true
+        });
+        if (!confirmed) return;
+    }
+
     setBusy(button, true);
     const response = await sendRuntimeMessage({
         action: "getOvercomeCORS",
@@ -118,7 +142,12 @@ async function manageChat(action, button) {
     });
     setBusy(button, false);
 
-    const backendError = response?.success ? checkChatResponseError(response.fetchAnswer) : null;
+    let backendError = null;
+    if (response?.success) {
+        backendError = isChatLoginPage(response)
+            ? "сессия истекла — войдите в communications.skyeng.ru и повторите"
+            : checkChatResponseError(response.fetchAnswer);
+    }
 
     if (response?.success && !backendError) {
         showChatStatus(action === "add" ? "Чат добавлен" : "Чат удалён", action === "add" ? "ok" : "warn");
@@ -130,22 +159,24 @@ async function manageChat(action, button) {
     }
 }
 
-document.getElementById("addChat").addEventListener("click", function () { manageChat("add", this); });
-document.getElementById("RemoveChat").addEventListener("click", function () { manageChat("remove", this); });
-document.getElementById("hideMeAddChatMenu").onclick = () => { wintAddChatMenu.style.display = "none"; };
+tsmById("addChat").addEventListener("click", function () { manageChat("add", this); });
+tsmById("RemoveChat").addEventListener("click", function () { manageChat("remove", this); });
+tsmById("hideMeAddChatMenu").onclick = () => { wintAddChatMenu.style.display = "none"; };
 
 ["userid1", "userid2"].forEach((id) => {
-    document.getElementById(id).addEventListener("keydown", (event) => {
-        if (event.key === "Enter") manageChat("add", document.getElementById("addChat"));
+    tsmById(id).addEventListener("keydown", (event) => {
+        if (event.key === "Enter") manageChat("add", tsmById("addChat"));
     });
 });
 
 async function OpenAddChatMenu() {
     if (!toggleTSMWindow(wintAddChatMenu)) return;
-    const firstInput = document.getElementById("userid1");
+    const firstInput = tsmById("userid1");
     if (!firstInput.value) {
         const userId = await getUserId();
+        /* Пока ждали ответа, ID могли ввести вручную — введённое не затираем и фокус не уводим */
+        if (firstInput.value || tsmById("userid2").value) return;
         if (userId) firstInput.value = userId;
     }
-    document.getElementById(firstInput.value ? "userid2" : "userid1").focus();
+    tsmById(firstInput.value ? "userid2" : "userid1").focus();
 }

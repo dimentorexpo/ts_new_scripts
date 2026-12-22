@@ -158,10 +158,9 @@
         return `<svg class="crm-cicon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">${body}</svg>`;
     }
 
-    /** SVG по эмодзи. Готовую SVG-разметку пропускает как есть, незнакомый текст экранирует. */
+    /** SVG по эмодзи. Любой другой текст (в том числе разметку) экранирует: значок может прийти из файла настроек. */
     function crmEmojiIcon(value, size = 16) {
         const raw = String(value ?? '');
-        if (raw.trimStart().startsWith('<svg')) return raw;
         const name = EMOJI[norm(raw)];
         return name ? crmColorIcon(name, size) : esc(raw);
     }

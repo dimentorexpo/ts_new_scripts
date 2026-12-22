@@ -30,6 +30,7 @@ async function init_settings() {
         newIconsTabs: 1,
         newIconsTestUser: 1,
         newIconsLinks: 1,
+        chmafUnifiedUi: 1, // Единый вид окон (CSS/unified.css); 0 — прежний вид
         // Новогоднее оформление (NewYear.js): главный переключатель, «только 1 дек – 15 янв» и отдельные блоки
         nyMaster: 1, nyAuto: 1, nyGarland: 1, nyOps: 1, nyWin: 1, nyMenu: 1, nyPanel: 1, nySet: 1, nySnow: 1, nyCount: 1, nySanta: 1, nyTab: 1,
         // Тестовые ID (блок «Тестовые ID»): без ключей в DEFAULTS поля
@@ -45,6 +46,11 @@ async function init_settings() {
         KC_Rzrv: data.KC_addrRzrv,
         TP_Rzrv: data.TP_addrRzrv
     };
+
+    // Кнопку #setting создаёт AFhelper.js, он подключён позже: на медленном старте её может ещё не быть
+    for (let i = 0; i < 100 && !document.getElementById('setting'); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+    }
 
     // --- Core Logic & State Management ---
     const Settings = {
@@ -3223,6 +3229,10 @@ async function init_settings() {
                         <label class="set-toggle" title="Окно «Ссылки и инструменты»: SVG-иконки вместо эмодзи"><input type="checkbox" id="newIconsLinks"> Ссылки и инструменты</label>
                     </div>
                     <div class="set-row">
+                        <span class="set-label" title="Одинаковые шапки, кнопки, поля и размер текста во всех окнах">Единый вид окон</span>
+                        <label class="set-toggle" style="min-height: 0;" title="Выключите, чтобы сразу вернуть прежний вид окон"><input type="checkbox" id="chmafUnifiedUi"> Включён</label>
+                    </div>
+                    <div class="set-row">
                         <span class="set-label">Фон диалогов</span>
                         <div class="set-presets">
                             <input type="color" id="appBgColorPicker" title="Свой цвет">
@@ -3470,6 +3480,7 @@ async function init_settings() {
         bindToggle('newIconsTabs', 'newIconsTabs', iconsChanged);
         bindToggle('newIconsTestUser', 'newIconsTestUser', iconsChanged);
         bindToggle('newIconsLinks', 'newIconsLinks', iconsChanged);
+        bindToggle('chmafUnifiedUi', 'chmafUnifiedUi', () => window.applyUnifiedUi?.());
 
         // Новогоднее оформление: любое изменение сразу применяется (NewYear.js слушает chmaf:ny-mode)
         const nyChanged = () => {
@@ -3794,7 +3805,8 @@ async function init_settings() {
                         (skipped > 0 ? `\n\nПропущено служебных/секретных/некорректных значений: ${skipped}.` : '') +
                         (badAddrKeys.length ? `\n\nПропущены некорректные адреса GAS: ${badAddrKeys.join(', ')}. Разрешены только https://script.google.com / https://script.googleusercontent.com.` : ''),
                     okText: 'Загрузить',
-                    danger: true
+                    danger: true,
+                    modal: true
                 }))
             ) {
                 return;
@@ -3830,23 +3842,7 @@ async function init_settings() {
         };
     }
 
-    // --- Status Painting ---
-    const paintStatus = () => {
-        const statusElem = document.querySelectorAll('.user_menu-status-name')[1];
-        if (!statusElem) return;
-
-        const map = { "Офлайн": "red", "Перерыв": "red", "Онлайн": "green", "Занят": "yellow" };
-        const color = map[statusElem.textContent];
-        if (color) {
-            statusElem.style.background = color;
-            statusElem.style.color = color === 'yellow' ? 'black' : 'white';
-            statusElem.style.fontWeight = '700';
-            statusElem.style.padding = '2px 8px';
-            statusElem.style.borderRadius = '10px';
-        }
-    };
-    setInterval(paintStatus, 5000);
-    paintStatus();
+    // Статус в шапке красит StatusButton.js
 }
 
 // Global initialization

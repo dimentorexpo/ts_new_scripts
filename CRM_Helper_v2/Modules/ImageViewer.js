@@ -84,14 +84,19 @@
      * ============================================================ */
     const overlay = document.createElement('div');
     overlay.id = 'crmViewerOverlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Просмотр изображения');
     overlay.innerHTML = `
         <img id="crmViewerImg" alt="Просмотр изображения" draggable="false">
-        <button class="crm-viewer-btn" id="crmViewerClose" title="Закрыть (Esc)">${crmIcon('close', 18)}</button>
-        <button class="crm-viewer-btn" id="crmViewerPrev" title="Предыдущее (←)">${crmIcon('back', 20)}</button>
-        <button class="crm-viewer-btn" id="crmViewerNext" title="Следующее (→)">${crmIcon('next', 20)}</button>
+        <button type="button" class="crm-viewer-btn" id="crmViewerClose" aria-label="Закрыть" title="Закрыть (Esc)">${crmIcon('close', 18)}</button>
+        <button type="button" class="crm-viewer-btn" id="crmViewerPrev" aria-label="Предыдущее изображение" title="Предыдущее (←)">${crmIcon('back', 20)}</button>
+        <button type="button" class="crm-viewer-btn" id="crmViewerNext" aria-label="Следующее изображение" title="Следующее (→)">${crmIcon('next', 20)}</button>
         <span id="crmViewerCaption"></span>
     `;
     document.body.appendChild(overlay);
+    crmModalKeys(overlay, null); // Tab не уходит под картинку; Esc и стрелки — ниже
+    let opener = null;
 
     const imgEl = overlay.querySelector('#crmViewerImg');
     const captionEl = overlay.querySelector('#crmViewerCaption');
@@ -217,12 +222,15 @@
     function openViewer(link) {
         refreshLinkList(link);
         showImage(currentIndex);
+        opener = document.activeElement;
         overlay.classList.add('crm-viewer-opened');
+        overlay.querySelector('#crmViewerClose').focus();
     }
 
     function closeViewer() {
         overlay.classList.remove('crm-viewer-opened');
-        imgEl.src = ''; // освобождаем память от большой картинки
+        imgEl.removeAttribute('src'); // освобождаем память от большой картинки
+        if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     }
 
     /* ============================================================
@@ -241,7 +249,7 @@
 
     // Клик по фону или ✕ — закрыть.
     overlay.addEventListener('click', function (event) {
-        if (event.target === overlay || event.target.id === 'crmViewerClose') closeViewer();
+        if (event.target === overlay || event.target.closest('#crmViewerClose')) closeViewer();
     });
 
     // Клик по картинке — переключение зума 1x ↔ 2.5x (к центру).

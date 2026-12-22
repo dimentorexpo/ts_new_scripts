@@ -22,10 +22,7 @@ const CYBER_CONFIG = {
 const $cyber = (sel, parent = document) => parent.querySelector(sel);
 
 // Утилита безопасного экранирования HTML
-const escapeHTML = (str = '') =>
-    String(str).replace(/[&<>"']/g, m => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    })[m]);
+const escapeHTML = chmafEsc;
 
 // ==========================================
 // СТИЛИ (PREMIUM CYBER-HUD & GLASSMORPHISM)

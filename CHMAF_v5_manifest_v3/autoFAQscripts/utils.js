@@ -68,6 +68,70 @@ if (!readLocalStorage('scriptAdr')) {
     writeLocalStorage('scriptAdr', DEFAULT_SCRIPT_ADR);
 }
 
+// -------------------- ЕДИНЫЙ ВИД ОКОН --------------------
+// Настройки → Оформление → «Единый вид окон». Все правила CSS/unified.css работают только
+// под классом chmaf-ui2, поэтому выключение сразу возвращает прежний вид.
+function applyUnifiedUi() {
+    document.documentElement.classList.toggle('chmaf-ui2', readLocalStorage('chmafUnifiedUi') !== '0');
+}
+window.applyUnifiedUi = applyUnifiedUi;
+applyUnifiedUi();
+
+// -------------------- ОБЩИЕ ФУНКЦИИ МОДУЛЕЙ --------------------
+
+const CHMAF_HTML_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/** Экранирует текст для вставки в HTML (и в атрибуты в кавычках). null и undefined дают пустую строку. */
+function chmafEsc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => CHMAF_HTML_ENTITIES[ch]);
+}
+window.chmafEsc = chmafEsc;
+
+/**
+ * Сообщение фоновому скрипту. Возвращает ответ как есть (в том числе { success: false, error }).
+ * Бросает ошибку, если фон недоступен или не ответил за timeoutMs (0 — ждать без ограничения);
+ * у ошибки таймаута стоит isTimeout: запрос при этом мог выполниться.
+ */
+function chmafBg(message, timeoutMs = 25_000) {
+    return new Promise((resolve, reject) => {
+        let timer = 0;
+        const fail = (text, extra) => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error(text), extra));
+        };
+
+        if (!globalThis.chrome?.runtime?.sendMessage) {
+            fail('Расширение обновилось — перезагрузите страницу');
+            return;
+        }
+        if (timeoutMs > 0) {
+            timer = setTimeout(
+                () => fail(`Нет ответа за ${Math.round(timeoutMs / 1000)} с`, { isTimeout: true }),
+                timeoutMs
+            );
+        }
+        try {
+            chrome.runtime.sendMessage(message, (response) => {
+                const lastError = chrome.runtime.lastError;
+                if (lastError) { fail(lastError.message); return; }
+                clearTimeout(timer);
+                resolve(response);
+            });
+        } catch (error) {
+            fail(error?.message || 'Расширение недоступно');
+        }
+    });
+}
+window.chmafBg = chmafBg;
+
+/** То же, но неуспешный ответ фона тоже превращается в ошибку. */
+async function chmafBgOk(message, timeoutMs) {
+    const response = await chmafBg(message, timeoutMs);
+    if (!response?.success) throw new Error(response?.error || 'Нет ответа от расширения');
+    return response;
+}
+window.chmafBgOk = chmafBgOk;
+
 /** @type {ReturnType<typeof setInterval>|null} */
 let checkchatsIntervalId = null;
 
@@ -104,11 +168,12 @@ const cleanupRegistry = {
         this._globalAbort = new AbortController();
         this._tornDown = false;
 
-        window.addEventListener(
-            'beforeunload',
-            () => this.teardown(),
-            { once: true }
-        );
+        // pagehide, а не beforeunload: тот приходит и при отменённом уходе со страницы,
+        // и при клике по mailto: — расширение отключалось до F5, хотя страница оставалась.
+        // persisted — страница ушла в кэш «назад/вперёд» и может вернуться, её не трогаем.
+        window.addEventListener('pagehide', event => {
+            if (!event.persisted) this.teardown();
+        });
     },
 
     register(fn) {
@@ -739,6 +804,23 @@ function enableDrag(element, options = {}) {
     return cleanup;
 }
 
+// Окна без сохранённого места открываются лесенкой, а не ровно друг на друге
+const WINDOW_CASCADE_STEP = 24;
+const WINDOW_CASCADE_LENGTH = 8;
+let cascadedWindows = 0;
+
+/** Окно выше экрана получает прокрутку: иначе нижние кнопки недоступны на ноутбуке и при масштабе страницы. */
+function fitWindowHeight(element) {
+    if (getComputedStyle(element).display === 'none') return;
+    const tall = element.classList.contains('chmaf-tall');
+    const natural = tall ? element.scrollHeight : element.offsetHeight;
+    // offsetHeight не учитывает transform: scale() из настройки масштаба окна
+    const scale = element.offsetHeight ? element.getBoundingClientRect().height / element.offsetHeight : 1;
+    const needed = natural * scale > window.innerHeight;
+    if (needed) element.style.setProperty('--chmaf-tall-h', `${Math.floor((window.innerHeight - 8) / scale)}px`);
+    if (needed !== tall) element.classList.toggle('chmaf-tall', needed);
+}
+
 function createWindow(id, topKey, leftKey, content) {
     const existing = document.getElementById(id);
 
@@ -746,8 +828,10 @@ function createWindow(id, topKey, leftKey, content) {
 
     const windowElement = document.createElement('div');
 
-    const storedTop = readStoredCoordinate(topKey, 120);
-    const storedLeft = readStoredCoordinate(leftKey, 295);
+    const hasSavedPlace = readLocalStorage(topKey) !== null || readLocalStorage(leftKey) !== null;
+    const shift = hasSavedPlace ? 0 : (cascadedWindows++ % WINDOW_CASCADE_LENGTH) * WINDOW_CASCADE_STEP;
+    const storedTop = readStoredCoordinate(topKey, 120 + shift);
+    const storedLeft = readStoredCoordinate(leftKey, 295 + shift);
 
     if (id === 'TestUsers') {
         windowElement.classList.add(
@@ -879,6 +963,7 @@ function createWindow(id, topKey, leftKey, content) {
         clampFrame = requestAnimationFrame(() => {
             clampFrame = 0;
 
+            fitWindowHeight(windowElement);
             const position = clampWindowPosition(windowElement);
 
             if (position) {
@@ -893,8 +978,16 @@ function createWindow(id, topKey, leftKey, content) {
         attributeFilter: ['style']
     });
 
+    // Содержимое могло вырасти уже после открытия (загрузились услуги, результаты поиска)
+    const sizeObserver = new ResizeObserver(() => {
+        requestAnimationFrame(() => fitWindowHeight(windowElement));
+    });
+    sizeObserver.observe(windowElement);
+    if (windowElement.firstElementChild) sizeObserver.observe(windowElement.firstElementChild);
+
     const onResize = () => {
         requestAnimationFrame(() => {
+            fitWindowHeight(windowElement);
             clampWindowPosition(windowElement);
         });
     };
@@ -907,6 +1000,7 @@ function createWindow(id, topKey, leftKey, content) {
 
     cleanupRegistry.register(() => {
         observer.disconnect();
+        sizeObserver.disconnect();
         dragCleanup();
         windowElement.remove();
     });
@@ -3083,6 +3177,20 @@ window.getText = getText;
             messageElement
         );
 
+        // Кнопка в тосте: «Вернуть», «Отменить»… opts.action = { label, onClick }
+        if (opts.action && typeof opts.action.onClick === 'function') {
+            const actionButton = document.createElement('button');
+            actionButton.type = 'button';
+            actionButton.className = 'chmaf-toast-action';
+            actionButton.textContent = String(opts.action.label || 'Отменить');
+            actionButton.addEventListener('click', event => {
+                event.stopPropagation();
+                closeToast();
+                opts.action.onClick();
+            });
+            contentElement.appendChild(actionButton);
+        }
+
         const closeButton = document.createElement('button');
         closeButton.type = 'button';
         closeButton.className = 'chmaf-toast-close';
@@ -3189,10 +3297,10 @@ window.getText = getText;
 // ================================================================
 // ДИАЛОГИ (единые для всех модулей)
 // ================================================================
-// chmafDialog.confirm / .prompt / .alert — замена нативных
-// confirm/prompt/alert: стеклянные модалки дизайн-системы,
-// focus trap, Esc = отмена, Enter = подтверждение, промисы
-// вместо блокировки страницы. Другие модули используют так:
+// chmafDialog.confirm — вопрос в тосте: страницу не закрывает, работать можно дальше.
+// Esc или «Отмена» — отказ, без ответа за 20 с — тоже отказ. modal: true — прежнее окно
+// по центру, для действий, которые нельзя отменить и легко нажать случайно.
+// chmafDialog.prompt / .alert — модальные окна (focus trap, Esc, Enter). Другие модули используют так:
 //   if (await chmafDialog.confirm({ title, message })) { ... }
 //   const name = await chmafDialog.prompt({ title, label });
 (() => {
@@ -3337,6 +3445,80 @@ window.getText = getText;
         }
     }
 
+    const ASK_TIMEOUT_MS = 20_000;
+    let cancelOpenAsk = null;
+
+    /** Вопрос в тосте. Одновременно открыт один: новый вопрос отменяет прежний. */
+    function askInToast({ title, message, okText, cancelText, danger }) {
+        cancelOpenAsk?.();
+        return new Promise(resolve => {
+            let container = document.getElementById('chmaf-toast-container');
+            if (!container) {
+                container = document.createElement('div');
+                container.id = 'chmaf-toast-container';
+                document.body.appendChild(container);
+            }
+
+            const toast = document.createElement('div');
+            toast.className = `chmaf-toast chmaf-toast-ask ${danger ? 'warning' : 'info'}`;
+            toast.setAttribute('role', 'alertdialog');
+            toast.setAttribute('aria-label', title);
+
+            const contentElement = document.createElement('div');
+            contentElement.className = 'chmaf-toast-content';
+            const titleElement = document.createElement('div');
+            titleElement.className = 'chmaf-toast-title';
+            titleElement.textContent = title;
+            const messageElement = document.createElement('div');
+            messageElement.className = 'chmaf-toast-msg';
+            messageElement.style.whiteSpace = 'pre-line';
+            messageElement.textContent = message;
+
+            const buttons = document.createElement('div');
+            buttons.className = 'chmaf-toast-buttons';
+            const okButton = document.createElement('button');
+            okButton.type = 'button';
+            okButton.className = 'chmaf-toast-action is-main';
+            okButton.textContent = okText;
+            const cancelButton = document.createElement('button');
+            cancelButton.type = 'button';
+            cancelButton.className = 'chmaf-toast-action';
+            cancelButton.textContent = cancelText || 'Отмена';
+            buttons.append(okButton, cancelButton);
+
+            contentElement.append(titleElement, messageElement, buttons);
+            toast.appendChild(contentElement);
+            container.prepend(toast);
+
+            const previouslyFocused = document.activeElement;
+            let done = false;
+            const finish = result => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                document.removeEventListener('keydown', onKeydown, true);
+                if (cancelOpenAsk === cancel) cancelOpenAsk = null;
+                const hadFocus = toast.contains(document.activeElement);
+                toast.remove();
+                if (hadFocus && previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
+                resolve(result);
+            };
+            const cancel = () => finish(false);
+            const onKeydown = event => {
+                if (event.key !== 'Escape') return;
+                event.stopPropagation();
+                cancel();
+            };
+
+            okButton.addEventListener('click', () => finish(true));
+            cancelButton.addEventListener('click', cancel);
+            document.addEventListener('keydown', onKeydown, true);
+            const timer = setTimeout(cancel, ASK_TIMEOUT_MS);
+            cancelOpenAsk = cancel;
+            okButton.focus({ preventScroll: true });
+        });
+    }
+
     window.chmafDialog = {
         /** Promise<boolean> — true, если нажата кнопка подтверждения */
         confirm({
@@ -3344,8 +3526,10 @@ window.getText = getText;
             message = '',
             okText = 'Подтвердить',
             cancelText = 'Отмена',
-            danger = false
+            danger = false,
+            modal = false
         } = {}) {
+            if (!modal) return askInToast({ title, message, okText, cancelText, danger });
             return new Promise((resolve) => {
                 const parts = buildDialog({ title, message, okText, cancelText, danger });
                 runDialog(parts, {

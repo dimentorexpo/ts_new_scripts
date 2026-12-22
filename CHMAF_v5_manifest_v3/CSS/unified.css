@@ -1,0 +1,150 @@
+/* ============================================================================
+   ChMAF ▸ Единый вид окон
+   ----------------------------------------------------------------------------
+   Общие шапка, кнопки, поля и пустые состояния для всех окон createWindow().
+   Каждое правило стоит под html.chmaf-ui2. Класс ставит applyUnifiedUi() в utils.js,
+   переключатель: Настройки → Оформление → «Единый вид окон».
+   Выключили — вид окон сразу прежний, файл ни на что не влияет.
+
+   Размеры, отступы и расположение кнопок здесь намеренно НЕ меняются: только шрифт,
+   цвета, рамки, скругления и фокус. Чтобы изменить вид, правьте переменные ниже.
+   ============================================================================ */
+html.chmaf-ui2 {
+  --ui-panel: #111827;
+  --ui-panel-glow: rgba(105, 137, 238, .13);
+  --ui-raised: #1b283c;
+  --ui-raised-hover: #293b56;
+  --ui-field: #0d1625;
+  --ui-line: #344258;
+  --ui-line-strong: #3c4d68;
+  --ui-line-hover: #7799e2;
+  --ui-text: #edf2fb;
+  --ui-text-2: #dce5f5;
+  --ui-muted: #a6b4cb;
+  --ui-accent: #4268c9;
+  --ui-accent-hover: #547ce1;
+  --ui-accent-line: #7293ed;
+  --ui-danger-text: #ffb0be;
+  --ui-danger-bg: rgba(255, 116, 140, .08);
+  --ui-danger-bg-hover: rgba(255, 116, 140, .2);
+  --ui-danger-line: rgba(255, 116, 140, .3);
+  --ui-focus: #9ab5ff;
+  --ui-radius: 18px;
+  --ui-radius-control: 9px;
+}
+
+/* ── Шрифт: одно семейство во всех окнах, поля и кнопки его наследуют ── */
+html.chmaf-ui2 :is(.extwindows, .testuserwindow, .wintInitializeChat, .afg-panel, .af-ns-container, .cyber-ip-container),
+html.chmaf-ui2 :is(.extwindows, .afg-panel, .af-ns-container) > div {
+  font-family: var(--font-sans);
+}
+html.chmaf-ui2 :is(.extwindows, .afg-panel, .af-ns-container) :is(button, select),
+html.chmaf-ui2 :is(#AF_Vimbot, #AF_NaborStatus, #AF_CRMSPecial, #AF_Linksd, #AF_FrozeChat) :is(input, textarea) {
+  font-family: var(--font-sans) !important;
+}
+
+/* ── Крестики: положение у каждого окна своё, вид один ── */
+html.chmaf-ui2 :is(#hidefrozechat, #hideMeSettings, #AF_Grabber .buttonHide, #ngu-hide-btn, #AF_Links #hideMe, #hideMeAlarm,
+  #hidecalendar, #hideCustomTemplates, #hideMeChHis, #hideMej, #mms-hide, #hideMeKnowledge, #cyber-hide-btn, #hideMeLinksd,
+  #hideMeMarks, #hideMeOpSt, #hidestatisticaaf, #hideMeSmartRoomForm, #hideMeCreateForm, #hideMeSpecComm, #hideMetestrooms,
+  #hideMeThemes, #hideMeservice, #hideMeTT, #hideComplecations, #hideshowtimetable, #af-ns-hide, #hideshowcrmcomments,
+  #hidecrmsp, #hideVimbot, #hideComp) {
+  background: var(--ui-danger-bg) !important;
+  border: 1px solid var(--ui-danger-line) !important;
+  border-radius: var(--ui-radius-control) !important;
+  color: var(--ui-danger-text) !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+html.chmaf-ui2 :is(#hidefrozechat, #hideMeSettings, #AF_Grabber .buttonHide, #ngu-hide-btn, #AF_Links #hideMe, #hideMeAlarm,
+  #hidecalendar, #hideCustomTemplates, #hideMeChHis, #hideMej, #mms-hide, #hideMeKnowledge, #cyber-hide-btn, #hideMeLinksd,
+  #hideMeMarks, #hideMeOpSt, #hidestatisticaaf, #hideMeSmartRoomForm, #hideMeCreateForm, #hideMeSpecComm, #hideMetestrooms,
+  #hideMeThemes, #hideMeservice, #hideMeTT, #hideComplecations, #hideshowtimetable, #af-ns-hide, #hideshowcrmcomments,
+  #hidecrmsp, #hideVimbot, #hideComp):hover {
+  background: var(--ui-danger-bg-hover) !important;
+  border-color: rgba(255, 116, 140, .5) !important;
+  color: #fff !important;
+}
+
+/* ── Окна со своим фоном приводим к общему «графиту» ── */
+html.chmaf-ui2 :is(.aflx-shell, .vimbot-glass, .gcrm-container, .comp-panel, #AF_NaborStatus.af-ns-container, #AF_CRMSPecial) {
+  background:
+    radial-gradient(circle at 95% 0%, var(--ui-panel-glow), transparent 40%),
+    var(--ui-panel) !important;
+  border-color: var(--ui-line) !important;
+  border-radius: var(--ui-radius) !important;
+  color: var(--ui-text);
+}
+html.chmaf-ui2 :is(#AF_Linksd, #AF_CRMComments, #AF_Compensation) {
+  background: transparent !important;
+  border-radius: var(--ui-radius) !important;
+}
+html.chmaf-ui2 :is(#af-ns-drag, #gcrm_header, #skyeng-header) {
+  background: transparent !important;
+  border-bottom: 1px solid var(--ui-line) !important;
+}
+html.chmaf-ui2 .aflx-shell::before { opacity: 0; }
+
+/* Поля */
+html.chmaf-ui2 :is(#AF_Vimbot .vimbot-input, #AF_NaborStatus .af-ns-input, #AF_CRMComments input, #AF_CRMSPecial input,
+  #AF_Linksd #WidgetLessonStatus, #AF_Compensation .comp-input) {
+  background: var(--ui-field) !important;
+  border: 1px solid var(--ui-line-strong) !important;
+  border-radius: var(--ui-radius-control) !important;
+  color: var(--ui-text) !important;
+}
+
+/* Обычные кнопки */
+html.chmaf-ui2 :is(#AF_Linksd .aflx-shell button:not(#hideMeLinksd), #AF_Compensation .comp-btn:not(.comp-btn-primary, #hideComp),
+  #AF_NaborStatus .af-btn:not(.af-btn-primary, #af-ns-hide)) {
+  background: var(--ui-raised) !important;
+  border: 1px solid var(--ui-line-strong) !important;
+  border-radius: var(--ui-radius-control) !important;
+  color: var(--ui-text-2) !important;
+  text-shadow: none !important;
+}
+html.chmaf-ui2 :is(#AF_Linksd .aflx-shell button:not(#hideMeLinksd), #AF_Compensation .comp-btn:not(.comp-btn-primary, #hideComp),
+  #AF_NaborStatus .af-btn:not(.af-btn-primary, #af-ns-hide)):hover:not(:disabled) {
+  background: var(--ui-raised-hover) !important;
+  border-color: var(--ui-line-hover) !important;
+  color: #fff !important;
+}
+
+/* Главная кнопка окна. Кнопка-подтверждение (.is-armed) сохраняет свой жёлтый */
+html.chmaf-ui2 :is(#AF_NaborStatus .af-btn-primary, #AF_CRMComments #gcrm-run-btn, #AF_Vimbot .vimbot-btn.primary,
+  #AF_Compensation .comp-btn-primary:not(.is-armed)) {
+  background: var(--ui-accent) !important;
+  border: 1px solid var(--ui-accent-line) !important;
+  border-radius: var(--ui-radius-control) !important;
+  color: #fff !important;
+  text-shadow: none !important;
+}
+html.chmaf-ui2 :is(#AF_NaborStatus .af-btn-primary, #AF_CRMComments #gcrm-run-btn, #AF_Vimbot .vimbot-btn.primary,
+  #AF_Compensation .comp-btn-primary:not(.is-armed)):hover:not(:disabled) {
+  background: var(--ui-accent-hover) !important;
+}
+
+/* Подзаголовки «Ссылок с доступом» — без неона */
+html.chmaf-ui2 #AF_Linksd .aflx-section {
+  font-family: var(--font-sans) !important;
+  color: var(--ui-muted) !important;
+  text-shadow: none !important;
+}
+
+/* ── Пустые состояния и подсказки: одинаковый приглушённый, но читаемый текст ── */
+html.chmaf-ui2 :is(.op-st-empty, .srv-empty, .srv-hidden-note, .alc-empty, .jiras-empty, .comp-empty, .comp-hint, .cfs-empty,
+  .afh-sr-empty, .afh-sr-more, .af-gl-empty-state) {
+  font-size: 13px;
+  line-height: 1.45;
+}
+html.chmaf-ui2 :is(.op-st-empty, .alc-empty, .jiras-empty, .comp-hint, .cfs-empty) { color: var(--ui-muted); }
+
+/* ── Мелкий текст: не меньше 11px ── */
+html.chmaf-ui2 :is(.af-ns-subtitle, .vimbot-subtitle, .queue-label, .sum-label, .sum-head, .op-st-toggle, .cyber-ip-subtitle, .cyber-data-label, .cyber-ip-actions-header) { font-size: 11px; }
+
+/* ── Видимый фокус с клавиатуры — одинаковый везде ── */
+html.chmaf-ui2 :is(.extwindows, .afg-panel, .af-ns-container, .testuserwindow, #rightPanel, #chmaf-module-menu)
+  :is(button, a, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--ui-focus) !important;
+  outline-offset: 2px;
+}

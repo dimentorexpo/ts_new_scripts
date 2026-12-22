@@ -11,9 +11,7 @@
 
     const STORAGE_KEY = 'AF_LinksHybrid'; // ключ прежний — свои кнопки пользователей сохраняются
 
-    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    })[ch]);
+    const esc = chmafEsc;
 
     const notify = (msg, type) => {
         showCustomAlert?.(msg, type);

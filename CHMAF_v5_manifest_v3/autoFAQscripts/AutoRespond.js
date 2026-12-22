@@ -299,9 +299,28 @@ function getbutFrozeChatButtonPress() {
     }
 
     // Отправка не удалась: снимаем таймер и явно сообщаем, чтобы его можно было запустить заново
-    function failTimer(hash) {
+    function failTimer(hash, reason = '') {
         finish(hash);
-        notify(`Автоответ для чата ${hash} НЕ отправлен — таймер снят, запусти заново или ответь вручную`, 'error');
+        notify(`Автоответ для чата ${hash} НЕ отправлен${reason ? ` (${reason})` : ''} — таймер снят, запусти заново или ответь вручную`, 'error');
+    }
+
+    // Чат перед отправкой читаем до трёх раз: без проверки можно ответить поверх оператора или в закрытый чат
+    const FZ_READ_DELAYS = [0, 3000, 6000];
+    async function readBeforeSend(hash) {
+        for (const delay of FZ_READ_DELAYS) {
+            if (delay) await new Promise(r => setTimeout(r, delay));
+            const rec = getRec(hash);
+            if (!rec || (rec.claimedBy && rec.claimedBy !== TAB_ID)) return null; // удалили или перехватила другая вкладка
+            rec.claimedBy = TAB_ID;
+            rec.claimedAt = Date.now();
+            putRec(hash, rec);
+            try {
+                return await fetchConversation(hash);
+            } catch (e) {
+                console.warn('[AutoRespond] Не удалось прочитать чат перед отправкой:', e);
+            }
+        }
+        return null;
     }
 
     // Захват таймера вкладкой: если открыто несколько вкладок, отправит только одна
@@ -349,11 +368,17 @@ function getbutFrozeChatButtonPress() {
 
         markItem(hash, 'Отправка…');
 
-        let conv = null;
-        try {
-            conv = await fetchConversation(hash);
-        } catch (e) {
-            console.warn('[AutoRespond] Не удалось прочитать чат перед отправкой:', e);
+        const conv = await readBeforeSend(hash);
+        const current = getRec(hash);
+        if (!current || (current.claimedBy && current.claimedBy !== TAB_ID)) { updateChatsList(); return; }
+        if (!conv) {
+            failTimer(hash, 'не удалось проверить чат');
+            return;
+        }
+        if (/closed/i.test(String(conv.status ?? ''))) {
+            finish(hash);
+            notify(`Автоответ для чата ${hash} отменён — чат уже закрыт`, 'info');
+            return;
         }
 
         if (operatorRepliedSince(conv, rec.baseline) === true) {
@@ -427,9 +452,7 @@ function getbutFrozeChatButtonPress() {
     }, FZ_REPLY_CHECK_MS);
 
     // ---------- Список таймеров в окне ----------
-    const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, ch => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    })[ch]);
+    const escHtml = chmafEsc;
 
     const formatRemaining = (ms) => {
         const total = Math.max(0, Math.floor(ms / 1000));
@@ -480,16 +503,46 @@ function getbutFrozeChatButtonPress() {
         });
     }, 1000);
 
+    // Удалённые таймеры можно вернуть кнопкой в тосте; те, чьё время уже вышло, не возвращаем
+    function offerRestore(records, text) {
+        window.showCustomAlert?.(text, 'info', {
+            duration: 8000,
+            action: {
+                label: 'Вернуть',
+                onClick: () => {
+                    let late = 0;
+                    for (const [hash, rec] of Object.entries(records)) {
+                        if (getRec(hash)) continue;
+                        if (rec.endTime <= Date.now()) { late++; continue; }
+                        delete rec.claimedBy;
+                        delete rec.claimedAt;
+                        putRec(hash, rec);
+                        schedule(hash);
+                    }
+                    updateChatsList();
+                    if (late) notify(`Не возвращены таймеры, время которых уже вышло: ${late}`, 'warning');
+                }
+            }
+        });
+    }
+
     // ---------- Обработчики окна ----------
     document.getElementById('chathastable')?.addEventListener('click', (e) => {
         const btn = e.target.closest('[name="deletetimer"]');
-        if (btn) finish(btn.dataset.hash);
+        if (!btn) return;
+        const hash = btn.dataset.hash;
+        const rec = getRec(hash);
+        finish(hash);
+        if (rec) offerRestore({ [hash]: rec }, 'Таймер автоответа удалён');
     });
 
     document.getElementById('clearallchathash')?.addEventListener('click', () => {
+        const removed = loadAll();
+        const count = Object.keys(removed).length;
         for (const hash of [...state.timers.keys()]) unschedule(hash);
         saveAll({});
         updateChatsList();
+        if (count) offerRestore(removed, `Удалены все таймеры автоответа: ${count}`);
     });
 
     // Кастомный степпер (нет бага перетаскивания)

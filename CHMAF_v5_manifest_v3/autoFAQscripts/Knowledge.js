@@ -38,25 +38,15 @@
     function writeList(key, list) {
         try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* квота */ }
     }
-    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const esc = chmafEsc;
     const norm = (s) => String(s || '').toLocaleLowerCase('ru').replace(/ё/g, 'е');
 
     // ───────── Сеть ─────────
-    function bgFetch(url, asDataUrl = false) {
-        return new Promise((resolve, reject) => {
-            try {
-                chrome.runtime.sendMessage(
-                    asDataUrl
-                        ? { action: 'kbFetchDataUrl', fetchURL: url }
-                        : { action: 'getFetchRequest', fetchURL: url, requestOptions: { credentials: 'include', headers: { Accept: 'application/json' } } },
-                    (resp) => {
-                        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-                        if (!resp?.success) return reject(new Error(resp?.error || 'нет ответа'));
-                        resolve(asDataUrl ? resp.dataUrl : resp.fetchansver);
-                    }
-                );
-            } catch (e) { reject(e); }
-        });
+    async function bgFetch(url, asDataUrl = false) {
+        const resp = await chmafBgOk(asDataUrl
+            ? { action: 'kbFetchDataUrl', fetchURL: url }
+            : { action: 'getFetchRequest', fetchURL: url, requestOptions: { credentials: 'include', headers: { Accept: 'application/json' } } });
+        return asDataUrl ? resp.dataUrl : resp.fetchansver;
     }
     async function api(path) {
         const text = await bgFetch(BASE + path);

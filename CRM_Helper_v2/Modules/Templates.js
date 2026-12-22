@@ -3,6 +3,7 @@
 
   const LS_POS = 'tplWidgetCyberV3.pos';
   const LS_MIN = 'tplWidgetCyberV3.min';
+  const LS_CACHE = 'tplWidgetCyberV3.cache';        // последняя удачная загрузка: { at, templates }
   const LS_DRAFTS = 'tplWidgetCyberV3.drafts.v2';   // {id: {text, base}}; старый ключ .drafts больше не читается
 
   if (window.__TPL_WIDGET_CYBER_V3__) {
@@ -58,6 +59,7 @@
 
   const host = document.createElement('div');
   host.id = '__tpl_widget_cyber_v3_host';
+  host.className = 'crm-scope';
   (document.body || document.documentElement).appendChild(host);
 
   const root = host.attachShadow({ mode: 'open' });
@@ -71,12 +73,13 @@
   width: min(860px, calc(100vw - 24px));
   z-index: 2147483000;
   display: block;
-  --bg: #141920; --bg-2: #1a2029; --bg-3: #222a35; --bg-hover: #2a3442; --sunken: #0f1318;
-  --line: rgba(148,163,184,.13); --line-strong: rgba(148,163,184,.26);
-  --text: #e6ebf2; --text-2: #a3afc0; --text-3: #6f7b8e;
-  --accent: #7cc4ff; --accent-soft: rgba(124,196,255,.12); --accent-line: rgba(124,196,255,.42); --accent-ink: #d3ebff;
-  --primary: #2f6db3; --primary-hover: #3a7cc6;
-  --bad: #f07a7e; --warn: #f2a65a; --warn-soft: rgba(242,166,90,.14);
+  /* Цвета общие с остальными окнами (.crm-scope в CSS/styles.css) */
+  --bg: var(--crm-bg); --bg-2: var(--crm-bg-2); --bg-3: var(--crm-bg-3); --bg-hover: var(--crm-bg-hover); --sunken: var(--crm-sunken);
+  --line: var(--crm-line); --line-strong: var(--crm-line-strong);
+  --text: var(--crm-text); --text-2: var(--crm-text-2); --text-3: var(--crm-text-3);
+  --accent: var(--crm-accent); --accent-soft: var(--crm-accent-soft); --accent-line: var(--crm-accent-line); --accent-ink: var(--crm-accent-ink);
+  --primary: var(--crm-primary); --primary-hover: var(--crm-primary-hover);
+  --bad: var(--crm-bad); --warn: var(--crm-warn); --warn-soft: var(--crm-warn-soft);
   font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
@@ -192,7 +195,7 @@
   `;
 
   const html = `
-<div class="tpl-widget">
+<div class="tpl-widget" role="dialog" aria-label="Шаблоны ответов">
   <div class="tpl-header">
     <div class="tpl-brand">
       <span class="tpl-brand-ico">${crmColorIcon('templates', 18)}</span>
@@ -276,7 +279,8 @@
   const onBeforeUnload = () => savePosition();
 
   function onFocusIn(event) {
-    if (!host.contains(event.target)) {
+    // Запоминаем только поля самой CRM: кнопка «Меню» и окна расширения не сбивают место вставки.
+    if (isEditableField(event.target) && !event.target.closest('.crm-scope')) {
       lastExternalField = event.target;
     }
   }
@@ -291,6 +295,7 @@
   }
 
   function savePosition() {
+    if (host.style.display === 'none') return; // у скрытого окна координаты 0, 0
     try {
       const rect = host.getBoundingClientRect();
       lsSet(LS_POS, JSON.stringify({ left: rect.left, top: rect.top }));
@@ -394,15 +399,15 @@
 
   function humanizeCategory(category) {
     const map = {
-      general: 'General',
-      support: 'Support',
-      finance: 'Finance',
-      sales: 'Sales',
-      tech: 'Tech',
-      billing: 'Billing'
+      general: 'Общее',
+      support: 'Поддержка',
+      finance: 'Оплата',
+      sales: 'Продажи',
+      tech: 'Техника',
+      billing: 'Биллинг'
     };
 
-    return map[category] || category;
+    return map[category.toLowerCase()] || category;
   }
 
   function getSelectedTemplate() {
@@ -761,7 +766,7 @@
    * (Прежний JSONP-запасной путь не мог работать: колбэк объявлялся в мире
    * контент-скрипта, а <script> выполнялся в мире страницы.)
    */
-  async function fetchWithJsonpFallback() {
+  async function fetchTemplates() {
     const url = new URL(ENDPOINT);
     url.searchParams.set('_', String(Date.now()));
 
@@ -782,11 +787,29 @@
     }
   }
 
+  /** Последняя сохранённая копия шаблонов — на случай, если таблица недоступна. */
+  function loadCache() {
+    try {
+      const cache = JSON.parse(lsGet(LS_CACHE) || 'null');
+      return cache && Array.isArray(cache.templates) && cache.templates.length ? cache : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function showTemplates(templates) {
+    state.templates = templates;
+    if (state.selectedId && !templates.some((t) => t.id === state.selectedId)) state.selectedId = null;
+    renderChips();
+    updatePreview();
+    root.querySelector('.tpl-count').textContent = String(templates.length);
+  }
+
   async function loadTemplates() {
     setPreviewStatus('Загрузка...');
 
     try {
-      const data = await fetchWithJsonpFallback();
+      const data = await fetchTemplates();
       const templates = normalizeTemplates(data);
 
       if (templates === null) {
@@ -796,24 +819,22 @@
         return;
       }
 
-      state.templates = templates;
-
-      if (state.selectedId && !state.templates.some((t) => t.id === state.selectedId)) {
-        state.selectedId = null;
-      }
-
-      renderChips();
-      updatePreview();
-
+      showTemplates(templates);
+      lsSet(LS_CACHE, JSON.stringify({ at: Date.now(), templates }));
       setPreviewStatus(`Загружено шаблонов: ${templates.length}`);
-      root.querySelector('.tpl-count').textContent = String(templates.length);
     } catch (err) {
       console.error('[TemplateWidgetCyberV3]', err);
 
-      const message = String(err && err.message ? err.message : err);
-      setPreviewStatus('Ошибка: ' + message.slice(0, 140), true);
+      const message = String(err && err.message ? err.message : err).slice(0, 140);
+      const cache = loadCache();
+      if (cache && !state.templates.length) showTemplates(cache.templates);
 
-      els.grid.textContent = '';
+      if (state.templates.length) {
+        const from = cache ? ` от ${new Date(cache.at).toLocaleString('ru-RU')}` : '';
+        setPreviewStatus(`Не удалось обновить (${message}). Показана копия${from}`, true);
+        return;
+      }
+      setPreviewStatus('Ошибка: ' + message, true);
       els.empty.textContent = 'Не удалось загрузить шаблоны';
       els.empty.classList.remove('hidden');
     }
@@ -854,10 +875,19 @@
   function toggleWidget() {
     if (host.style.display === 'none') {
       showWidget();
+      els.search.focus();
     } else {
       hideWidget();
     }
   }
+
+  host.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    hideWidget();
+    upmenubtn.focus();
+  });
 
   els.refresh.addEventListener('click', loadTemplates);
   els.min.addEventListener('click', () => setMinimized(!state.minimized));
@@ -903,8 +933,7 @@
       toggleWidget();
 
       // Клик по пункту меню всегда закрывает само меню модулей.
-      const menu = document.getElementById('idmymenucrm');
-      if (menu) menu.style.display = 'none';
+      crmCloseMenu();
     };
   }
 

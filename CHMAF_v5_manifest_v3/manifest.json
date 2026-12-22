@@ -1,7 +1,7 @@
 {
 	"manifest_version": 3,
 	"name": "ChMAF",
-	"version": "5.0.209",
+	"version": "5.0.210",
 	"description": "Твой мультитул в работе с чатами",
 	"background": {
 		"service_worker": "bg.js"
@@ -9,14 +9,6 @@
 	"action": {
 		"default_icon": "/Icons/38.png",
 		"default_title": "ChMAF - Your Professional Multitool"
-	},
-	"externally_connectable": {
-		"matches": [
-			"http://skyeng.autofaq.ai/*",
-			"https://skyeng.autofaq.ai/*",
-			"http://crm2.skyeng.ru/*",
-			"https://crm2.skyeng.ru/*"
-		]
 	},
 	"content_scripts": [
 		{
@@ -53,6 +45,7 @@
 				"/autoFAQscripts/TestUsers.js",
 				"/autoFAQscripts/Themes.js",
 				"/autoFAQscripts/Userinfo.js",
+				"/OtherScripts/StudentHelperCore.js",
 				"/autoFAQscripts/AFStudentHelper.js",
 				"/autoFAQscripts/Queue.js",
 				"/autoFAQscripts/Timetable.js",
@@ -69,7 +62,8 @@
 				"/CSS/design-system.css",
 				"/CSS/style.css",
 				"/CSS/compensation.css",
-				"/CSS/newyear.css"
+				"/CSS/newyear.css",
+				"/CSS/unified.css"
 			],
 			"matches": [
 				"*://skyeng.autofaq.ai/*"
@@ -97,6 +91,7 @@
 		{
 			"js": [
 				"/OtherScripts/CRMbtns.js",
+				"/OtherScripts/StudentHelperCore.js",
 				"/OtherScripts/CRMStudentHelper.js"
 			],
 			"css": [
@@ -155,18 +150,11 @@
 	"web_accessible_resources": [
 		{
 			"resources": [
-				"OtherScripts/*",
-				"autoFAQscripts/*",
-				"Images/*",
-				"Fonts/*"
+				"Fonts/*.woff2"
 			],
 			"matches": [
 				"*://skyeng.autofaq.ai/*",
-				"*://*.skyeng.ru/*",
-				"*://*.skyeng.tech/*",
-				"*://*.skyeng.link/*",
-				"*://script.google.com/*",
-				"*://script.googleusercontent.com/*"
+				"*://*.skyeng.ru/*"
 			]
 		}
 	],

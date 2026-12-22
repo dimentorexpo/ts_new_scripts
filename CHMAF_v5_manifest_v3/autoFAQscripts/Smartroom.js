@@ -70,13 +70,7 @@
     ];
 
     function escapeHtml(value) {
-        return String(value).replace(/[&<>"']/g, char => ({
-            '&': '&amp;',
-            '<': '&lt;',
-            '>': '&gt;',
-            '"': '&quot;',
-            "'": '&#39;'
-        }[char]));
+        return chmafEsc(value);
     }
 
     function optionsHtml(items) {
@@ -1081,8 +1075,8 @@
             clearForm();
             closeWindow();
 
-            if (typeof sendComment === 'function') {
-                sendComment('Отправка в документ "Пожелания Смартрум" прошла успешно');
+            if (typeof sendCommentQuiet === 'function') {
+                sendCommentQuiet('Отправка в документ "Пожелания Смартрум" прошла успешно');
             }
             notify('✅ Отправлено в Смартрум-док', 'message');
         }

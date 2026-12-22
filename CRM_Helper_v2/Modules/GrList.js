@@ -45,18 +45,14 @@ function getGrListDataButtonPress() {
         return `
             <div class="gr-row" data-user="${crmEsc(userId)}">
                 <span class="gr-num">${num}</span>
-                <a class="crm-link crm-mono" data-open="${crmEsc(userId)}" title="Открыть в CRM. Правый клик — скопировать ID">${crmEsc(userId)}</a>
+                <a class="crm-link crm-mono" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(userId)}" target="_blank" rel="noopener" data-open="${crmEsc(userId)}" title="Открыть в CRM. Правый клик — скопировать ID">${crmEsc(userId)}</a>
                 ${role ? `<span class="crm-pill" data-tone="info">${role}</span>` : ''}
                 ${serviceId ? `<span class="crm-pill" title="ID услуги">услуга ${crmEsc(serviceId)}</span>` : ''}
                 <span class="gr-name"></span>
             </div>`;
     }
 
-    // Клик по ID — карточка в CRM, правый клик — копирование.
-    output.addEventListener('click', (e) => {
-        const link = e.target.closest('[data-open]');
-        if (link) window.open(`https://crm2.skyeng.ru/persons/${link.dataset.open}`, '_blank', 'noopener');
-    });
+    // Правый клик по ID — копирование (левый открывает карточку: это обычная ссылка).
     output.addEventListener('contextmenu', async (e) => {
         const link = e.target.closest('[data-open]');
         if (!link) return;

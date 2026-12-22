@@ -115,7 +115,7 @@ const win_ErrorMonitor = `
     <div class="tsm-err-tip tsm-err-tip-top">${tsmIcon("info", 14)}<span><b>Как найти причину:</b> откройте DevTools (F12) → вкладка <b>Network</b>, повторите действие, найдите запрос с ошибкой (красная строка) и посмотрите вкладки <b>Preview</b> и <b>Response</b> — там видно, что ответил сервер.</span></div>
     <div class="tsm-err-filters" id="errMonFilters">
         <button type="button" class="tsm-err-chip is-active" data-filter="all">Все <b></b></button>
-        <button type="button" class="tsm-err-chip tsm-err-chip-4xx" data-filter="4xx">4xx <b></b></button>
+        <button type="button" class="tsm-err-chip tsm-err-chip-4xx" data-filter="4xx" title="Ошибки 4xx, кроме 400 и 404: они слишком частые и в журнал не пишутся">4xx <b></b></button>
         <button type="button" class="tsm-err-chip tsm-err-chip-5xx" data-filter="5xx">5xx <b></b></button>
         <button type="button" class="tsm-err-chip tsm-err-chip-net" data-filter="net">Сеть <b></b></button>
         <label class="tsm-err-alerts-toggle" title="Всплывающие плашки о новых ошибках 4xx и 5xx справа на экране">
@@ -149,7 +149,7 @@ function errmonSetOpenFlag(open) {
 }
 
 function errmonUpdateBadge() {
-    const badge = document.getElementById("errMonMenuBadge");
+    const badge = tsmById("errMonMenuBadge");
     if (!badge) return;
     if (errmonIsOpen()) errmonWriteSeen(errmonTotal());
     const unseen = Math.max(0, errmonTotal() - errmonReadSeen());
@@ -207,18 +207,18 @@ function errmonRender() {
     errmonRenderQueued = false;
     const counts = { all: errmonEntries.length, "4xx": 0, "5xx": 0, net: 0 };
     errmonEntries.forEach((e) => { counts[errmonKind(e)]++; });
-    document.querySelectorAll("#errMonFilters .tsm-err-chip").forEach((chip) => {
+    tsmQueryAll("#errMonFilters .tsm-err-chip").forEach((chip) => {
         chip.querySelector("b").textContent = counts[chip.dataset.filter];
         chip.classList.toggle("is-active", chip.dataset.filter === errmonFilter);
     });
 
-    const list = document.getElementById("errMonList");
+    const list = tsmById("errMonList");
     const rows = errmonVisibleEntries();
     if (!rows.length) {
         list.innerHTML = tsmEmptyState(
             errmonEntries.length ? "info" : "check-circle",
             errmonEntries.length ? "Ничего не найдено" : "Ошибок нет",
-            errmonEntries.length ? "Измените фильтр или поиск" : "Монитор следит за вкладкой: новые 4xx, 5xx и сетевые сбои появятся здесь сами"
+            errmonEntries.length ? "Измените фильтр или поиск" : "Монитор следит за вкладкой: новые 4xx (кроме 400 и 404), 5xx и сетевые сбои появятся здесь сами"
         );
     } else {
         list.innerHTML = rows.slice(0, ERRMON_MAX_ROWS).map(errmonRowHTML).join("")
@@ -268,9 +268,7 @@ const ERRMON_ALERTS_KEY = "tsmErrAlerts";
 const ERRMON_ALERT_TTL = 12000;
 const ERRMON_ALERT_MAX = 3;
 
-const errmonAlertsEnabled = () => {
-    try { return localStorage.getItem(ERRMON_ALERTS_KEY) !== "0"; } catch { return true; }
-};
+const errmonAlertsEnabled = () => tsmGetSetting(ERRMON_ALERTS_KEY) !== "0";
 
 const errmonAlertHost = document.createElement("div");
 errmonAlertHost.className = "tsm-err-alerts";
@@ -345,7 +343,7 @@ function errmonShowAlert(entry) {
 
 /* ---------- Обработчики ---------- */
 
-const errmonList = document.getElementById("errMonList");
+const errmonList = tsmById("errMonList");
 
 function errmonToggleRow(row) {
     const key = row.dataset.key;
@@ -374,28 +372,29 @@ errmonList.addEventListener("keydown", (event) => {
     }
 });
 
-document.getElementById("errMonFilters").addEventListener("click", (event) => {
+tsmById("errMonFilters").addEventListener("click", (event) => {
     const chip = event.target.closest("[data-filter]");
     if (!chip) return;
     errmonFilter = chip.dataset.filter;
     errmonRender();
 });
 
-document.getElementById("errMonSearch").addEventListener("input", function () {
+tsmById("errMonSearch").addEventListener("input", function () {
     errmonQuery = this.value;
     errmonRender();
 });
 
-document.getElementById("ErrMonReload").onclick = () => location.reload();
+tsmById("ErrMonReload").onclick = () => location.reload();
 
-const errmonAlertsToggle = document.getElementById("errMonAlertsToggle");
+const errmonAlertsToggle = tsmById("errMonAlertsToggle");
 errmonAlertsToggle.checked = errmonAlertsEnabled();
+tsmSettingsReady.then(() => { errmonAlertsToggle.checked = errmonAlertsEnabled(); });
 errmonAlertsToggle.addEventListener("change", () => {
-    try { localStorage.setItem(ERRMON_ALERTS_KEY, errmonAlertsToggle.checked ? "1" : "0"); } catch { /* localStorage недоступен */ }
+    tsmSetSetting(ERRMON_ALERTS_KEY, errmonAlertsToggle.checked ? "1" : "0");
     if (!errmonAlertsToggle.checked) errmonDismissAllAlerts();
 });
 
-document.getElementById("ErrMonCopy").onclick = async () => {
+tsmById("ErrMonCopy").onclick = async () => {
     if (!errmonVisibleEntries().length) {
         createNotify("В журнале нет ошибок для отчёта", "error");
         return;
@@ -403,7 +402,7 @@ document.getElementById("ErrMonCopy").onclick = async () => {
     await copyWithNotify(errmonReport(), "Отчёт об ошибках скопирован");
 };
 
-document.getElementById("ErrMonClear").onclick = async () => {
+tsmById("ErrMonClear").onclick = async () => {
     await sendRuntimeMessage({ action: "tsmClearErrorLog" });
     errmonEntries = [];
     errmonExpanded.clear();
@@ -411,7 +410,7 @@ document.getElementById("ErrMonClear").onclick = async () => {
     errmonRender();
 };
 
-document.getElementById("hideErrMon").onclick = () => {
+tsmById("hideErrMon").onclick = () => {
     wintErrorMonitor.style.display = "none";
     errmonSetOpenFlag(false);
     errmonUpdateBadge();
@@ -427,13 +426,17 @@ async function errmonShow(expandKey = "") {
     errmonWriteSeen(errmonTotal());
     errmonUpdateBadge();
     if (expandKey) {
-        const row = [...document.querySelectorAll("#errMonList .tsm-err-row")].find((r) => r.dataset.key === expandKey);
+        const row = [...tsmQueryAll("#errMonList .tsm-err-row")].find((r) => r.dataset.key === expandKey);
         row?.scrollIntoView({ block: "nearest" });
     }
 }
 
 async function OpenErrorMonitor() {
     if (errmonIsOpen()) {
+        if (!isTopTSMWindow(wintErrorMonitor)) {
+            bringToFront(wintErrorMonitor);
+            return;
+        }
         wintErrorMonitor.style.display = "none";
         errmonSetOpenFlag(false);
         errmonUpdateBadge();

@@ -68,9 +68,7 @@ async function mapWithConcurrency(items, limit, worker) {
 }
 
 /** Экранирование для вставки в HTML-атрибуты и разметку. */
-const escapeStatHtml = (value) => String(value ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const escapeStatHtml = chmafEsc;
 
 /** Добавляет <style> один раз (раньше каждый запуск статистики добавлял новый тег в <head>). */
 function ensureStatStyle(id, css) {
@@ -2159,7 +2157,7 @@ const CSAT_SCALE = [
 // Цель по среднему CSAT для подсказки «сколько пятёрок не хватает». null — не показывать.
 const CSAT_TARGET_AVG = 4.85;
 
-const csatEsc = (v) => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const csatEsc = chmafEsc;
 
 function renderCSATBreakdown(items) {
     const rated = (items || []).filter(it => it.Rate !== null && it.Rate !== undefined);

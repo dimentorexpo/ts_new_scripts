@@ -439,31 +439,7 @@ function getbutCRMCommentsButtonPress() {
     }
 }
 
-const sendMessageCRM = (message) => {
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        const timeoutId = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            reject(new Error('Таймаут ответа расширения (20 с)'));
-        }, 20000);
-        const finish = (fn, arg) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutId);
-            fn(arg);
-        };
-        try {
-            chrome.runtime.sendMessage(message, (response) => {
-                if (chrome.runtime.lastError) return finish(reject, new Error(chrome.runtime.lastError.message));
-                if (response && response.success) finish(resolve, response);
-                else finish(reject, new Error(response?.error || 'Unknown error from extension'));
-            });
-        } catch (e) {
-            finish(reject, e);
-        }
-    });
-};
+const sendMessageCRM = (message) => chmafBgOk(message, 20_000);
 
 document.getElementById('gcrm-run-btn').addEventListener('click', async () => {
     const userId = document.getElementById('gcrm-user-id').value.trim();
@@ -601,7 +577,5 @@ document.getElementById('gcrm-user-id').addEventListener('keydown', (e) => {
 });
 
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return chmafEsc(text);
 }

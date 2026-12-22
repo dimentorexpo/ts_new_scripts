@@ -12,7 +12,13 @@
     function loadCustom() {
         try {
             const parsed = JSON.parse(localStorage.getItem(CUSTOM_KEY) || 'null');
-            if (parsed && Array.isArray(parsed.customButtons)) return parsed;
+            if (parsed && Array.isArray(parsed.customButtons)) {
+                // Список мог прийти из чужого файла настроек — берём только ожидаемые поля.
+                const customButtons = parsed.customButtons
+                    .filter((b) => b && b.id && b.title && normalizeUrl(b.url))
+                    .map((b) => ({ id: String(b.id), title: String(b.title).slice(0, 40), icon: String(b.icon || '🔗').slice(0, 8), url: normalizeUrl(b.url) }));
+                return { version: '1.0', customButtons };
+            }
         } catch (_) { /* битый JSON — начинаем с пустого списка */ }
         return { version: '1.0', customButtons: [] };
     }
@@ -31,6 +37,13 @@
     }
 
     /* ---------- Справочник ---------- */
+
+    /** Адрес Flex за сегодня: сутки по Москве в секундах Unix. */
+    function flexUrl() {
+        const MSK = 3 * 3600;
+        const from = Math.floor((Date.now() / 1000 + MSK) / 86400) * 86400 - MSK;
+        return `https://public-seminars-admin.skyeng.ru/english?dateFrom=${from}&dateTo=${from + 86399}`;
+    }
 
     const TP_LINK_BUTTONS = [
         { id: 'deleteaclnk', icon: '🗑', label: 'ПД', title: 'Заявка на удаление персональных данных', url: 'https://infra.skyeng.ru/request/create/166' },
@@ -68,7 +81,7 @@
         { id: 'faqext', icon: '❓', label: 'Инструкции', title: 'Инструкция ChMAF', url: 'https://confluence.skyeng.tech/pages/viewpage.action?pageId=140564971' },
         { id: 'rkKidsTP', icon: '🧒', label: 'РК Kids', title: 'Админка Kids РК (встречи клубов)', url: 'https://group.skyeng.ru/admin/?crudAction=index&crudControllerFqcn=App%5CController%5CAdmin%5CClubKidMeetingCrudController&entityFqcn=App%5CEntity%5CClubMeeting' },
         { id: 'rkAdultsTP', icon: '👥', label: 'РК Adults', title: 'Админка Adults РК (расписание клубов)', url: 'https://skyeng.ru/clubs/admin/schedule' },
-        { id: 'flexAdminTP', icon: '🎓', label: 'Flex', title: 'Админка Flex (публичные семинары)', url: 'https://public-seminars-admin.skyeng.ru/english?dateFrom=1787605200&dateTo=1787691599' },
+        { id: 'flexAdminTP', icon: '🎓', label: 'Flex', title: 'Админка Flex (публичные семинары) за сегодня', url: flexUrl },
         { id: 'grafanalnk', icon: '📊', label: 'Grafana', title: 'Grafana: состояние видеосерверов', url: 'https://grafana.skyeng.link/d/NZkMHsVMk/video-servers-health-check?orgId=1&refresh=1m' },
         { id: 'kpiteachersdashboard', icon: '📈', label: 'KPI П', title: 'Datalens: KPI teachers', url: 'https://datalens.yandex.ru/lupggqkv0uewa-kpi-p-dlya-tp?tab=GrW&state=684e0be1371' }
     ];
@@ -106,9 +119,12 @@
     }
 
     const fieldsHtml = `<div class="lk-fields">${LK_FIELDS.map((f) => `
-        <div class="crm-input-group">
-            <input class="crm-input" id="${f.input}" placeholder="${crmEsc(f.ph)}" title="${crmEsc(f.title)}" autocomplete="off">
+        <div class="lk-field">
+            <label class="crm-label" for="${f.input}">${crmEsc(f.ph)}</label>
+            <div class="crm-input-group">
+            <input class="crm-input" id="${f.input}" title="${crmEsc(f.title)}" autocomplete="off">
             <button type="button" class="crm-icon-btn is-boxed" id="${f.btn}" title="${crmEsc(f.title)}" aria-label="${crmEsc(f.title)}">${FIELD_ICONS[f.kind]}</button>
+            </div>
         </div>`).join('')}</div>`;
 
     const html = `
@@ -119,7 +135,12 @@
             closeId: 'hideMe'
         })}
         <div class="crm-section">
-            <div class="crm-section-title">Ссылки</div>
+            <div class="crm-row lk-search-row">
+                <div class="crm-section-title">Ссылки</div>
+                <span class="crm-grow"></span>
+                <input class="crm-input" id="lk-search" type="search" placeholder="Найти ссылку" aria-label="Найти ссылку" autocomplete="off">
+            </div>
+            <div class="crm-hint crm-hidden" id="lk-none">Такой ссылки нет.</div>
             <div id="lk-grid-holder">${linksGridHtml()}</div>
         </div>
         <div class="crm-section">
@@ -147,7 +168,25 @@
 
     function renderGrid() {
         document.getElementById('lk-grid-holder').innerHTML = linksGridHtml();
+        filterGrid();
     }
+
+    /** Поиск по названию и подсказке кнопки. */
+    const searchEl = document.getElementById('lk-search');
+    function filterGrid() {
+        const q = searchEl.value.trim().toLowerCase();
+        let shown = 0;
+        win.querySelectorAll('.lk-btn').forEach((b) => {
+            const match = !q || `${b.textContent} ${b.title}`.toLowerCase().includes(q);
+            b.classList.toggle('crm-hidden', !match);
+            if (match) shown++;
+        });
+        document.getElementById('lk-none').classList.toggle('crm-hidden', shown > 0);
+    }
+    searchEl.addEventListener('input', filterGrid);
+    searchEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && searchEl.value.trim()) win.querySelector('.lk-btn:not(.crm-hidden)')?.click();
+    });
 
     win.addEventListener('click', (e) => {
         const btn = e.target.closest('.lk-btn');
@@ -163,7 +202,7 @@
             return;
         }
         const item = linkById.get(btn.id);
-        if (item && item.url) open(item.url);
+        if (item && item.url) open(typeof item.url === 'function' ? item.url() : item.url);
     });
 
     win.addEventListener('contextmenu', (e) => {
@@ -204,12 +243,12 @@
         $('#lk-btn-icon').value = existing ? existing.icon : '';
         $('#lk-btn-url').value = existing ? existing.url : '';
 
-        const close = () => overlay.remove();
+        const close = () => { overlay.remove(); restoreFocus(); };
+        const restoreFocus = crmModalKeys(overlay, close);
         $('#lk-btn-cancel').onclick = close;
         overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
         overlay.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') close();
-            if (e.key === 'Enter') $('#lk-btn-save').click();
+            if (e.key === 'Enter' && e.target.matches('input')) $('#lk-btn-save').click();
         });
 
         $('#lk-btn-save').onclick = () => {

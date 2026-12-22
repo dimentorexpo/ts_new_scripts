@@ -473,7 +473,9 @@ document.getElementById('hideMeSpecComm').onclick = () => {
 };
 
 function handleSpecCommentClick(text) {
-    document.getElementById('speccommtext').innerHTML = text;
+    const box = document.getElementById('speccommtext');
+    box.style.whiteSpace = 'pre-wrap';
+    box.innerHTML = text;
     document.getElementById('AF_SpecCommWindow').style.display = '';
 }
 
@@ -522,37 +524,13 @@ function setNoCallState(isForbidden) {
     document.getElementById(id)?.addEventListener('input', (e) => onlyNumber(e.target));
 });
 // Утилита для выполнения API запросов с Promise (избавляет от вложенностей)
-const sendBgRequest = (url, options = { method: 'GET' }) => {
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        const timeoutId = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            reject(new Error('Таймаут запроса (20 с): ' + url));
-        }, 20000);
-        const finish = (fn, arg) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutId);
-            fn(arg);
-        };
-        try {
-            chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL: url, requestOptions: options }, (response) => {
-                const lastError = chrome.runtime.lastError;
-                if (lastError) return finish(reject, new Error(lastError.message));
-                if (!response || !response.success) return finish(reject, new Error(response?.error || 'Unknown error'));
-                let parsed;
-                try {
-                    parsed = JSON.parse(response.fetchansver);
-                } catch (e) {
-                    return finish(reject, new Error('Некорректный JSON в ответе: ' + e.message));
-                }
-                finish(resolve, parsed);
-            });
-        } catch (e) {
-            finish(reject, e);
-        }
-    });
+const sendBgRequest = async (url, options = { method: 'GET' }) => {
+    const response = await chmafBgOk({ action: 'getFetchRequest', fetchURL: url, requestOptions: options }, 20_000);
+    try {
+        return JSON.parse(response.fetchansver);
+    } catch (e) {
+        throw new Error('Некорректный JSON в ответе: ' + e.message);
+    }
 };
 
 // ============================================================
@@ -564,11 +542,7 @@ const TASK_DRAFT_KEY = 'AF_taskDrafts';
 const TASK_SUBMIT_TIMEOUT_MS = 30000;
 
 // Экранирование для вставки в innerHTML (тексты ошибок от сервера)
-const taskEsc = (s) => String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+const taskEsc = chmafEsc;
 
 /**
  * Чистит текст от символов, которые невидимы оператору, но ломают
@@ -1107,17 +1081,18 @@ async function gettaskButButtonPress() {
                         const servId = e.target.getAttribute('data-id');
                         try {
                             const specData = await sendBgRequest(`https://backend.skyeng.ru/api/students/${idshka}/education-services/${servId}/general/`);
-                            let note = specData?.data?.operatorNote;
+                            const note = specData?.data?.operatorNote;
                             if (!note) {
                                 e.target.innerText = '❌';
                                 return;
                             }
-                            note = note.replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, '<br>');
+                            // Экранируем ровно один раз; переносы строк показывает white-space: pre-wrap у окна
+                            let noteHtml = chmafEsc(note);
                             if (note.toLowerCase().includes("звон")) {
-                                note = highlightSearchText(note, "звон");
+                                noteHtml = highlightSearchText(note, "звон");
                                 e.target.innerText = '⚠️';
                             }
-                            handleSpecCommentClick(note);
+                            handleSpecCommentClick(noteHtml);
                         } catch (err) {
                             e.target.innerText = '❌';
                         }
@@ -1372,7 +1347,7 @@ async function gettaskButButtonPress() {
                         try {
                             // await: если sendComment асинхронный, его ошибка раньше
                             // не ловилась, и «заметка не отправилась» не показывалось.
-                            await Promise.resolve(sendComment(NoteText));
+                            await sendComment(NoteText, conversid);
                             NoteNoticeClear();
                         } catch (e) {
                             console.error('Note send error:', e);
@@ -1415,7 +1390,7 @@ async function gettaskButButtonPress() {
         };
 
         const setupFastNote = (id, text) => {
-            document.getElementById(id).onclick = () => { copyToClipboard(text); sendComment(text); };
+            document.getElementById(id).onclick = () => { copyToClipboard(text); sendCommentQuiet(text); };
         };
         setupFastNote('studcontact', '👽 Обратился П. Связаться с 👨‍🎓 У');
         setupFastNote('teachcontact', '👨‍🎓 Обратился У. Связаться с 👽 П');

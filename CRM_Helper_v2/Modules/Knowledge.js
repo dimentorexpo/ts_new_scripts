@@ -12,7 +12,8 @@
     const BASE = 'https://confluence.skyeng.link';
     const ROOT_ID = '393525274';
     const ROOT_URL = `${BASE}/pages/viewpage.action?pageId=${ROOT_ID}`;
-    const CACHE_KEY = 'kbCache_v1';
+    const CACHE_KEY = 'kbCache_v2';
+    const OLD_CACHE_KEY = 'kbCache_v1';     // прежний кэш: номера кейсов по порядку в статье
     const FAV_KEY = 'kbFavorites';
     const RECENT_KEY = 'kbRecent';
     const RECHECK_MS = 10 * 60 * 1000;
@@ -62,6 +63,26 @@
     }
 
     // ───────── Разбор страницы Confluence на кейсы ─────────
+
+    /** Короткий отпечаток строки. */
+    function hash(text) {
+        let h = 5381;
+        for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+        return (h >>> 0).toString(36);
+    }
+
+    /**
+     * Постоянный ID кейса — от якоря или названия, а не от порядка в статье:
+     * иначе после вставки нового кейса избранное указывало бы на соседний.
+     */
+    function caseId(pageId, c, taken) {
+        const base = `${pageId}:h${hash(c.anchor || `${c.group}|${c.title}`)}`;
+        let id = base;
+        for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+        taken.add(id);
+        return id;
+    }
+
     // Кейс = заголовок (h1 или h2) + всё до следующего заголовка того же или старшего уровня.
     // Range.cloneContents() корректно режет содержимое, даже если заголовок лежит внутри панели.
     function kbParsePage(html, base, pageId) {
@@ -143,6 +164,7 @@
         const textOf = (el) => el.textContent.replace(/[\s ]+/g, ' ').trim();
 
         const cases = [];
+        const taken = new Set();
         let group = '';
         const pushCase = (title, anchor, from, to) => {
             const r = doc.createRange();
@@ -152,11 +174,10 @@
             const text = textOf(box);
             if (!text && !box.querySelector('img,table')) return;
             if (!from && text.length < 40 && !box.querySelector('img,table')) return;
+            const head = { title: title || 'Общее', group, anchor: anchor || '' };
             cases.push({
-                id: `${pageId}:${cases.length}`,
-                title: title || 'Общее',
-                group,
-                anchor: anchor || '',
+                id: caseId(pageId, head, taken),
+                ...head,
                 html: box.innerHTML,
                 text: text.slice(0, 20000),
                 steps: box.querySelectorAll('ol > li').length,
@@ -184,8 +205,8 @@
     }
 
     // ───────── Кэш и синхронизация ─────────
-    function storageGet() {
-        return new Promise((r) => { try { chrome.storage.local.get(CACHE_KEY, (v) => r(v?.[CACHE_KEY] || null)); } catch { r(null); } });
+    function storageGet(key) {
+        return new Promise((r) => { try { chrome.storage.local.get(key, (v) => r(v?.[key] || null)); } catch { r(null); } });
     }
     function storageSet(val) {
         try { chrome.storage.local.set({ [CACHE_KEY]: val }, () => { void chrome.runtime.lastError; /* квота 10 МБ: без кэша просто загрузим заново */ }); } catch { /* контекст расширения потерян */ }
@@ -203,8 +224,31 @@
         }
     }
 
+    /** Кэш прежней версии: переводит избранное и недавние на новые ID, разделы помечает на перезагрузку. */
+    async function migrateOldCache() {
+        const old = await storageGet(OLD_CACHE_KEY);
+        if (!old?.sections?.length) return null;
+        const newIds = new Map();
+        for (const s of old.sections) {
+            const taken = new Set();
+            for (const c of s.cases || []) {
+                const id = caseId(s.id, c, taken);
+                newIds.set(c.id, id);
+                c.id = id;
+            }
+            s.version = 0;
+        }
+        const convert = (list) => [...new Set(list.map((id) => newIds.get(id) || id))];
+        state.favs = convert(state.favs);
+        state.recent = convert(state.recent);
+        writeList(FAV_KEY, state.favs);
+        writeList(RECENT_KEY, state.recent);
+        try { chrome.storage.local.remove(OLD_CACHE_KEY); } catch { /* контекст расширения потерян */ }
+        return old;
+    }
+
     async function loadCache() {
-        const cache = await storageGet();
+        const cache = await storageGet(CACHE_KEY) || await migrateOldCache();
         if (cache?.sections?.length) {
             state.sections = cache.sections;
             state.lastCheck = 0; // проверить свежесть при открытии
@@ -235,7 +279,9 @@
             const old = new Map(state.sections.map((s) => [s.id, s]));
             const toLoad = fresh.filter((f) => force || !old.get(f.id) || old.get(f.id).version !== f.version || !old.get(f.id).cases);
             let done = 0;
-            const next = fresh.map((f) => old.get(f.id) && !toLoad.includes(f) ? old.get(f.id) : { ...f, cases: old.get(f.id)?.cases || null });
+            let failed = 0;
+            // До удачной загрузки у раздела остаётся прежняя версия — иначе после сбоя он считался бы свежим.
+            const next = fresh.map((f) => ({ ...f, version: old.get(f.id)?.version || 0, cases: old.get(f.id)?.cases || null }));
             state.sections = next;
             const queue = [...toLoad];
             const worker = async () => {
@@ -244,9 +290,13 @@
                     const sec = state.sections.find((s) => s.id === f.id);
                     try {
                         const page = await api(`/rest/api/content/${f.id}?expand=body.view,version`);
+                        const before = new Map((sec.cases || []).map((c) => [c.id, c.html]));
                         sec.cases = kbParsePage(page.body?.view?.value || '', BASE, f.id);
                         sec.version = page.version?.number || f.version;
+                        // Шаги изменившегося кейса могли сдвинуться — старые отметки к ним не подходят.
+                        for (const c of sec.cases) if (before.get(c.id) !== c.html) state.checks.delete(c.id);
                     } catch (e) {
+                        failed++;
                         console.warn('[KB] раздел не загрузился:', f.title, e.message);
                         if (!sec.cases) sec.cases = [];
                     }
@@ -258,10 +308,11 @@
             };
             await Promise.all([worker(), worker(), worker()]);
             indexSections();
-            state.lastCheck = Date.now();
+            state.lastCheck = failed ? 0 : Date.now(); // после сбоя проверим при следующем открытии
             if (toLoad.length) saveCache();
             const total = state.byId.size;
-            setStatus('ok', toLoad.length ? `Обновлено разделов: ${toLoad.length} · кейсов: ${total}` : `Актуально · кейсов: ${total}`);
+            if (failed) setStatus('error', `Не обновлено разделов: ${failed} из ${toLoad.length}. Нажмите «Обновить» · кейсов: ${total}`);
+            else setStatus('ok', toLoad.length ? `Обновлено разделов: ${toLoad.length} · кейсов: ${total}` : `Актуально · кейсов: ${total}`);
         } catch (e) {
             console.warn('[KB] синхронизация:', e);
             setStatus('error', state.sections.length
@@ -334,8 +385,8 @@
       <input id="kb-search" type="search" autocomplete="off" spellcheck="false" placeholder="Поиск по всем кейсам: «кнопка входа», «403», «автоплатёж»…">
       <button class="kb-x" id="kb-clear" type="button" title="Очистить">✕</button><kbd>/</kbd>
     </label>
-    <button class="kb-ibtn" id="kb-refresh" type="button" title="Обновить из Confluence">${ICON.refresh}</button>
-    <button class="kb-ibtn kb-close" id="kb-hide" type="button" title="Скрыть (Esc)">${ICON.close}</button>
+    <button class="kb-ibtn" id="kb-refresh" type="button" title="Обновить из Confluence" aria-label="Обновить из Confluence">${ICON.refresh}</button>
+    <button class="kb-ibtn kb-close" id="kb-hide" type="button" title="Скрыть (Esc)" aria-label="Скрыть">${ICON.close}</button>
   </div>
   <div class="kb-body">
     <nav class="kb-nav" id="kb-nav"></nav>
@@ -365,8 +416,8 @@
     }
     const toast = (text) => crmToast(text, 'info', { duration: 1800 });
     async function copy(text, what = 'Скопировано') {
-        try { await navigator.clipboard.writeText(text); crmToast(what, 'success', { duration: 1800 }); }
-        catch { crmToast('Не удалось скопировать', 'error'); }
+        if (await crmCopy(text)) crmToast(what, 'success', { duration: 1800 });
+        else crmToast('Не удалось скопировать', 'error');
     }
     function splitEmoji(title) {
         const m = String(title).match(/^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*(.*)$/u);
@@ -769,7 +820,10 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         if (!visible()) return;
         const a = document.activeElement;
         const inside = a && win.contains(a);
-        const editable = a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+        // composedPath: у поля внутри shadow DOM (окно шаблонов) activeElement — только обёртка.
+        const target = e.composedPath()[0];
+        const editable = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+        if (e.defaultPrevented || crmTopWindow() !== win || document.querySelector('.crm-dialog-overlay')) return;
         if (e.key === '/' && !editable) { e.preventDefault(); dom.search.focus(); dom.search.select(); return; }
         if (e.key !== 'Escape' || (editable && !inside)) return;
         const lb = document.querySelector('.kb-lb');
@@ -793,17 +847,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
     }
 
     // Любое открытие окна (меню, crmShowWindow) запускает загрузку и фокус на поиск
-    // Окно большое: если не помещается справа/снизу — сдвигаем внутрь экрана
-    function fitToScreen() {
-        const r = win.getBoundingClientRect();
-        const left = Math.max(8, Math.min(r.left, innerWidth - r.width - 8));
-        const top = Math.max(8, Math.min(r.top, innerHeight - r.height - 8));
-        if (left !== r.left) win.style.left = `${Math.round(left)}px`;
-        if (top !== r.top) win.style.top = `${Math.round(top)}px`;
-    }
-
     win.addEventListener('crm:shown', () => {
-        fitToScreen();
         boot();
         setTimeout(() => dom.search.focus(), 50);
     });

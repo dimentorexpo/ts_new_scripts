@@ -36,8 +36,15 @@ function createReactCacheButton() {
     return button;
 }
 
+/* Модуль подключён на всём vimbox: раздел открывают и переходом внутри сайта, без перезагрузки */
+const isReactiCachePage = () => /\/teacher\/multi-classroom(\/|$)/.test(location.pathname);
+
 function addButtonHash() {
-    const existingButton = document.getElementById(REACTICACHE_BTN_ID);
+    const existingButton = tsmNativeGetElementById(REACTICACHE_BTN_ID);
+    if (!isReactiCachePage()) {
+        existingButton?.remove();
+        return;
+    }
     if (existingButton && existingButton.isConnected && existingButton.parentElement && headerHasLessonTitle(existingButton.parentElement)) {
         return;
     }
@@ -58,8 +65,8 @@ function reactiCacheNotify(text, type = "ok") {
 
 let reactiCacheScheduled = false;
 const reactiCacheObserver = new MutationObserver(() => {
-    const existingButton = document.getElementById(REACTICACHE_BTN_ID);
-    if (existingButton && existingButton.isConnected && existingButton.parentElement) return;
+    const existingButton = tsmNativeGetElementById(REACTICACHE_BTN_ID);
+    if (isReactiCachePage() ? existingButton?.parentElement : !existingButton) return;
     if (reactiCacheScheduled) return;
     reactiCacheScheduled = true;
     requestAnimationFrame(() => {

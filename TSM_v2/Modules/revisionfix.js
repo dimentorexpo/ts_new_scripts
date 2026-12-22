@@ -55,7 +55,7 @@ const win_revisionFix = `
                 <span id="revfixStudentsCounter" class="tsm-counter"></span>
             </div>
             <textarea id="revfixStudents" class="tsm-textarea" spellcheck="false" placeholder="44128433&#10;44128434&#10;44128435"></textarea>
-            <div class="tsm-fix-hint">Каждый ID с новой строки. Ученики комнаты подставляются автоматически, если поле пустое.</div>
+            <div class="tsm-fix-hint">Каждый ID с новой строки. Ученики комнаты подставляются автоматически, пока список не изменён вручную.</div>
             <button type="button" class="tsm-btn tsm-btn-primary tsm-fix-run" id="revfixRun" disabled>Выберите слайды</button>
         </section>
     </div>
@@ -72,32 +72,38 @@ const wintRevisionFix = createTSMWindow("AFMS_RevisionFix", "winTopRevisionFix",
 wintRevisionFix.className = "tsm-window tsm-window-revfix";
 
 const revfixState = {
-    room: null,       // { subject, hash, isTest }
-    slides: [],       // [{ stepUuid, variantId, name, section, theme }]
+    room: null,       // { subject, hash, isTest } — комната, показанная в окне
+    runRoom: null,    // комната последнего запуска: «Повторить ошибки» идёт именно в неё
+    slides: [],       // [{ key, stepUuid, variantId, name, section, theme }]
+    autoStudents: "", // список ID, подставленный из комнаты (его можно заменить автоматически)
     roomStudents: [],
     running: false,
     stopRequested: false,
     ops: { load: true, delete: false }, // операции последнего запуска (для «Повторить ошибки»)
-    results: []       // [{ studentId, slide, load: {status,id,ok,error}, del: {status,ok,error,cgId} }]
+    results: []       // [{ studentId, slide, load: {status,id,ok,error}, del: {status,ok,error,cgId}, incomplete }]
 };
 
 /* ---------- Ввод ---------- */
 
 function revfixParseStudentIds() {
-    const raw = document.getElementById("revfixStudents").value;
-    return [...new Set(raw.split(/[\s,;]+/).map((s) => s.replace(/\D/g, "")).filter(Boolean))];
+    /* Каждое число — отдельный ID: «44128433-44128434» это два ученика, а не один склеенный */
+    return [...new Set(tsmById("revfixStudents").value.match(/\d+/g) || [])];
 }
 
+/* Обрывки чисел и слишком длинные значения: опечатка не должна уйти в запрос */
+const revfixSuspiciousIds = (ids) => ids.filter((id) => id.length < 3 || id.length > 10);
+
 function revfixSelectedSlides() {
-    const uuids = new Set(Array.from(document.querySelectorAll("#revfixSlides .tsm-fix-slide input:checked"))
-        .map((input) => input.closest(".tsm-fix-slide").dataset.stepuuid));
-    return revfixState.slides.filter((slide) => uuids.has(slide.stepUuid));
+    /* Ключ у каждой строки свой: у слайда урока и домашки может быть одинаковый stepUuid */
+    const keys = new Set(Array.from(tsmQueryAll("#revfixSlides .tsm-fix-slide input:checked"))
+        .map((input) => input.closest(".tsm-fix-slide").dataset.slidekey));
+    return revfixState.slides.filter((slide) => keys.has(slide.key));
 }
 
 function revfixSelectedOps() {
     return {
-        load: document.getElementById("revfixOpLoad").checked,
-        delete: document.getElementById("revfixOpDelete").checked
+        load: tsmById("revfixOpLoad").checked,
+        delete: tsmById("revfixOpDelete").checked
     };
 }
 
@@ -106,23 +112,23 @@ function revfixUpdateControls() {
     const students = revfixParseStudentIds();
     const ops = revfixSelectedOps();
     const pairs = slides.length * students.length;
-    const button = document.getElementById("revfixRun");
+    const button = tsmById("revfixRun");
 
-    document.getElementById("revfixSlidesCounter").textContent = revfixState.slides.length
+    tsmById("revfixSlidesCounter").textContent = revfixState.slides.length
         ? `${slides.length}/${revfixState.slides.length}` : "";
-    document.getElementById("revfixStudentsCounter").textContent = students.length ? String(students.length) : "";
+    tsmById("revfixStudentsCounter").textContent = students.length ? String(students.length) : "";
 
     /* Опасный режим подсвечивает всё окно, чтобы его нельзя было не заметить */
     wintRevisionFix.classList.toggle("tsm-revfix-danger", ops.delete);
-    document.querySelectorAll(".tsm-fix-op").forEach((op) => {
+    tsmQueryAll(".tsm-fix-op").forEach((op) => {
         op.classList.toggle("is-on", ops[op.dataset.op]);
     });
 
     const lock = revfixState.running;
-    document.getElementById("revfixStudents").readOnly = lock;
-    document.getElementById("revfixSlides").classList.toggle("is-locked", lock);
-    document.getElementById("revfixLoad").disabled = lock;
-    document.querySelectorAll(".tsm-fix-op input").forEach((input) => { input.disabled = lock; });
+    tsmById("revfixStudents").readOnly = lock;
+    tsmById("revfixSlides").classList.toggle("is-locked", lock);
+    tsmById("revfixLoad").disabled = lock;
+    tsmQueryAll(".tsm-fix-op input").forEach((input) => { input.disabled = lock; });
 
     button.classList.remove("tsm-btn-stop", "tsm-fix-run-danger");
     if (revfixState.running) {
@@ -142,7 +148,7 @@ function revfixUpdateControls() {
         button.classList.add("tsm-fix-run-danger");
     } else button.textContent = `Обновить ревизии (${pairs})`;
 
-    document.querySelectorAll("#revfixSlides .tsm-fix-section").forEach((section) => {
+    tsmQueryAll("#revfixSlides .tsm-fix-section").forEach((section) => {
         const boxes = Array.from(section.querySelectorAll(".tsm-fix-slide input:not(:disabled)"));
         const toggle = section.querySelector(".tsm-fix-section-toggle input");
         const checked = boxes.filter((b) => b.checked).length;
@@ -170,7 +176,7 @@ function revfixCollectSlides(block, sectionTitle) {
 }
 
 function revfixRenderSlides() {
-    const container = document.getElementById("revfixSlides");
+    const container = tsmById("revfixSlides");
     const sections = ["🎓 План урока", "💼 План домашки"];
     const html = sections.map((title) => {
         const slides = revfixState.slides.filter((s) => s.section === title);
@@ -183,7 +189,7 @@ function revfixRenderSlides() {
             const disabled = !slide.stepUuid;
             const hint = disabled ? "У слайда нет stepUuid"
                 : `stepUuid: ${slide.stepUuid}\nvariantId: ${slide.variantId || "не найден — сброс ответов недоступен"}`;
-            return `${themeRow}<label class="tsm-fix-slide${disabled ? " is-disabled" : ""}" data-stepuuid="${escapeHTML(slide.stepUuid)}" data-variantid="${escapeHTML(slide.variantId)}" title="${escapeHTML(hint)}">
+            return `${themeRow}<label class="tsm-fix-slide${disabled ? " is-disabled" : ""}" data-slidekey="${escapeHTML(slide.key)}" data-stepuuid="${escapeHTML(slide.stepUuid)}" data-variantid="${escapeHTML(slide.variantId)}" title="${escapeHTML(hint)}">
                 <span class="tsm-custom-checkbox"><input type="checkbox" ${disabled ? "disabled" : ""}><span class="tsm-checkmark"></span></span>
                 <span class="tsm-fix-slide-num">${i + 1}</span>
                 <span class="tsm-fix-slide-name">${escapeHTML(slide.name)}</span>
@@ -204,25 +210,54 @@ function revfixRenderSlides() {
     revfixUpdateControls();
 }
 
+let revfixLoadId = 0;
+
+/* Список учеников при смене комнаты: подставленный автоматически — заменяем, введённый вручную —
+   не трогаем, но предупреждаем, если в нём есть ID не из этой комнаты */
+function revfixSyncStudents() {
+    const field = tsmById("revfixStudents");
+    const fromRoom = revfixState.roomStudents.join("\n");
+    const current = field.value.trim();
+    if (!current || current === revfixState.autoStudents) {
+        field.value = fromRoom;
+        revfixState.autoStudents = fromRoom;
+        return;
+    }
+    const foreign = revfixForeignStudents(revfixParseStudentIds());
+    if (foreign.length) createNotify(`Список ID введён вручную и сохранён. Не из этой комнаты: ${foreign.length} — проверьте перед запуском`, "error");
+}
+
+function revfixForeignStudents(ids) {
+    const own = new Set(revfixState.roomStudents);
+    return ids.filter((id) => !own.has(id));
+}
+
 async function revfixLoadRoom() {
     if (revfixState.running) {
         createNotify("Дождитесь окончания операции", "error");
         return;
     }
-    const button = document.getElementById("revfixLoad");
-    const container = document.getElementById("revfixSlides");
+    const button = tsmById("revfixLoad");
+    const container = tsmById("revfixSlides");
+    const loadId = ++revfixLoadId;
+    revfixState.room = null;
+    revfixState.slides = [];
     let room;
     try {
-        room = parseKidsRoomLink(document.getElementById("revfixRoomLink").value);
+        room = parseKidsRoomLink(tsmById("revfixRoomLink").value);
     } catch (err) {
         container.innerHTML = `<div class="tsm-empty">${escapeHTML(err.message)}</div>`;
+        setBusy(button, false);
+        revfixUpdateControls();
         return;
     }
 
     container.innerHTML = tsmSkeleton(7);
+    revfixUpdateControls();
     setBusy(button, true);
     try {
         const data = await fetchJson(`https://api-${room.subject}.skyeng.ru/api/v2/rooms/${room.hash}`);
+        if (loadId !== revfixLoadId) return;
         const participants = data.participants || [];
         const firstStudent = participants.find((p) => p.role === "student");
         let index = firstStudent ? (data.lessonCards || []).findIndex((c) => String(c.userId) === String(firstStudent.userId)) : -1;
@@ -232,37 +267,43 @@ async function revfixLoadRoom() {
         revfixState.roomStudents = participants.filter((p) => p.role === "student").map((p) => String(p.userId));
         revfixState.slides = [
             ...revfixCollectSlides(data.lessonCards?.[index], "🎓 План урока"),
-            ...revfixCollectSlides(data.homeworkCards?.[index], "💼 План домашки")
-        ];
-        document.getElementById("revfixSubject").textContent = room.subject;
+            ...revfixCollectSlides(planForStudent(data.homeworkCards, firstStudent?.userId) || data.homeworkCards?.[index], "💼 План домашки")
+        ].map((slide, i) => ({ ...slide, key: String(i) }));
+        tsmById("revfixSubject").textContent = room.subject;
 
-        const studentsField = document.getElementById("revfixStudents");
-        if (!studentsField.value.trim() && revfixState.roomStudents.length) {
-            studentsField.value = revfixState.roomStudents.join("\n");
-        }
+        revfixSyncStudents();
         revfixRenderSlides();
     } catch (err) {
+        if (loadId !== revfixLoadId) return;
         console.error("[TSM Масс-фикс]", err);
         revfixState.slides = [];
         container.innerHTML = tsmEmptyState("alert", "Не удалось загрузить комнату", `Проверьте ссылку и авторизацию (${err.message})`, tsmRetryButton());
         container.querySelector(".tsm-empty-retry")?.addEventListener("click", revfixLoadRoom);
         revfixUpdateControls();
     } finally {
-        setBusy(button, false);
+        if (loadId === revfixLoadId) setBusy(button, false);
     }
 }
 
 /* ---------- Запросы ---------- */
 
 function revfixApi(path) {
-    return `https://api-${revfixState.room.subject}.skyeng.ru${path}`;
+    return `https://api-${revfixState.runRoom.subject}.skyeng.ru${path}`;
+}
+
+/* Сервер ответил «слишком много запросов» — ждём и повторяем один раз */
+async function revfixFetch(url, options) {
+    const res = await fetch(url, options);
+    if (res.status !== 429) return res;
+    await revfixSleep(1500);
+    return fetch(url, options);
 }
 
 /* Обновление ревизии слайда у ученика (ответы сохраняются) */
 async function revfixLoadStep(studentId, slide) {
     const payload = { studentId: Number(studentId), stepUuid: slide.stepUuid, last: true };
     if (slide.variantId) payload.variantId = slide.variantId;
-    const res = await fetch(revfixApi("/api/teacher-cabinet/v1/step-store/load-step"), {
+    const res = await revfixFetch(revfixApi("/api/teacher-cabinet/v1/step-store/load-step"), {
         method: "POST",
         credentials: "include",
         headers: { "content-type": "application/json" },
@@ -276,7 +317,7 @@ async function revfixLoadStep(studentId, slide) {
 
 /* ContentGroupID слайда: id из student-cabinet load-step по stepUuid (общий для всех учеников) */
 async function revfixResolveContentGroupId(slide) {
-    const res = await fetch(revfixApi("/api/student-cabinet/v1/step-store/load-step"), {
+    const res = await revfixFetch(revfixApi("/api/student-cabinet/v1/step-store/load-step"), {
         method: "POST",
         mode: "cors",
         credentials: "include",
@@ -291,11 +332,11 @@ async function revfixResolveContentGroupId(slide) {
 
 /* Удаление сохранённых ответов ученика на слайде */
 async function revfixDeleteBlocks(studentId, contentGroupId) {
-    const res = await fetch(revfixApi("/api/v1/store-blocks/delete"), {
+    const res = await revfixFetch(revfixApi("/api/v1/store-blocks/delete"), {
         method: "POST",
         credentials: "include",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId: Number(studentId), contentGroupId, roomHash: revfixState.room.hash })
+        body: JSON.stringify({ userId: Number(studentId), contentGroupId, roomHash: revfixState.runRoom.hash })
     });
     return { status: res.status, ok: res.ok, error: res.ok ? "" : `HTTP ${res.status}` };
 }
@@ -304,16 +345,16 @@ async function revfixDeleteBlocks(studentId, contentGroupId) {
 
 function revfixSetProgress(done, total, failed, label) {
     const percent = total ? Math.round((done / total) * 100) : 0;
-    const bar = document.getElementById("revfixProgressBar");
+    const bar = tsmById("revfixProgressBar");
     bar.style.width = `${percent}%`;
     const tone = revfixState.ops.delete ? "bad" : "";
     bar.dataset.tone = failed ? "warn" : (done === total && total ? "ok" : tone);
-    document.getElementById("revfixProgressLabel").textContent =
+    tsmById("revfixProgressLabel").textContent =
         label || `${done} / ${total}${failed ? ` — ошибок: ${failed}` : ""}`;
 }
 
-function revfixOpCell(op, kind) {
-    if (!op) return '<span class="tsm-text-xs">—</span>';
+function revfixOpCell(op, kind, incomplete = false) {
+    if (!op) return incomplete ? '<span class="tsm-fix-err">не выполнено</span>' : '<span class="tsm-text-xs">—</span>';
     if (op.ok) return kind === "load"
         ? `<span class="tsm-fix-ok">${escapeHTML(op.id)}</span>`
         : '<span class="tsm-fix-ok">сброшены</span>';
@@ -321,11 +362,21 @@ function revfixOpCell(op, kind) {
 }
 
 function revfixRowFailed(r) {
-    return (r.load && !r.load.ok) || (r.del && !r.del.ok);
+    return Boolean(r.incomplete || (r.load && !r.load.ok) || (r.del && !r.del.ok));
+}
+
+/* Во время работы таблица обновляется не чаще 3 раз в секунду, а не после каждой пары */
+let revfixRenderTimer = null;
+function revfixScheduleResults() {
+    if (revfixRenderTimer) return;
+    revfixRenderTimer = setTimeout(revfixRenderResults, 300);
 }
 
 function revfixRenderResults() {
-    const box = document.getElementById("revfixResults");
+    clearTimeout(revfixRenderTimer);
+    revfixRenderTimer = null;
+    const scrollTop = tsmQuery("#revfixResults .tsm-fix-results-table")?.scrollTop || 0;
+    const box = tsmById("revfixResults");
     const results = revfixState.results.filter(Boolean);
     if (!results.length) {
         box.innerHTML = "";
@@ -340,7 +391,7 @@ function revfixRenderResults() {
         <td>${escapeHTML(r.studentId)}</td>
         <td class="tsm-fix-cell-name" title="${escapeHTML(r.slide.stepUuid)}">${escapeHTML(r.slide.name)}</td>
         ${ops.load ? `<td>${revfixOpCell(r.load, "load")}</td>` : ""}
-        ${ops.delete ? `<td>${revfixOpCell(r.del, "delete")}</td>` : ""}
+        ${ops.delete ? `<td>${revfixOpCell(r.del, "delete", r.incomplete)}</td>` : ""}
     </tr>`).join("");
 
     box.innerHTML = `<div class="tsm-fix-results-head">
@@ -358,32 +409,37 @@ function revfixRenderResults() {
                 <tbody>${rows}</tbody>
             </table>
         </div>`;
+    tsmQuery("#revfixResults .tsm-fix-results-table").scrollTop = scrollTop;
 }
 
 /* ---------- Запуск ---------- */
 
+const revfixCgKey = (slide) => `${slide.stepUuid}|${slide.variantId}`;
 const revfixSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function revfixRun(pairs, ops) {
+/* rowIndex у пары — строка прежнего отчёта, которую обновляет «Повторить ошибки» */
+async function revfixRun(pairs, ops, room = revfixState.room) {
+    const isRetry = pairs.some((p) => p.rowIndex != null);
+    revfixState.runRoom = room;
     revfixState.running = true;
     revfixState.stopRequested = false;
     revfixState.ops = ops;
-    revfixState.results = new Array(pairs.length);
-    document.getElementById("revfixProgressBox").classList.remove("tsm-hidden");
-    document.getElementById("revfixProgressWrap").classList.add("is-running");
+    if (!isRetry) revfixState.results = new Array(pairs.length);
+    tsmById("revfixProgressBox").classList.remove("tsm-hidden");
+    tsmById("revfixProgressWrap").classList.add("is-running");
     revfixUpdateControls();
 
     /* 1. Для сброса ответов сначала получаем contentGroupId каждого слайда (один раз на слайд) */
     const cgIds = new Map();
     const cgErrors = new Map();
     if (ops.delete) {
-        const slides = [...new Map(pairs.map((p) => [p.slide.stepUuid, p.slide])).values()];
+        const slides = [...new Map(pairs.map((p) => [revfixCgKey(p.slide), p.slide])).values()];
         for (let i = 0; i < slides.length && !revfixState.stopRequested; i++) {
             revfixSetProgress(0, pairs.length, 0, `Получаем contentGroupId: ${i + 1} / ${slides.length}`);
             try {
-                cgIds.set(slides[i].stepUuid, await revfixResolveContentGroupId(slides[i]));
+                cgIds.set(revfixCgKey(slides[i]), await revfixResolveContentGroupId(slides[i]));
             } catch (err) {
-                cgErrors.set(slides[i].stepUuid, `contentGroupId: ${err.message}`);
+                cgErrors.set(revfixCgKey(slides[i]), `contentGroupId: ${err.message}`);
             }
             await revfixSleep(REVFIX_DELAY_MS);
         }
@@ -398,7 +454,7 @@ async function revfixRun(pairs, ops) {
     const workers = Array.from({ length: Math.min(CONCURRENCY, pairs.length) }, async () => {
         while (nextIndex < pairs.length && !revfixState.stopRequested) {
             const currentIndex = nextIndex++;
-            const { studentId, slide } = pairs[currentIndex];
+            const { studentId, slide, rowIndex } = pairs[currentIndex];
             const row = { studentId, slide, load: null, del: null };
 
             if (ops.load && !revfixState.stopRequested) {
@@ -411,9 +467,9 @@ async function revfixRun(pairs, ops) {
             }
 
             if (ops.delete && !revfixState.stopRequested) {
-                const cgId = cgIds.get(slide.stepUuid);
+                const cgId = cgIds.get(revfixCgKey(slide));
                 if (!cgId) {
-                    row.del = { ok: false, error: cgErrors.get(slide.stepUuid) || "нет contentGroupId" };
+                    row.del = { ok: false, error: cgErrors.get(revfixCgKey(slide)) || "нет contentGroupId" };
                 } else {
                     try {
                         row.del = { ...(await revfixDeleteBlocks(studentId, cgId)), cgId };
@@ -423,11 +479,13 @@ async function revfixRun(pairs, ops) {
                 }
             }
 
+            /* Остановили между обновлением и сбросом: пара не завершена, её можно повторить */
+            row.incomplete = ops.delete && !row.del;
             if (revfixRowFailed(row)) failed++;
-            revfixState.results[currentIndex] = row;
+            revfixState.results[rowIndex ?? currentIndex] = row;
             completed++;
             revfixSetProgress(completed, pairs.length, failed);
-            revfixRenderResults();
+            revfixScheduleResults();
             await revfixSleep(REVFIX_DELAY_MS);
         }
     });
@@ -437,7 +495,7 @@ async function revfixRun(pairs, ops) {
 
     const stopped = revfixState.stopRequested;
     revfixState.running = false;
-    document.getElementById("revfixProgressWrap").classList.remove("is-running");
+    tsmById("revfixProgressWrap").classList.remove("is-running");
     revfixUpdateControls();
     revfixRenderResults();
     console.table(revfixState.results.map((r) => ({
@@ -445,21 +503,23 @@ async function revfixRun(pairs, ops) {
         loadStatus: r.load?.status, loadId: r.load?.id, deleteStatus: r.del?.status, contentGroupId: r.del?.cgId
     })));
 
-    const done = revfixState.results.length;
+    const done = completed;
     if (stopped) createNotify(`Остановлено: обработано ${done} из ${pairs.length}`, "error");
     else if (failed) createNotify(`Готово с ошибками: ${failed} из ${done}. Их можно повторить`, "error");
-    else createNotify(ops.delete ? `Готово: ответы сброшены у ${done} пар ученик × слайд` : `Ревизии обновлены: ${done} из ${done}`);
+    else createNotify(ops.delete ? `Готово: ответы сброшены, пар ученик × слайд: ${done}` : `Ревизии обновлены: ${done} из ${done}`);
 }
 
 /* Двухступенчатое подтверждение для сброса ответов: диалог + ввод контрольного слова */
 async function revfixConfirm(slides, students, ops) {
     const total = slides.length * students.length;
+    const foreign = revfixForeignStudents(students);
+    const foreignNote = foreign.length ? `\nНе из этой комнаты: ${foreign.length} (${foreign.slice(0, 3).join(", ")}${foreign.length > 3 ? "…" : ""}).` : "";
     const subject = revfixState.room.subject;
 
     if (!ops.delete) {
         return tsmConfirm({
             title: "Обновить ревизии",
-            message: `Слайдов: ${slides.length}, учеников: ${students.length}, всего запросов: ${total}.\nПредмет: ${subject}.\n\nСлайды перезагрузятся в последней ревизии. Ответы учеников не сбрасываются.`,
+            message: `Слайдов: ${slides.length}, учеников: ${students.length}, всего запросов: ${total}.\nПредмет: ${subject}.${foreignNote}\n\nСлайды перезагрузятся в последней ревизии. Ответы учеников не сбрасываются.`,
             okText: "Обновить ревизии"
         });
     }
@@ -472,7 +532,7 @@ async function revfixConfirm(slides, students, ops) {
 
     const first = await tsmConfirm({
         title: "⚠ Сброс ответов учеников",
-        message: `Будут БЕЗВОЗВРАТНО удалены введённые ответы:\nслайдов — ${slides.length}, учеников — ${students.length}, всего — ${total} пар.\nКомната: ${revfixState.room.hash} (${subject}).\n${ops.load ? "\nПеред сбросом каждому слайду обновится ревизия." : ""}\n\nУбедитесь, что список учеников и слайдов верный.`,
+        message: `Будут БЕЗВОЗВРАТНО удалены введённые ответы:\nслайдов — ${slides.length}, учеников — ${students.length}, всего — ${total} пар.\nКомната: ${revfixState.room.hash} (${subject}).${foreignNote}\n${ops.load ? "\nПеред сбросом каждому слайду обновится ревизия." : ""}\n\nУбедитесь, что список учеников и слайдов верный.`,
         okText: "Продолжить",
         danger: true
     });
@@ -480,7 +540,7 @@ async function revfixConfirm(slides, students, ops) {
 
     const typed = await tsmPrompt({
         title: "Подтвердите сброс",
-        message: `Чтобы удалить ответы у ${students.length} учеников, введите слово ${REVFIX_RESET_WORD}`,
+        message: `Чтобы удалить ответы у ${students.length} ${tsmPlural(students.length, "ученика", "учеников", "учеников")}, введите слово ${REVFIX_RESET_WORD}`,
         placeholder: REVFIX_RESET_WORD,
         okText: "Сбросить ответы",
         danger: true
@@ -503,6 +563,13 @@ async function revfixStart() {
     const ops = revfixSelectedOps();
     if (!revfixState.room || !slides.length || !students.length || (!ops.load && !ops.delete)) return;
 
+    const suspicious = revfixSuspiciousIds(students);
+    if (suspicious.length) {
+        createNotify(`Проверьте список: похоже на опечатку в ID — ${suspicious.slice(0, 3).join(", ")}`, "error");
+        tsmById("revfixStudents").focus();
+        return;
+    }
+
     if (!(await revfixConfirm(slides, students, ops))) return;
 
     const pairs = [];
@@ -512,7 +579,7 @@ async function revfixStart() {
 
 /* ---------- Обработчики ---------- */
 
-const revfixSlidesEl = document.getElementById("revfixSlides");
+const revfixSlidesEl = tsmById("revfixSlides");
 revfixSlidesEl.addEventListener("change", (event) => {
     const toggle = event.target.closest(".tsm-fix-section-toggle input");
     if (toggle) {
@@ -522,25 +589,25 @@ revfixSlidesEl.addEventListener("change", (event) => {
     revfixUpdateControls();
 });
 
-document.getElementById("revfixOpLoad").addEventListener("change", revfixUpdateControls);
-document.getElementById("revfixOpDelete").addEventListener("change", revfixUpdateControls);
-document.getElementById("revfixStudents").addEventListener("input", revfixUpdateControls);
-document.getElementById("revfixRun").onclick = revfixStart;
-document.getElementById("revfixLoad").onclick = revfixLoadRoom;
-document.getElementById("revfixRoomLink").addEventListener("keydown", (e) => { if (e.key === "Enter") revfixLoadRoom(); });
-document.getElementById("RefreshRevisionFix").onclick = () => {
-    document.getElementById("revfixRoomLink").value = document.URL;
+tsmById("revfixOpLoad").addEventListener("change", revfixUpdateControls);
+tsmById("revfixOpDelete").addEventListener("change", revfixUpdateControls);
+tsmById("revfixStudents").addEventListener("input", revfixUpdateControls);
+tsmById("revfixRun").onclick = revfixStart;
+tsmById("revfixLoad").onclick = revfixLoadRoom;
+tsmById("revfixRoomLink").addEventListener("keydown", (e) => { if (e.key === "Enter") revfixLoadRoom(); });
+tsmById("RefreshRevisionFix").onclick = () => {
+    tsmById("revfixRoomLink").value = document.URL;
     revfixLoadRoom();
 };
-document.getElementById("hideRevisionFix").onclick = () => { wintRevisionFix.style.display = "none"; };
-document.getElementById("revfixResults").addEventListener("click", async (event) => {
+tsmById("hideRevisionFix").onclick = () => { wintRevisionFix.style.display = "none"; };
+tsmById("revfixResults").addEventListener("click", async (event) => {
     if (event.target.id === "revfixCopyReport") {
         const lines = ["studentId\tslide\tstepUuid\tloadStatus\trevisionId\tdeleteStatus\tcontentGroupId"]
             .concat(revfixState.results.map((r) => [
                 r.studentId, r.slide.name, r.slide.stepUuid,
                 r.load ? (r.load.ok ? r.load.status : r.load.error) : "",
                 r.load?.id ?? "",
-                r.del ? (r.del.ok ? r.del.status : r.del.error) : "",
+                r.del ? (r.del.ok ? r.del.status : r.del.error) : (r.incomplete ? "не выполнено" : ""),
                 r.del?.cgId ?? ""
             ].join("\t")));
         await copyWithNotify(lines.join("\n"), "Отчёт скопирован — можно вставить в таблицу");
@@ -558,7 +625,7 @@ document.getElementById("revfixResults").addEventListener("click", async (event)
             r.slide.stepUuid,
             r.load ? (r.load.ok ? r.load.status : r.load.error) : "",
             r.load?.id ?? "",
-            r.del ? (r.del.ok ? r.del.status : r.del.error) : "",
+            r.del ? (r.del.ok ? r.del.status : r.del.error) : (r.incomplete ? "не выполнено" : ""),
             r.del?.cgId ?? ""
         ]);
         const csvContent = "\uFEFF" + [headers.map(escapeCsv).join(";")]
@@ -577,24 +644,28 @@ document.getElementById("revfixResults").addEventListener("click", async (event)
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         createNotify("CSV-отчёт скачан");
     } else if (event.target.id === "revfixRetry") {
-        const failedRows = revfixState.results.filter(revfixRowFailed);
+        const failedRows = revfixState.results
+            .map((r, rowIndex) => ({ studentId: r.studentId, slide: r.slide, rowIndex, failed: revfixRowFailed(r) }))
+            .filter((r) => r.failed);
         if (!failedRows.length) return;
         const ops = revfixState.ops;
         const confirmed = await tsmConfirm({
             title: "Повторить ошибки",
-            message: `Повторно выполнить ${failedRows.length} пар ученик × слайд с теми же операциями`
+            message: `Комната: ${revfixState.runRoom.hash} (${revfixState.runRoom.subject}).\nПовторно выполнить с теми же операциями пар ученик × слайд: ${failedRows.length}`
                 + (ops.delete ? ", включая СБРОС ОТВЕТОВ." : ".")
                 + "\nОперации, которые уже прошли успешно, тоже повторятся для этих пар.",
             okText: "Повторить",
             danger: ops.delete
         });
-        if (confirmed) revfixRun(failedRows.map((r) => ({ studentId: r.studentId, slide: r.slide })), ops);
+        if (confirmed) revfixRun(failedRows, ops, revfixState.runRoom);
     }
 });
 
 function OpenRevisionFix() {
     if (!toggleTSMWindow(wintRevisionFix)) return;
-    const input = document.getElementById("revfixRoomLink");
+    const input = tsmById("revfixRoomLink");
+    /* Эта комната уже загружена — сохраняем выбранные слайды и список учеников */
+    if (isSameKidsRoom(document.URL, revfixState.room) && isSameKidsRoom(input.value, revfixState.room)) return;
     if (looksLikeKidsRoom(document.URL) && !revfixState.running) {
         input.value = document.URL;
         revfixLoadRoom();

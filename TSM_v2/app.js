@@ -155,6 +155,14 @@ function updateErrorBadge(tabId, count) {
     chrome.action.setBadgeText({ text, tabId }, () => void chrome.runtime.lastError);
 }
 
+/* Токены и ключи не должны попадать в журнал, консоль и скопированный отчёт */
+const SECRET_PARAM_RE = /([?&#;](?:[^=&#;]*(?:token|secret|passw|signature|jwt|session|auth(?!or))[^=&#;]*|code|key|api_?key|sig)=)[^&#;]*/gi;
+function maskSecrets(url) {
+    return String(url || "")
+        .replace(SECRET_PARAM_RE, "$1***")
+        .replace(/(\/auth\/login-link\/)[^/?#]+/gi, "$1***");
+}
+
 /* Запись идёт через очередь на вкладку: параллельные чтение-запись иначе теряли бы ошибки */
 function recordRequestError(tabId, details) {
     const entry = {
@@ -189,7 +197,8 @@ function recordRequestError(tabId, details) {
     return next;
 }
 
-function handleRequestError(details) {
+function handleRequestError(rawDetails) {
+    const details = { ...rawDetails, url: maskSecrets(rawDetails.url) };
     /* FIX: раньше лог уходил в активную вкладку, а не в ту, где упал запрос */
     if (details.tabId < 0) return;
     recordRequestError(details.tabId, details)
@@ -228,6 +237,11 @@ chrome.webRequest.onErrorOccurred.addListener((details) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
     errorLogQueues.delete(tabId);
     if (chrome.storage.session) chrome.storage.session.remove(errorLogKey(tabId));
+});
+
+/* Клик по иконке расширения открывает меню TSM на странице */
+chrome.action?.onClicked?.addListener((tab) => {
+    if (tab?.id != null) sendMessageToTab(tab.id, { action: "toggleMenu" });
 });
 
 /* ---------- Контекстное меню: конфигурация ---------- */
@@ -415,7 +429,18 @@ const LINK_ACTIONS = {
 
 const MENU_ACTIONS = { ...PAGE_ACTIONS, ...SELECTION_ACTIONS, ...LINK_ACTIONS };
 
+/* В выделение попало несколько ID («9000123, 9000124») — раньше они склеивались в одно число.
+   Один ID с разделителями внутри («123-456», «9 000 123») по-прежнему собирается. */
+function hasSeveralIds(text) {
+    const groups = String(text ?? "").match(/\d+/g) || [];
+    return groups.filter((g) => g.length >= 5).length > 1 || (groups.length > 1 && groups.join("").length > 12);
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (NUMERIC_SELECTION_IDS.includes(info.menuItemId) && hasSeveralIds(info.selectionText)) {
+        notifyTab(tab?.id, "Выделено несколько ID — выделите один и повторите", "error");
+        return;
+    }
     MENU_ACTIONS[info.menuItemId]?.(info, tab);
 });
 
@@ -513,7 +538,20 @@ async function sendToDisasterChannel(tab) {
     }
     try {
         const post = await postToMessenger(`:alert: ${textmsg}`, CHANNEL_DEV);
-        await postToMessenger(DISASTER_MENTIONS, CHANNEL_DEV, post.id);
+        /* Пост уже опубликован: сбой упоминаний не должен выглядеть как «ничего не отправлено» */
+        try {
+            await postToMessenger(DISASTER_MENTIONS, CHANNEL_DEV, post.id);
+        } catch (firstError) {
+            console.warn("[TSM] Упоминания в #dev-disaster не добавлены, повторяем:", firstError);
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            try {
+                await postToMessenger(DISASTER_MENTIONS, CHANNEL_DEV, post.id);
+            } catch (error) {
+                console.error("[TSM] Упоминания в #dev-disaster не добавлены:", error);
+                notifyTab(target.id, "Пост в #dev-disaster опубликован, но упоминания команд не добавились. Не отправляйте его повторно — допишите упоминания в тред", "error");
+                return;
+            }
+        }
         notifyTab(target.id, "🆘 Сообщение отправлено в #dev-disaster");
     } catch (error) {
         console.error("[TSM] Ошибка отправки в #dev-disaster:", error);
@@ -554,22 +592,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
-    if (request.name === "Ctxt" && request.question === "sendResponse") {
-        if (!isAllowedUrl(request.addr)) {
-            sendResponse({ error: "Адрес не входит в белый список TSM" });
-            return false;
-        }
-        (async () => {
-            try {
-                const response = await fetch(request.addr, request.options);
-                sendResponse({ answer: await readResponseTextBounded(response), respName: request.respName });
-            } catch (err) {
-                sendResponse({ error: err.message });
-            }
-        })();
-        return true;
-    }
-
     if (request.action === "tsmGetErrorLog") {
         const tabId = sender.tab.id;
         (errorLogQueues.get(tabId) || Promise.resolve())
@@ -601,7 +623,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     throw new Error(`HTTP ${response.status}${response.statusText ? " " + response.statusText : ""} — проверьте авторизацию и повторите`);
                 }
                 const fetchAnswer = await readResponseTextBounded(response);
-                sendResponse({ success: true, fetchAnswer });
+                sendResponse({ success: true, fetchAnswer, finalUrl: response.url, redirected: response.redirected });
             } catch (error) {
                 sendResponse({ success: false, error: error.message });
             }

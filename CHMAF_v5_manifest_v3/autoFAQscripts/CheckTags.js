@@ -87,21 +87,16 @@
         return null;
     }
 
-    function waitForOpSection() {
-        return new Promise(resolve => {
-            const check = setInterval(() => {
-                const doc = getActiveIframeDoc();
-                if (!doc) return;
-
-                const sectionKey = doc.querySelector('span[id^="mantine-"][id$="-target"]');
-                if (!sectionKey) return;
-
-                if (sectionKey.textContent.split('-')[0] === "ТП") {
-                    clearInterval(check);
-                    resolve(true);
-                }
-            }, 300);
-        });
+    // Отдел определяет whoAmI() (content.js) — он проверяет все подписи, а не первую попавшуюся.
+    // true — ТП, для него и работает модуль; для остальных отделов ожидание сразу заканчивается.
+    async function waitForOpSection() {
+        for (;;) {
+            if (window.cleanupRegistry?.signal?.aborted) return false;
+            try { if (location.pathname !== '/login') await window.whoAmI?.(); } catch (e) { /* повторим */ }
+            const section = getOpSection();
+            if (section) return section === 'ТП';
+            await new Promise(r => setTimeout(r, 1000));
+        }
     }
 
     function loadPinned() {
@@ -518,7 +513,7 @@
 
     // === ТОЧКА ВХОДА ===
     (async function startWhenReady() {
-        await waitForOpSection();
+        if (!(await waitForOpSection())) return;
         loadPinned();
         setupSPA();
         initTagChecker();

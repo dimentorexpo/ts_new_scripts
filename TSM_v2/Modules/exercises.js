@@ -119,6 +119,24 @@ function parseKidsRoomLink(raw) {
     return { subject, hash, isTest };
 }
 
+/* Ссылка ведёт на уже загруженную комнату — повторно грузить её при открытии окна не нужно */
+function isSameKidsRoom(link, room) {
+    if (!room) return false;
+    try {
+        const parsed = parseKidsRoomLink(link);
+        return parsed.subject === room.subject && parsed.hash === room.hash;
+    } catch { return false; }
+}
+
+/* План нужного ученика. Порядок учеников в lessonCards и homeworkCards может не совпадать,
+   поэтому ищем по userId; номер строки — запасной вариант, если API не вернул userId. */
+function planForStudent(blocks, userId, fallbackIndex = -1) {
+    const list = Array.isArray(blocks) ? blocks : [];
+    const own = list.find((block) => block?.userId != null && String(block.userId) === String(userId));
+    if (own) return own;
+    return list.some((block) => block?.userId != null) ? null : list[fallbackIndex] ?? null;
+}
+
 function looksLikeKidsRoom(link) {
     try { parseKidsRoomLink(link); return true; } catch { return false; }
 }
@@ -191,7 +209,7 @@ function bindExerciseContainer(container, actions) {
 }
 
 function setChip(elementId, label, value, copyable = true) {
-    const el = document.getElementById(elementId);
+    const el = tsmById(elementId);
     if (!el) return;
     if (value == null || value === "") {
         el.classList.add("tsm-hidden");
@@ -204,8 +222,8 @@ function setChip(elementId, label, value, copyable = true) {
 }
 
 function renderIdentity(suffix, student, teacher, extra = {}, students = [], onSelectStudent = null) {
-    const nameChip = document.getElementById(`studname${suffix}`);
-    const select = document.getElementById(`studselect${suffix}`);
+    const nameChip = tsmById(`studname${suffix}`);
+    const select = tsmById(`studselect${suffix}`);
 
     if (students && students.length > 1) {
         nameChip?.classList.add("tsm-hidden");
@@ -249,10 +267,11 @@ async function fetchJson(url, options = {}) {
 
 const smartroomState = { data: null, room: null, selectedStudentId: null };
 
-const hideNullCardsCheckbox = document.getElementById("hideNullCards");
-hideNullCardsCheckbox.checked = localStorage.getItem("Nullcards") !== "0";
+const hideNullCardsCheckbox = tsmById("hideNullCards");
+hideNullCardsCheckbox.checked = tsmGetSetting("Nullcards") !== "0";
+tsmSettingsReady.then(() => { hideNullCardsCheckbox.checked = tsmGetSetting("Nullcards") !== "0"; });
 hideNullCardsCheckbox.addEventListener("change", function () {
-    localStorage.setItem("Nullcards", this.checked ? "1" : "0");
+    tsmSetSetting("Nullcards", this.checked ? "1" : "0");
     /* Перерисовываем из уже загруженных данных — без повторного запроса */
     if (smartroomState.data) renderSmartroom();
 });
@@ -285,7 +304,7 @@ async function ResetStepProgress(apiName, userId, stepId, roomHash) {
 
 function smartroomCategoryHTML(title, block, subject, isHomework) {
     if (!block) return "";
-    const hideEmpty = localStorage.getItem("Nullcards") !== "0";
+    const hideEmpty = tsmGetSetting("Nullcards") !== "0";
     let rows = "";
 
     (block.themes || []).forEach((theme) => {
@@ -328,56 +347,68 @@ function smartroomCategoryHTML(title, block, subject, isHomework) {
 
 function renderSmartroom() {
     const { data, room } = smartroomState;
-    const container = document.getElementById("exercisebarskysmart");
+    const container = tsmById("exercisebarskysmart");
     const { students, teacher } = splitParticipants(data.participants);
     const activeStudent = students.find((s) => String(s.userId) === String(smartroomState.selectedStudentId)) || students[0] || null;
     if (activeStudent) smartroomState.selectedStudentId = String(activeStudent.userId);
 
-    const index = activeStudent ? (data.lessonCards || []).findIndex((c) => String(c.userId) === String(activeStudent.userId)) : -1;
+    const studentIndex = students.indexOf(activeStudent);
+    const lesson = activeStudent ? planForStudent(data.lessonCards, activeStudent.userId, studentIndex) : null;
+    const homework = activeStudent ? planForStudent(data.homeworkCards, activeStudent.userId, studentIndex) : null;
 
     renderIdentity("", activeStudent, teacher, {}, students, (newStudentId) => {
         smartroomState.selectedStudentId = newStudentId;
         renderSmartroom();
     });
-    document.getElementById("identityKids").classList.remove("tsm-hidden");
+    tsmById("identityKids").classList.remove("tsm-hidden");
 
-    if (index < 0) {
+    if (!lesson && !homework) {
         container.innerHTML = tsmEmptyState("monitor", "В комнате не найден план ученика");
         return;
     }
     container.innerHTML =
-        smartroomCategoryHTML("🎓 План урока", data.lessonCards?.[index], room.subject, false) +
-        smartroomCategoryHTML("💼 План домашки", data.homeworkCards?.[index], room.subject, true);
+        smartroomCategoryHTML("🎓 План урока", lesson, room.subject, false) +
+        smartroomCategoryHTML("💼 План домашки", homework, room.subject, true);
 }
 
+/* Номер загрузки: ответ на устаревший запрос отбрасывается, показывается последняя комната */
+let smartroomLoadId = 0;
+
 async function loadSmartroom() {
-    const button = document.getElementById("getroomdatakids");
-    const container = document.getElementById("exercisebarskysmart");
+    const loadId = ++smartroomLoadId;
+    const button = tsmById("getroomdatakids");
+    const container = tsmById("exercisebarskysmart");
     let room;
     try {
-        room = parseKidsRoomLink(document.getElementById("roomhashhwkids").value);
+        room = parseKidsRoomLink(tsmById("roomhashhwkids").value);
     } catch (err) {
         container.innerHTML = `<div class="tsm-empty">${escapeHTML(err.message)}</div>`;
+        setBusy(button, false);
         return;
     }
 
     container.innerHTML = tsmSkeleton(6);
     setBusy(button, true);
     try {
-        smartroomState.data = await fetchJson(`https://api-${room.subject}.skyeng.ru/api/v2/rooms/${room.hash}`);
+        const data = await fetchJson(`https://api-${room.subject}.skyeng.ru/api/v2/rooms/${room.hash}`);
+        if (loadId !== smartroomLoadId) return;
+        smartroomState.data = data;
         smartroomState.room = room;
         smartroomState.selectedStudentId = null;
         renderSmartroom();
     } catch (err) {
+        if (loadId !== smartroomLoadId) return;
         console.error("[TSM Smartroom]", err);
+        smartroomState.data = null;
+        smartroomState.room = null;
         container.innerHTML = tsmEmptyState("alert", "Не удалось загрузить комнату", `Проверьте ссылку и авторизацию (${err.message})`, tsmRetryButton());
         container.querySelector(".tsm-empty-retry")?.addEventListener("click", loadSmartroom);
     } finally {
-        setBusy(button, false);
+        if (loadId === smartroomLoadId) setBusy(button, false);
     }
 }
 
-bindExerciseContainer(document.getElementById("exercisebarskysmart"), {
+bindExerciseContainer(tsmById("exercisebarskysmart"), {
     "copy-cms": async (el) => {
         const link = cmsLessonLink(el.dataset.subtype, el.dataset.lessonid, el.dataset.stepid);
         if (await copyWithNotify(link, el.dataset.stepid ? "Ссылка на слайд в CMS скопирована" : "Ссылка на урок в CMS скопирована")) flashButton(el, "✓");
@@ -412,24 +443,25 @@ bindExerciseContainer(document.getElementById("exercisebarskysmart"), {
     }
 });
 
-document.getElementById("getroomdatakids").onclick = loadSmartroom;
-document.getElementById("roomhashhwkids").addEventListener("keydown", (e) => { if (e.key === "Enter") loadSmartroom(); });
-document.getElementById("RefreshInfoExerciseKids").onclick = () => {
-    document.getElementById("roomhashhwkids").value = document.URL;
+tsmById("getroomdatakids").onclick = loadSmartroom;
+tsmById("roomhashhwkids").addEventListener("keydown", (e) => { if (e.key === "Enter") loadSmartroom(); });
+tsmById("RefreshInfoExerciseKids").onclick = () => {
+    tsmById("roomhashhwkids").value = document.URL;
     loadSmartroom();
 };
-document.getElementById("hideExercisesSkysmartMenu").onclick = () => { wintExercSkysmart.style.display = "none"; };
+tsmById("hideExercisesSkysmartMenu").onclick = () => { wintExercSkysmart.style.display = "none"; };
 
 function OpenExercisesSmartroom() {
     if (!toggleTSMWindow(wintExercSkysmart)) return;
     wintExercTTC.style.display = "none";
     wintComplect.style.display = "none";
-    const input = document.getElementById("roomhashhwkids");
+    const input = tsmById("roomhashhwkids");
+    if (isSameKidsRoom(document.URL, smartroomState.room) && isSameKidsRoom(input.value, smartroomState.room)) return;
     if (looksLikeKidsRoom(document.URL)) {
         input.value = document.URL;
         loadSmartroom();
     } else if (!smartroomState.data) {
-        document.getElementById("exercisebarskysmart").innerHTML = EMPTY_ROOM_HINT;
+        tsmById("exercisebarskysmart").innerHTML = EMPTY_ROOM_HINT;
         input.focus();
     }
 }
@@ -442,12 +474,17 @@ function currentTTCHash() {
     return location.host === "ttc.skyeng.ru" ? (document.URL.split("/")[5] || "").split("?")[0] : "";
 }
 
+/* Номер загрузки: ответ на устаревший запрос отбрасывается, показывается последняя комната */
+let ttcLoadId = 0;
+
 async function getTTCData() {
-    const button = document.getElementById("getroomdatattc");
-    const container = document.getElementById("exercisebarttc");
-    const rhash = document.getElementById("roomhashttc").value.trim();
+    const loadId = ++ttcLoadId;
+    const button = tsmById("getroomdatattc");
+    const container = tsmById("exercisebarttc");
+    const rhash = tsmById("roomhashttc").value.trim();
     if (!rhash) {
         container.innerHTML = '<div class="tsm-empty">Откройте курс TTC или введите хеш комнаты</div>';
+        setBusy(button, false);
         return;
     }
 
@@ -461,6 +498,7 @@ async function getTTCData() {
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ roomHash: rhash })
         });
+        if (loadId !== ttcLoadId) return;
         const node = data?.participants?.[0]?.nodes?.[0];
         if (!node) throw new Error("в ответе нет данных урока");
 
@@ -486,30 +524,31 @@ async function getTTCData() {
             <div class="tsm-ttc-header-row"><span>#</span><span>Слайд</span><span>ID</span><span>CMS</span><span>%</span><span>Балл</span></div>
             ${items || tsmEmptyState("layers", "В уроке нет слайдов")}`;
     } catch (err) {
+        if (loadId !== ttcLoadId) return;
         console.error("[TSM TTC]", err);
         container.innerHTML = tsmEmptyState("alert", "Не удалось загрузить курс", err.message, tsmRetryButton());
         container.querySelector(".tsm-empty-retry")?.addEventListener("click", () => getTTCData());
     } finally {
-        setBusy(button, false);
+        if (loadId === ttcLoadId) setBusy(button, false);
     }
 }
 
-bindExerciseContainer(document.getElementById("exercisebarttc"), {
+bindExerciseContainer(tsmById("exercisebarttc"), {
     "copy-ttc": async (el) => {
         if (await copyWithNotify(`https://content-vimbox.skyeng.ru/cms/stepStore/update/stepId/${el.dataset.stepid}`, "Ссылка на слайд в CMS скопирована")) flashButton(el, "✓");
     }
 });
 
-document.getElementById("getroomdatattc").onclick = getTTCData;
-document.getElementById("roomhashttc").addEventListener("keydown", (e) => { if (e.key === "Enter") getTTCData(); });
-document.getElementById("hideExercisesTTCMenu").onclick = () => { wintExercTTC.style.display = "none"; };
-document.getElementById("RefreshInfoExerciseTTC").onclick = () => {
+tsmById("getroomdatattc").onclick = getTTCData;
+tsmById("roomhashttc").addEventListener("keydown", (e) => { if (e.key === "Enter") getTTCData(); });
+tsmById("hideExercisesTTCMenu").onclick = () => { wintExercTTC.style.display = "none"; };
+tsmById("RefreshInfoExerciseTTC").onclick = () => {
     const hash = currentTTCHash();
     if (!hash) {
         createNotify("Текущая страница — не курс TTC. Введите хеш вручную", "error");
         return;
     }
-    document.getElementById("roomhashttc").value = hash;
+    tsmById("roomhashttc").value = hash;
     getTTCData();
 };
 
@@ -518,13 +557,13 @@ function OpenExercisesTTC() {
     wintExercSkysmart.style.display = "none";
     wintComplect.style.display = "none";
     const hash = currentTTCHash();
-    const input = document.getElementById("roomhashttc");
+    const input = tsmById("roomhashttc");
     if (hash) {
         input.value = hash;
         getTTCData();
     } else {
         /* FIX: подсказка раньше записывалась в value поля и уходила в запрос как хеш */
-        document.getElementById("exercisebarttc").innerHTML = tsmEmptyState("layers", "Курс не открыт", "Откройте курс TTC или введите хеш комнаты");
+        tsmById("exercisebarttc").innerHTML = tsmEmptyState("layers", "Курс не открыт", "Откройте курс TTC или введите хеш комнаты");
         input.focus();
     }
 }
@@ -573,47 +612,53 @@ function blockVariantId(block) {
 
 function renderComplect() {
     const { data, room } = complectState;
-    const container = document.getElementById("exercisebarComplect");
+    const container = tsmById("exercisebarComplect");
     const { students, teacher } = splitParticipants(data.participants);
     const activeStudent = students.find((s) => String(s.userId) === String(complectState.selectedStudentId)) || students[0] || null;
     if (activeStudent) complectState.selectedStudentId = String(activeStudent.userId);
 
-    const index = activeStudent ? (data.lessonCards || []).findIndex((c) => String(c.userId) === String(activeStudent.userId)) : -1;
+    const studentIndex = students.indexOf(activeStudent);
+    const lesson = activeStudent ? planForStudent(data.lessonCards, activeStudent.userId, studentIndex) : null;
+    const homework = activeStudent ? planForStudent(data.homeworkCards, activeStudent.userId, studentIndex) : null;
 
     renderIdentity("Complect", activeStudent, teacher, { groupId: data.groupInfo?.externalGroupId }, students, (newStudentId) => {
         complectState.selectedStudentId = newStudentId;
         renderComplect();
     });
-    renderComplectStatus(data.status, blockVariantId(data.homeworkCards?.[index]));
-    document.getElementById("identityComplect").classList.remove("tsm-hidden");
+    renderComplectStatus(data.status, blockVariantId(homework));
+    tsmById("identityComplect").classList.remove("tsm-hidden");
 
     complectState.studentId = String(activeStudent?.userId ?? "");
 
-    if (index < 0) {
+    const diagnostic = activeStudent ? planForStudent(data.diagnosticsCards, activeStudent.userId, studentIndex) : null;
+
+    if (!lesson && !homework && !diagnostic) {
         container.innerHTML = tsmEmptyState("package", "В комнате не найден план ученика");
         return;
     }
 
-    const lesson = data.lessonCards[index];
-    const homework = data.homeworkCards?.[index];
-    const diagnostic = data.diagnosticsCards?.[index];
     const hasDiagnostic = Array.isArray(diagnostic?.themes) && diagnostic.themes.some((t) => (t.cards || []).length > 0);
 
     container.innerHTML =
-        collapsibleHTML("🎓 План урока", lesson?.cardsCount, categoryStatsHTML(lesson) + complectTableHTML(lesson?.themes, room.subject, blockVariantId(lesson))) +
+        (lesson ? collapsibleHTML("🎓 План урока", lesson.cardsCount, categoryStatsHTML(lesson) + complectTableHTML(lesson.themes, room.subject, blockVariantId(lesson))) : "") +
         (homework ? collapsibleHTML("💼 План домашки", homework.cardsCount, categoryStatsHTML(homework) + complectTableHTML(homework.themes, room.subject, blockVariantId(homework))) : "") +
         (hasDiagnostic ? collapsibleHTML("🧪 Diagnostic", diagnostic.cardsCount, categoryStatsHTML(diagnostic) + complectTableHTML(diagnostic.themes, room.subject, "")) : "");
 }
 
+/* Номер загрузки: ответ на устаревший запрос отбрасывается, показывается последняя комната */
+let complectLoadId = 0;
+
 async function loadComplect() {
-    const button = document.getElementById("getroomdataComplect");
-    const container = document.getElementById("exercisebarComplect");
-    const rawLink = document.getElementById("roomhashhwComplect").value.trim();
+    const loadId = ++complectLoadId;
+    const button = tsmById("getroomdataComplect");
+    const container = tsmById("exercisebarComplect");
+    const rawLink = tsmById("roomhashhwComplect").value.trim();
     let room;
     try {
         room = parseKidsRoomLink(rawLink);
     } catch (err) {
         container.innerHTML = `<div class="tsm-empty">${escapeHTML(err.message)}</div>`;
+        setBusy(button, false);
         return;
     }
 
@@ -628,26 +673,30 @@ async function loadComplect() {
             body: room.isTest ? null : JSON.stringify({ roomHash: rawLink })
         });
 
+        if (loadId !== complectLoadId) return;
         complectState.data = data;
         complectState.room = room;
         complectState.selectedStudentId = null;
         renderComplect();
     } catch (err) {
+        if (loadId !== complectLoadId) return;
         console.error("[TSM Комплектации]", err);
+        complectState.data = null;
+        complectState.room = null;
         container.innerHTML = tsmEmptyState("alert", "Не удалось загрузить комнату", `Проверьте ссылку и авторизацию (${err.message})`, tsmRetryButton());
         container.querySelector(".tsm-empty-retry")?.addEventListener("click", loadComplect);
     } finally {
-        setBusy(button, false);
+        if (loadId === complectLoadId) setBusy(button, false);
     }
 }
 
 function renderComplectStatus(status, variantId) {
-    const statusEl = document.getElementById("RoomStatus");
+    const statusEl = tsmById("RoomStatus");
     statusEl.innerHTML = `<span class="tsm-chip-label">статус</span>${escapeHTML(status || "—")}`;
     statusEl.dataset.state = status === "success" ? "ok" : "warn";
 
-    const variantChip = document.getElementById("variantIdComplectChip");
-    const variantValue = document.getElementById("variantIdValue");
+    const variantChip = tsmById("variantIdComplectChip");
+    const variantValue = tsmById("variantIdValue");
     if (variantId) {
         variantValue.textContent = variantId;
         variantChip.classList.remove("tsm-hidden");
@@ -712,7 +761,7 @@ async function resetRevision(el) {
     }
 }
 
-bindExerciseContainer(document.getElementById("exercisebarComplect"), {
+bindExerciseContainer(tsmById("exercisebarComplect"), {
     "copy-cms": async (el) => {
         const link = cmsLessonLink(el.dataset.subtype, el.dataset.lessonid, el.dataset.stepid);
         if (await copyWithNotify(link, el.dataset.stepid ? "Ссылка на слайд в CMS скопирована" : "Ссылка на урок в CMS скопирована")) flashButton(el, "✓");
@@ -727,11 +776,11 @@ bindExerciseContainer(document.getElementById("exercisebarComplect"), {
     "reset-revision": resetRevision
 });
 
-document.getElementById("getroomdataComplect").onclick = loadComplect;
-document.getElementById("roomhashhwComplect").addEventListener("keydown", (e) => { if (e.key === "Enter") loadComplect(); });
-document.getElementById("hideExercisesComplectMenu").onclick = () => { wintComplect.style.display = "none"; };
-document.getElementById("RefreshInfoExerciseComplect").onclick = () => {
-    document.getElementById("roomhashhwComplect").value = document.URL;
+tsmById("getroomdataComplect").onclick = loadComplect;
+tsmById("roomhashhwComplect").addEventListener("keydown", (e) => { if (e.key === "Enter") loadComplect(); });
+tsmById("hideExercisesComplectMenu").onclick = () => { wintComplect.style.display = "none"; };
+tsmById("RefreshInfoExerciseComplect").onclick = () => {
+    tsmById("roomhashhwComplect").value = document.URL;
     loadComplect();
 };
 
@@ -739,13 +788,14 @@ function OpenExercisesComplect() {
     if (!toggleTSMWindow(wintComplect)) return;
     wintExercSkysmart.style.display = "none";
     wintExercTTC.style.display = "none";
-    document.getElementById("AFMS_addMenu").style.display = "none";
-    const input = document.getElementById("roomhashhwComplect");
+    tsmById("AFMS_addMenu").style.display = "none";
+    const input = tsmById("roomhashhwComplect");
+    if (isSameKidsRoom(document.URL, complectState.room) && isSameKidsRoom(input.value, complectState.room)) return;
     if (looksLikeKidsRoom(document.URL)) {
         input.value = document.URL;
         loadComplect();
     } else if (!complectState.room) {
-        document.getElementById("exercisebarComplect").innerHTML = EMPTY_ROOM_HINT;
+        tsmById("exercisebarComplect").innerHTML = EMPTY_ROOM_HINT;
         input.focus();
     }
 }

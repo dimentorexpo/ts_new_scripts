@@ -32,7 +32,7 @@ const win_addMenu = `
             <span class="tsm-menu-icon">${tsmIcon("book")}</span>
             <span class="tsm-menu-text">Словарь</span>
         </button>
-        <button type="button" id="ErrorMonitorMenu" class="tsm-menu-item" title="Ошибки 4xx / 5xx и сетевые сбои этой вкладки с расшифровкой">
+        <button type="button" id="ErrorMonitorMenu" class="tsm-menu-item" title="Ошибки 4xx / 5xx (кроме 400 и 404) и сетевые сбои этой вкладки с расшифровкой">
             <span class="tsm-menu-icon">${tsmIcon("alert")}</span>
             <span class="tsm-menu-text">Монитор ошибок</span>
             <span id="errMonMenuBadge" class="tsm-menu-badge tsm-hidden"></span>
@@ -63,8 +63,8 @@ const wintAddMenu = createTSMWindow("AFMS_addMenu", "winTopAddMenu", "winLeftAdd
 wintAddMenu.className = "tsm-window tsm-window-main";
 
 function showMainMenuSection(sectionId) {
-    document.getElementById("mainmenu").classList.toggle("tsm-hidden", sectionId !== "mainmenu");
-    document.getElementById("exercisesmenu").classList.toggle("tsm-hidden", sectionId !== "exercisesmenu");
+    tsmById("mainmenu").classList.toggle("tsm-hidden", sectionId !== "mainmenu");
+    tsmById("exercisesmenu").classList.toggle("tsm-hidden", sectionId !== "exercisesmenu");
 }
 
 function openMainMenu(x, y) {
@@ -84,18 +84,12 @@ function closeMainMenu() {
     wintAddMenu.style.display = "none";
 }
 
-/* Двойной клик открывает меню в любой точке страницы. Не срабатывает только там, где
-   двойной клик нужен самой странице: внутри окон TSM и в полях ввода.
+/* Двойной клик открывает меню в любой точке страницы, в том числе в полях ввода и на выделенном
+   тексте. Исключение одно — окна самого TSM, чтобы меню не переоткрывалось поверх них.
    Слушатели висят на window в фазе перехвата, поэтому их не глушит stopPropagation
    страницы, а клик по пустому месту вне <body> тоже ловится. */
-const MENU_EDITABLE_SELECTOR = 'input, textarea, select, option, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
-
 window.addEventListener("dblclick", (event) => {
-    const path = event.composedPath();
-    /* composedPath()[0] — настоящая цель внутри shadow DOM (event.target ретаргетится на хост) */
-    if (path.includes(tsmShadowRoot.host)) return;
-    const target = path[0];
-    if (target instanceof Element && (target.isContentEditable || target.closest(MENU_EDITABLE_SELECTOR))) return;
+    if (event.composedPath().includes(tsmShadowRoot.host)) return;
     openMainMenu(event.clientX, event.clientY);
 }, true);
 
@@ -106,34 +100,62 @@ window.addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => {
     if (event.altKey && (event.code === "Numpad0" || event.code === "Digit0")) {
         event.preventDefault();
-        if (wintAddMenu.style.display === "none") openMainMenu();
-        else closeMainMenu();
+        if (wintAddMenu.style.display === "none") {
+            openMainMenu();
+            focusMenuItem(0);
+        } else closeMainMenu();
     }
 });
 
-document.getElementById("hidemainmenu").onclick = closeMainMenu;
-document.getElementById("openexercisesmenu").onclick = () => showMainMenuSection("exercisesmenu");
-document.getElementById("backmainmenufromexercises").onclick = () => showMainMenuSection("mainmenu");
+/* Клавиатура: Alt+0 ставит фокус на первый пункт, дальше — стрелки, Home и End */
+function visibleMenuItems() {
+    return Array.from(wintAddMenu.querySelectorAll(".tsm-menu:not(.tsm-hidden) button"));
+}
+
+function focusMenuItem(index) {
+    const items = visibleMenuItems();
+    if (items.length) items[(index + items.length) % items.length].focus();
+}
+
+wintAddMenu.addEventListener("keydown", (event) => {
+    const index = visibleMenuItems().indexOf(tsmShadowRoot.activeElement);
+    const next = { ArrowDown: index + 1, ArrowUp: index < 0 ? -1 : index - 1, Home: 0, End: -1 }[event.key];
+    if (next === undefined || event.altKey) return;
+    event.preventDefault();
+    focusMenuItem(next);
+});
+
+tsmById("hidemainmenu").onclick = closeMainMenu;
+tsmById("openexercisesmenu").onclick = (event) => {
+    showMainMenuSection("exercisesmenu");
+    if (event.detail === 0) focusMenuItem(1);
+};
+tsmById("backmainmenufromexercises").onclick = (event) => {
+    showMainMenuSection("mainmenu");
+    if (event.detail === 0) focusMenuItem(0);
+};
 
 /* Обработчики из других модулей привязываем лениво: main.js грузится первым,
    и функции модулей объявляются позже. Если модуль не загрузился (упал при
    выполнении), клик не бросает ReferenceError, а показывает подсказку. */
 function safeMenuCall(fnName) {
     return () => {
+        /* Инструмент выбран — меню больше не нужно и не должно торчать из-под окна */
+        closeMainMenu();
         if (typeof window[fnName] === "function") window[fnName]();
         else createNotify(`Модуль «${fnName}» не загрузился — обновите страницу (F5)`, "error");
     };
 }
 
-document.getElementById("openchataddmenu").onclick = safeMenuCall("OpenAddChatMenu");
-document.getElementById("openlesinfomenu").onclick = safeMenuCall("OpenLessonInfoMenu");
-document.getElementById("openstudentsmenu").onclick = safeMenuCall("OpenStudentsMenu");
-document.getElementById("VocabularyMenu").onclick = safeMenuCall("OpenVocabularyMenu");
-document.getElementById("ErrorMonitorMenu").onclick = safeMenuCall("OpenErrorMonitor");
-document.getElementById("exercisekysmart").onclick = safeMenuCall("OpenExercisesSmartroom");
-document.getElementById("exercisesttc").onclick = safeMenuCall("OpenExercisesTTC");
-document.getElementById("exercisesComplect").onclick = safeMenuCall("OpenExercisesComplect");
-document.getElementById("exercisesRevisionFix").onclick = safeMenuCall("OpenRevisionFix");
+tsmById("openchataddmenu").onclick = safeMenuCall("OpenAddChatMenu");
+tsmById("openlesinfomenu").onclick = safeMenuCall("OpenLessonInfoMenu");
+tsmById("openstudentsmenu").onclick = safeMenuCall("OpenStudentsMenu");
+tsmById("VocabularyMenu").onclick = safeMenuCall("OpenVocabularyMenu");
+tsmById("ErrorMonitorMenu").onclick = safeMenuCall("OpenErrorMonitor");
+tsmById("exercisekysmart").onclick = safeMenuCall("OpenExercisesSmartroom");
+tsmById("exercisesttc").onclick = safeMenuCall("OpenExercisesTTC");
+tsmById("exercisesComplect").onclick = safeMenuCall("OpenExercisesComplect");
+tsmById("exercisesRevisionFix").onclick = safeMenuCall("OpenRevisionFix");
 
 /* ID текущего пользователя (кэшируется на время жизни страницы) */
 let tsmUserIdPromise = null;
