@@ -15,7 +15,6 @@ const CONFIGSTAT = {
     PRIORITY_KBS: [120181, 121381],
     SLA_THRESHOLD_MINUTES: 25,
     ART_THRESHOLD_SECONDS: 120,
-    AFRT_THRESHOLD_SECONDS: 60,
     PAGE_LIMIT: 100,
     // Сколько чатов загружаем одновременно. Раньше — строго по одному.
     CONCURRENCY: 6
@@ -657,6 +656,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
     let totalGroupClosedChatsForAHT = 0;
 
     let massivchikUntarget = new Set(), massivchikTarget = new Set(), massivchikQueue = new Set();
+    const afrtTransferred = new Set(); // переведены до первого ответа — в AFRT не входят
 
     const legacyCells = {
         chtclosed: document.getElementsByName('chtclosed'),
@@ -779,41 +779,26 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                 if (!fres) return;
 
                 const messages = fres.messages || [];
-                const lastMsg = messages[messages.length - 1];
 
-                if (lastMsg?.tpe === "Question") {
-                    const firstMessageTime = lastMsg.ts;
-                    let groupFoundIndex = -1;
+                // AFRT: правило общее с Grabber — chmafCalcAfrt() в utils.js.
+                // Перевод до первого ответа (в ТП из другой группы или из ТП в КЦ / Prem / Sales) не считаем никому.
+                const { afrt, seconds, reason } = chmafCalcAfrt(messages);
 
-                    for (let z = messages.length - 1; z >= 0; z--) {
-                        if (messages[z].payload?.prevGroup === undefined && messages[z].payload?.group === CONFIGSTAT.TARGET_GROUP_ID) {
-                            groupFoundIndex = z; break;
-                        }
+                if (afrt === 0) {
+                    massivchikUntarget.add(fres.id);
+                    localAFRTUntarget++;
+                    if (!window.afrtUntargetDetails.has(fres.id)) {
+                        window.afrtUntargetDetails.set(fres.id, {
+                            chatId: fres.id,
+                            diffSeconds: Math.round(seconds),
+                            operator: opName
+                        });
                     }
-
-                    if (groupFoundIndex !== -1) {
-                        for (let b = groupFoundIndex; b >= 0; b--) {
-                            const m = messages[b];
-                            if (["AnswerOperatorWithBot", "AnswerOperator"].includes(m.tpe)) {
-                                const diff = (new Date(m.ts) - new Date(firstMessageTime)) / 1000;
-                                if (diff > CONFIGSTAT.AFRT_THRESHOLD_SECONDS) {
-                                    massivchikUntarget.add(fres.id);
-                                    localAFRTUntarget++;
-                                    if (!window.afrtUntargetDetails.has(fres.id)) {
-                                        window.afrtUntargetDetails.set(fres.id, {
-                                            chatId: fres.id,
-                                            diffSeconds: Math.round(diff),
-                                            operator: opName
-                                        });
-                                    }
-                                } else {
-                                    massivchikTarget.add(fres.id);
-                                    localAFRTTarget++;
-                                }
-                                break;
-                            }
-                        }
-                    }
+                } else if (afrt === 1) {
+                    massivchikTarget.add(fres.id);
+                    localAFRTTarget++;
+                } else if (reason === 'transfer-in' || reason === 'transfer-out') {
+                    afrtTransferred.add(fres.id);
                 }
 
                 // 🎯 СТРОГАЯ ПРОВЕРКА ПО ОПЕРАТОРУ (для %АЗ, CSAT, SLA)
@@ -1021,6 +1006,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
             <div class="stat-more-body">
                 <span class="afrt-untarget-popup-btn" style="color:#fca5a5; cursor:pointer; border-bottom:1px dashed #fca5a5; font-weight:700;" title="Нажмите, чтобы посмотреть список чатов вне таргета">🚫 Вне таргета: ${massivchikUntarget.size} 📋</span><br>
                 ✅ В таргете: <b>${massivchikTarget.size}</b><br>
+                ↪️ Не считаем, переведены до первого ответа: <b>${afrtTransferred.size}</b><br>
                 🎯 Можем позволить просрочить:
                 <span style="color:${afrtCalcColor}; font-weight:700">${calcAFRTContainer}</span> чатов${afrtExtra}
             </div>

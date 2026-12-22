@@ -10,6 +10,7 @@
 //   nySnow  — лёгкий снежный шлейф за курсором
 //   nyCount — чип «До Нового года» (клик — конфетти, в полночь 1 января — салют)
 //   nySanta — сани Деда Мороза пролетают раз в 10–15 минут
+//   nyFight — битва снеговиков: раз в 20–30 минут, последние снежки летят в экран (Esc — прекратить)
 //   nyTab   — 🎄 в заголовке и значке вкладки
 // Режим гирлянды (nyGarlandMode) переключается шнурком с шариком по центру гирлянды
 // Главный переключатель nyMaster; nyAuto = 1 — только 1 декабря – 15 января.
@@ -19,7 +20,7 @@
     'use strict';
     if (window.chmafNY) return;
 
-    const KEYS = { ops: 'nyOps', garland: 'nyGarland', win: 'nyWin', menu: 'nyMenu', panel: 'nyPanel', set: 'nySet', snow: 'nySnow', count: 'nyCount', santa: 'nySanta', tab: 'nyTab' };
+    const KEYS = { ops: 'nyOps', garland: 'nyGarland', win: 'nyWin', menu: 'nyMenu', panel: 'nyPanel', set: 'nySet', snow: 'nySnow', count: 'nyCount', santa: 'nySanta', fight: 'nyFight', tab: 'nyTab' };
     const ls = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
     const flag = (k) => ls(k) !== '0'; // по умолчанию включено
 
@@ -467,32 +468,92 @@
     setInterval(tickChip, 1000);
 
     // ── Дед Мороз на санях ──────────────────────────────────────────────────
-    const deer = (cx, nose) => `<g transform="translate(${cx} 0)"><path d="M-11 34q-5-1-4-5" stroke="#fde68a" stroke-width="2" fill="none" stroke-linecap="round"/><ellipse cx="0" cy="36" rx="11" ry="6" fill="#b45309"/><path d="M-6 41v9M-2 41v8M5 41v9M9 41v8" stroke="#78350f" stroke-width="2" stroke-linecap="round"/><path d="M7 32L13 24" stroke="#b45309" stroke-width="4" stroke-linecap="round"/><circle cx="15" cy="23" r="4.6" fill="#b45309"/><circle cx="19" cy="25" r="1.9" fill="${nose}"/><circle cx="16.5" cy="21.8" r=".8" fill="#1e293b"/><path d="M13 19L11 11M11 14L7 12M13.500 19L16 11M16 14L20 12" stroke="#e7c9a0" stroke-width="1.300" fill="none" stroke-linecap="round"/></g>`;
-    const SANTA_SVG = `<svg viewBox="-220 0 400 60" width="400" height="60" aria-hidden="true"><g class="ny-sl">@@BANNER@@<path d="M66 33Q86 29 110 33M110 33Q130 29 150 33" stroke="#fbbf24" stroke-width="1" fill="none"/>${deer(110, '#451a03')}${deer(150, '#ef4444')}<path d="M6 30Q8 46 26 46L58 46Q68 46 68 30L62 33L14 33Z" fill="#dc2626"/><path d="M68 30q4-2 3-7" stroke="#fbbf24" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M2 52Q36 56 70 50q6-2 4-8" stroke="#fbbf24" stroke-width="2.400" fill="none" stroke-linecap="round"/><path d="M20 46v6M50 46v5" stroke="#fbbf24" stroke-width="1.600"/><rect x="6" y="23" width="15" height="11" rx="1" fill="#2563eb"/><rect x="12.3" y="23" width="2.4" height="11" fill="#fbbf24"/><rect x="6" y="27.62" width="15" height="2.2" fill="#fbbf24"/><rect x="20" y="26" width="13" height="8" rx="1" fill="#16a34a"/><rect x="25.3" y="26" width="2.4" height="8" fill="#f8fafc"/><rect x="20" y="29.36" width="13" height="2.2" fill="#f8fafc"/><rect x="9" y="13" width="12" height="10" rx="1" fill="#f59e0b"/><rect x="13.8" y="13" width="2.4" height="10" fill="#dc2626"/><rect x="9" y="17.2" width="12" height="2.2" fill="#dc2626"/><rect x="22" y="18" width="10" height="8" rx="1" fill="#a855f7"/><rect x="25.8" y="18" width="2.4" height="8" fill="#f8fafc"/><rect x="22" y="21.36" width="10" height="2.2" fill="#f8fafc"/><path d="M15 13q-5-6-7-2.5q1.5 3 7 2.5q5.5.5 7-2.5q-2-3.5-7 2.5z" fill="#dc2626"/><path d="M27 18q-5-6-7-2.5q1.5 3 7 2.5q5.5.5 7-2.5q-2-3.5-7 2.5z" fill="#f8fafc"/><path d="M13.5 23q-5-6-7-2.5q1.5 3 7 2.5q5.5.5 7-2.5q-2-3.5-7 2.5z" fill="#fbbf24"/><path d="M34 33q0-12 9-12q9 0 9 12z" fill="#ef4444"/><circle cx="44" cy="16" r="5" fill="#fde0c8"/><path d="M39 17q5 9 10 0z" fill="#f8fafc"/><path d="M38.500 14.500q6-11 13-2z" fill="#dc2626"/><rect x="38" y="13.500" width="12" height="3" rx="1.500" fill="#f8fafc"/><circle cx="52.500" cy="10" r="2.200" fill="#f8fafc"/><path d="M50 26L66 33" stroke="#ef4444" stroke-width="3" stroke-linecap="round"/></g></svg>`;
-    const BANNER_SVG = `<path d="M6 36L-12 26M6 40L-12 44" stroke="#fbbf24" stroke-width="1" fill="none"/><path fill="#c81e1e" stroke="#fbbf24" stroke-width="1.2" stroke-linejoin="round" d="M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z"><animate attributeName="d" dur="1.6s" repeatCount="indefinite" values="M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z;M-12 24C-45 30-75 18-110 24S-170 30-205 24L-205 46C-170 52-140 40-110 46S-45 52-12 46Z;M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z"/></path><g class="ny-bt"><text x="-108" y="39.500" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-weight="700" font-size="12.5" fill="#fff8dc" textLength="168" lengthAdjust="spacingAndGlyphs">@@TXT@@</text></g>`;
-    const santaSvg = () => {
+    const SANTA_DEFS = `<defs>
+        <linearGradient id="stCoat" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5a55"/><stop offset=".55" stop-color="#dc2626"/><stop offset="1" stop-color="#991b1b"/></linearGradient>
+        <linearGradient id="stSled" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e23b3b"/><stop offset="1" stop-color="#8f1414"/></linearGradient>
+        <linearGradient id="stGold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe89a"/><stop offset=".5" stop-color="#fbbf24"/><stop offset="1" stop-color="#c77f0a"/></linearGradient>
+        <radialGradient id="stSkin" cx=".45" cy=".35" r=".8"><stop offset="0" stop-color="#ffe4cf"/><stop offset="1" stop-color="#f2b48d"/></radialGradient>
+        <linearGradient id="stBeard" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#cfdded"/></linearGradient>
+        <radialGradient id="stSack" cx=".4" cy=".3" r=".9"><stop offset="0" stop-color="#b9824e"/><stop offset="1" stop-color="#6b4220"/></radialGradient>
+        <linearGradient id="stDeer" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c98d57"/><stop offset="1" stop-color="#84501f"/></linearGradient>
+        <linearGradient id="stDeerFar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a06c3e"/><stop offset="1" stop-color="#5f3815"/></linearGradient>
+        <radialGradient id="stGlow"><stop offset="0" stop-color="#ff6b6b" stop-opacity=".9"/><stop offset="1" stop-color="#ff2d2d" stop-opacity="0"/></radialGradient>
+    </defs>`;
+
+    /** Олень головой вправо; (0, 0) — середина туловища. n — номер, чтобы бежали не в ногу. */
+    function deer(x, y, n, far, red) {
+        const coat = far ? 'url(#stDeerFar)' : 'url(#stDeer)', leg = far ? '#6a4119' : '#8f5a28', horn = far ? '#c2a67c' : '#ecd3a4';
+        const legs = (px, cls) => `<g class="dl ${cls}" style="transform-origin:${px}px 6px"><path d="M${px} 5 ${px + 2} 17 ${px - 1} 28" stroke="${leg}" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M${px - 1} 27.500v3.500h3.500" stroke="#2b1a0c" stroke-width="3.400" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+        return `<g transform="translate(${x} ${y})"><g class="ny-dr" style="--d:-${(n * 0.17).toFixed(2)}s">
+            ${legs(-11, 'b')}${legs(12, 'a')}
+            <path d="M-18-5q-7-3-8 2 3 3 8 2z" fill="#fff"/>
+            <path d="M-19-1q0-9 12-9.500 9 .5 16-1.500Q15-15 20-27l9 5Q25-9 21 0q-3 8-12 9-8-2-17 0-11 0-11-10z" fill="${coat}"/><path d="M-13 7q10-3 21 1.500-8 2-14 .5-5 0-7-2z" fill="#f3dcc0" opacity=".75"/>
+            ${legs(-14, 'a')}${legs(9, 'b')}
+            <path d="M22-34Q17-41 20-50M19.500-43l-6-4M27-35q-1-8 5-14M28.500-43l-3.500-6M31-47.500l5-1" stroke="${horn}" stroke-width="2.200" fill="none" stroke-linecap="round"/>
+            <path d="M19-31q-7-3-8 1 4 4 9 2z" fill="${coat}"/><path d="M19-27q1-9 10-8.500 6 1 11 6 4 3 2 6-3 3-9 2-6 3-10 1z" fill="${coat}"/><path d="M34-30.500q5 .5 7.500 3.500 1.500 3-1.500 4-5 1-8-1.500 0-4 2-6z" fill="#f3dcc0" opacity=".85"/>
+            <circle cx="29.500" cy="-30.500" r="1.700" fill="#1c1208"/><circle cx="30.100" cy="-31.100" r=".55" fill="#fff"/><path d="M36-24.300q2.500 1 4.200-.8" stroke="#5b3310" stroke-width=".9" fill="none" stroke-linecap="round"/>
+            ${red ? '<circle class="ny-glow" cx="42.500" cy="-28.500" r="11" fill="url(#stGlow)"/><circle cx="42.500" cy="-28.500" r="3.500" fill="#ff2d2d"/><circle cx="41.500" cy="-29.700" r="1.100" fill="#fff" opacity=".85"/>' : '<ellipse cx="42" cy="-28" rx="2.300" ry="1.900" fill="#1c1208"/>'}
+            <path d="M17-21.500 27.500-15.500" stroke="#dc2626" stroke-width="4.600" stroke-linecap="round"/><path d="M17-21.500 27.500-15.500" stroke="#fde68a" stroke-width="1" stroke-dasharray="1.500 2.500"/><circle cx="25" cy="-12.500" r="2.500" fill="url(#stGold)"/>
+            <path d="M-1-10.500Q2 0-1 8.500" stroke="#dc2626" stroke-width="4" fill="none"/><circle cx=".5" cy="-3" r="1.500" fill="url(#stGold)"/><circle cx=".3" cy="3" r="1.500" fill="url(#stGold)"/>
+        </g></g>`;
+    }
+
+    const SANTA_CANE = (x, y, r) => `<g transform="translate(${x} ${y}) rotate(${r})" fill="none" stroke-linecap="round"><path d="M0 14V-6a5 5 0 0 1 10 0v2" stroke="#fff" stroke-width="4"/><path d="M0 14V-6a5 5 0 0 1 10 0v2" stroke="#ef4444" stroke-width="4" stroke-dasharray="3 4.500" stroke-linecap="butt"/></g>`;
+    const SANTA_MAN = `<g transform="translate(2 -11)"><g class="ny-man">
+        <path d="M50 88Q46 56 62 51h22q15 6 13 37z" fill="url(#stCoat)"/><path d="M69 58h8v30h-8z" fill="#fff"/><path d="M48 77q25 7 49 0v6.500q-24 7-49.500 0z" fill="#1f2937"/><rect x="66" y="76.500" width="14" height="9.500" rx="2" fill="none" stroke="url(#stGold)" stroke-width="2.600"/>
+        <circle cx="73" cy="36" r="15.500" fill="url(#stSkin)"/>
+        <ellipse cx="63.500" cy="40" rx="4" ry="2.700" fill="#fb7185" opacity=".7"/><ellipse cx="83" cy="40" rx="4" ry="2.700" fill="#fb7185" opacity=".7"/>
+        <path d="M57 39q-3 19 6 26 5 5 10.500 6 6-1 11-6 8-8 5-26-3 5-7 5-9-4-18 0-4 0-7.500-5z" fill="url(#stBeard)"/><path d="M63 55q2 6 6 8M73 57v9M83 55q-2 6-6 8" stroke="#a9bfd8" stroke-width="1.100" fill="none" stroke-linecap="round" opacity=".8"/>
+        <path d="M66 47.500q7.500 11 15 0-7.500 2.500-15 0z" fill="#8b1e1e"/><path d="M68.500 50.800q5 4 10 0-5-1.200-10 0z" fill="#ff8a8a"/>
+        <path d="M73.500 43.500q-7-3-12 3 6 3.500 12-.3 6 3.800 12 .3-5-6-12-3z" fill="#fff" stroke="#c3d4e6" stroke-width=".7"/>
+        <circle cx="73.500" cy="41" r="3.500" fill="#f29b7a"/><circle cx="72.600" cy="40" r="1.100" fill="#fff" opacity=".6"/>
+        <g class="ny-eyes"><ellipse cx="67" cy="34.500" rx="1.900" ry="2.500" fill="#1c2a44"/><ellipse cx="80" cy="34.500" rx="1.900" ry="2.500" fill="#1c2a44"/><circle cx="67.700" cy="33.600" r=".7" fill="#fff"/><circle cx="80.700" cy="33.600" r=".7" fill="#fff"/></g>
+        <path d="M63 30.500q3.500-3 7-.8M77 29.700q3.500-2.200 7 .8" stroke="#fff" stroke-width="2.600" fill="none" stroke-linecap="round"/>
+        <path d="M57 27Q60 7 76 7q13 1 12 20z" fill="url(#stCoat)"/><path class="ny-tip" d="M76 7Q58 0 48 12q-6 8-5 15 6-3 9-8 6-6 14-6z" fill="url(#stCoat)"/><circle class="ny-tip" cx="44" cy="29" r="5.500" fill="url(#stBeard)"/>
+        <path d="M54 28q1-6 6-5.500 3-3 7-1 5-2.500 9 0 4-2 8 .8 6-.5 6.500 5.200-.5 5-6 4.500-3 2-7 .3-4 1.800-8 0-4 1.600-7.500-.2-7 1-8-4.100z" fill="#fff" stroke="#d3e0ee" stroke-width=".7"/>
+        <g class="ny-wave"><g transform="translate(146 0) scale(-1 1)"><path d="M55 60Q43 52 38 36" stroke="url(#stCoat)" stroke-width="11.500" fill="none" stroke-linecap="round"/><path d="M32.500 34.500 43 31.500" stroke="#fff" stroke-width="6" stroke-linecap="round"/><path d="M32 29q-3-9 1.500-13.500 5-2.500 8 1.500 2 5 .3 10.500zM41 23q5-4 6 0-.5 4-6 5.500z" fill="#16803c"/></g></g>
+    </g></g>`;
+    const SANTA_SLEIGH = `
+        <path d="M-2 121h128q24 0 22-23-2-10-11-7" stroke="url(#stGold)" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M-2 121q-11-1-10-9" stroke="url(#stGold)" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M24 104v16M62 107v13M100 104v16" stroke="url(#stGold)" stroke-width="4.500"/>
+        <path d="M4 56Q2 34 20 30l4-5q4-3 8 0l3 5q16 5 15 27l-6 24H8z" fill="url(#stSack)"/><path d="M19 32q9 4 18 0" stroke="#fbbf24" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M13 48q-3 14 1 26M41 46q3 12-1 24" stroke="#4a2c12" stroke-width="1.300" fill="none" opacity=".55"/>
+        @@STUFF@@@@MAN@@
+        <path d="M-10 54q-9-7-2-13 8-3 10 5 2 18 16 20h72q17 0 25-15 4-9 13-7 8 4 3 12-4 6-6 16-5 32-34 33H26Q-6 104-10 54z" fill="url(#stSled)"/>
+        <path d="M-10 54q-9-7-2-13 8-3 10 5 2 18 16 20h72q17 0 25-15 4-9 13-7 8 4 3 12" stroke="url(#stGold)" stroke-width="3.600" fill="none" stroke-linecap="round"/><path d="M-4 78Q8 98 28 98h60q22-1 27-23" stroke="#fbbf24" stroke-width="1.600" fill="none" opacity=".85"/>
+        <path d="M30 84q8-11 16-2t-6 9q-5-3 0-6M94 84q-8-11-16-2t6 9q5-3 0-6" stroke="url(#stGold)" stroke-width="2.200" fill="none" stroke-linecap="round"/><path d="M62 74l2.300 5.500 5.700.7-4.200 4 1 5.800-4.800-3-4.800 3 1-5.800-4.200-4 5.700-.7z" fill="url(#stGold)"/>
+        <path d="M-1 63q8 7 16 5 6 3 14 0 8 3 16 0 9 3 18 0 8 3 17 0 9 2 15-2 8-4 13-11" stroke="#fff" stroke-width="4.500" fill="none" stroke-linecap="round" opacity=".95"/>`;
+    // Номера: задние пары рисуются раньше передних, дальний олень в паре чуть выше и темнее
+    const SANTA_TEAM = [[186, 73, 1, true], [180, 82, 2], [254, 71, 3, true], [248, 80, 4], [322, 69, 5, true], [316, 78, 6], [388, 74, 7, false, true]];
+    const SANTA_VIEW = { x: -256, y: -10, w: 700, h: 146 };
+    const BANNER_SVG = `<g transform="translate(4 42) scale(1.22)"><path d="M-6 32L-12 26M-6 38L-12 44" stroke="#fbbf24" stroke-width="1" fill="none"/><path fill="#c81e1e" stroke="#fbbf24" stroke-width="1.2" stroke-linejoin="round" d="M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z"><animate attributeName="d" dur="1.6s" repeatCount="indefinite" values="M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z;M-12 24C-45 30-75 18-110 24S-170 30-205 24L-205 46C-170 52-140 40-110 46S-45 52-12 46Z;M-12 24C-45 18-75 30-110 24S-170 18-205 24L-205 46C-170 40-140 52-110 46S-45 40-12 46Z"/></path><g class="ny-bt"><text x="-108" y="39.5" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-weight="700" font-size="12.5" fill="#fff8dc" textLength="168" lengthAdjust="spacingAndGlyphs">@@TXT@@</text></g></g>`;
+    function santaSvg(width) {
         const d = new Date(), y = d.getFullYear();
         const txt = d.getMonth() === 0 ? `С Новым ${y} годом!` : `С наступающим ${y + 1} годом!`;
-        return SANTA_SVG.replace('@@BANNER@@', BANNER_SVG.replace('@@TXT@@', txt));
-    };
+        const stuff = `${SANTA_CANE(9, 34, -18)}${smGift(24, 14, 21, 19, '#2563eb', '#fde68a')}${smGift(4, 44, 22, 21, '#9333ea', '#fff')}${smGift(29, 40, 24, 26, '#16a34a', '#fbbf24')}`;
+        const v = SANTA_VIEW;
+        // Искры за полозьями: звёздная пыль
+        const dust = Array.from({ length: 12 }, (_, i) => `<g class="ny-dust" style="--d:-${(i * 0.19).toFixed(2)}s">${smStar(-14 - (i * 37) % 120, 112 + (i * 23) % 20, 2 + i % 3)}</g>`).join('');
+        return `<svg viewBox="${v.x} ${v.y} ${v.w} ${v.h}" width="${width}" height="${Math.round(width * v.h / v.w)}" aria-hidden="true">${SANTA_DEFS}${dust}
+            <g class="ny-team"><path d="M112 74Q150 62 184 72T252 70T320 68T392 62" stroke="#7f1d1d" stroke-width="2" fill="none"/>${SANTA_TEAM.map((a) => deer(...a)).join('')}<path d="M112 75Q148 88 180 80T248 78T316 76T388 72" stroke="#b91c1c" stroke-width="2.200" fill="none"/></g>
+            <g class="ny-sl">${BANNER_SVG.replace('@@TXT@@', txt)}${SANTA_SLEIGH.replace('@@STUFF@@', stuff).replace('@@MAN@@', SANTA_MAN)}</g></svg>`;
+    }
     let santaEl = null, santaTimer = 0;
     function santa() {
         if (santaEl || document.hidden || reduced) return;
         const W = window.innerWidth, H = window.innerHeight;
+        const width = Math.round(Math.min(660, Math.max(420, W * 0.48))), height = Math.round(width * SANTA_VIEW.h / SANTA_VIEW.w);
         const el = document.createElement('div');
         el.id = 'chmaf-ny-santa';
         el.title = 'Ho-ho-ho!';
-        el.innerHTML = santaSvg();
+        el.innerHTML = santaSvg(width);
         const right = Math.random() < 0.5;            // слева направо или справа налево
-        const lo = 30, hi = Math.max(lo + 40, H - 100);
+        const x0 = right ? -width - 30 : W + 30, x1 = right ? W + 30 : -width - 30;
+        const dx = Math.abs(x1 - x0);
+        const lo = 40, hi = Math.max(lo + 40, H - height - 60);
         const y0 = rnd(lo, hi);
-        let y1 = y0;                                   // 40% — ровный пролёт, иначе по диагонали
-        if (Math.random() > 0.4) {
-            for (let t = 0; t < 8 && Math.abs(y1 - y0) < H * 0.25; t++) y1 = rnd(lo, hi);
-        }
-        const x0 = right ? -430 : W + 20, x1 = right ? W + 20 : -430;
-        const dx = Math.abs(x1 - x0), dy = y1 - y0;
-        const tilt = Math.max(-25, Math.min(25, (right ? 1 : -1) * Math.atan2(dy, dx) * 57.2958));
+        // 40% — ровный пролёт, иначе по диагонали, но полого: упряжка длинная и на крутом курсе встаёт дыбом
+        const slope = Math.random() > 0.4 ? rnd(0.1, 0.2) * (y0 > (lo + hi) / 2 ? -1 : 1) : 0;
+        const y1 = Math.max(lo, Math.min(hi, y0 + slope * dx));
+        const tilt = (right ? 1 : -1) * Math.atan2(y1 - y0, dx) * 57.2958;
         const svg = el.firstElementChild;
         if (!right) {
             svg.style.transform = 'scaleX(-1)';
@@ -508,7 +569,7 @@
         const anim = el.animate(
             [{ transform: `translate(${x0}px, ${y0}px) rotate(${tilt}deg)` },
              { transform: `translate(${x1}px, ${y1}px) rotate(${tilt}deg)` }],
-            { duration: rnd(14000, 22000), easing: 'linear', fill: 'forwards' });
+            { duration: rnd(16000, 23000), easing: 'linear', fill: 'forwards' });
         anim.onfinish = () => { el.remove(); santaEl = null; };
     }
     function scheduleSanta(first) {
@@ -518,21 +579,74 @@
     }
     scheduleSanta(true);
 
-    // ── Бегущий снеговик (с ёлкой или подарком) ─────────────────────────────
-    const SM_SVG = (item) => `<svg viewBox="0 0 84 94" width="84" height="94" aria-hidden="true"><ellipse class="sm-sh" cx="40" cy="90" rx="17" ry="3" fill="#000" opacity=".25"/><g class="sm-hop"><g class="sm-tail"><path d="M30 57q-10 1-15 9q-2 4 2 4q3-6 13-8z" fill="#ef4444"/></g><circle cx="38" cy="72" r="15" fill="#f8fafc" stroke="#cbd5e1" stroke-width=".8"/><circle cx="42" cy="47" r="11.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width=".8"/><rect x="34.5" y="30" width="15" height="9" rx="1" fill="#334155"/><rect x="34.5" y="35" width="15" height="2.2" fill="#ef4444"/><rect x="31.5" y="38" width="21" height="3" rx="1.5" fill="#475569"/><circle cx="46" cy="45" r="1.4" fill="#1e293b"/><path d="M52 48l11 2-11 2z" fill="#f97316"/><path d="M33 56q9 4 18 0l-1 5q-8 3-16 0z" fill="#ef4444"/><circle cx="38" cy="70" r="1.1" fill="#1e293b"/><circle cx="38" cy="75" r="1.1" fill="#1e293b"/><path d="M47 66L58 58M44 69L56 60" stroke="#92400e" stroke-width="2" stroke-linecap="round"/>@@ITEM@@</g></svg>`.replace('@@ITEM@@', item);
-    const SM_TREE = `<rect x="60" y="50" width="4" height="6" fill="#92400e"/><path d="M62 26L72 40H52Z" fill="#16a34a"/><path d="M62 34L74 48H50Z" fill="#15803d"/><path d="M62 40L76 54H48Z" fill="#166534"/><circle cx="58" cy="44" r="1.4" fill="#ef4444"/><circle cx="66" cy="38" r="1.4" fill="#fbbf24"/><circle cx="62" cy="50" r="1.4" fill="#38bdf8"/><path d="M62 18l1.6 3.4 3.7.5-2.7 2.5.7 3.7-3.3-1.8-3.3 1.8.7-3.7-2.7-2.5 3.7-.5z" fill="#fbbf24"/>`;
-    const SM_GIFT = `<rect x="50" y="38" width="26" height="20" rx="2" fill="#dc2626"/><rect x="61" y="38" width="4" height="20" fill="#fbbf24"/><rect x="50" y="46" width="26" height="4" fill="#fbbf24"/><path d="M63 38q-7-9-10-4q2 5 10 4q8 1 10-4q-3-5-10 4z" fill="#fbbf24"/>`;
-    let smEl = null, smTimer = 0;
+    // ── Снеговик ────────────────────────────────────────────────────────────
+    // Один рисунок для пробежки и битвы. Сбоку — .sm-side, лицом к пользователю — .sm-front.
+    // Цвет шарфа и ленты шляпы — переменная --sc. Опорная точка по горизонтали: x = 66.
+    const SM_DEFS = `<defs>
+        <radialGradient id="smSnow" cx=".36" cy=".28" r=".85"><stop offset="0" stop-color="#fff"/><stop offset=".55" stop-color="#eaf2fb"/><stop offset="1" stop-color="#a9c0dc"/></radialGradient>
+        <linearGradient id="smHat" x1="0" x2="1"><stop offset="0" stop-color="#4b5b74"/><stop offset=".45" stop-color="#27344a"/><stop offset="1" stop-color="#0f172a"/></linearGradient>
+        <linearGradient id="smNose" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb25e"/><stop offset="1" stop-color="#e8590c"/></linearGradient>
+        <linearGradient id="smFir" x1="0" x2="1"><stop offset="0" stop-color="#34c76a"/><stop offset="1" stop-color="#0f6b35"/></linearGradient>
+        <linearGradient id="smBoot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8d99ab"/><stop offset="1" stop-color="#4b5768"/></linearGradient>
+    </defs>`;
+    const smStar = (x, y, r) => `<path d="${Array.from({ length: 10 }, (_, i) => {
+        const a = -Math.PI / 2 + i * Math.PI / 5, k = i % 2 ? r * 0.45 : r;
+        return `${i ? 'L' : 'M'}${(x + Math.cos(a) * k).toFixed(1)} ${(y + Math.sin(a) * k).toFixed(1)}`;
+    }).join('')}Z" fill="#ffd84d" stroke="#f59e0b" stroke-width=".6"/>`;
+    const smGift = (x, y, w, h, box, tape) => `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${box}"/><path d="M${x + w * 0.62} ${y}h${w * 0.38 - 2}a2 2 0 0 1 2 2v${h - 4}a2 2 0 0 1-2 2h-${w * 0.38 - 2}z" fill="#000" opacity=".16"/><rect x="${x - 1}" y="${y}" width="${w + 2}" height="${h * 0.24}" rx="1.4" fill="${box}"/><rect x="${x - 1}" y="${y}" width="${w + 2}" height="${h * 0.24}" rx="1.4" fill="#fff" opacity=".2"/><rect x="${x + w / 2 - 2}" y="${y}" width="4" height="${h}" fill="${tape}"/><path d="M${x + w / 2} ${y}c-3-8-11-8-10-3c.6 3 6 3.500 10 3c4 .5 9.400 0 10-3c1-5-7-5-10 3z" fill="${tape}" stroke="#000" stroke-opacity=".15" stroke-width=".6"/></g>`;
+    const smFir = (x, y, k = 1) => `<g transform="translate(${x} ${y}) scale(${k})"><rect x="-3" y="-7" width="6" height="19" rx="1.500" fill="#7c4a24"/>
+        <path d="M0-34 24-5q-6 3.500-12 1.200Q6 1 0-2q-6 3-12-1.800Q-18-1.500-24-5z" fill="url(#smFir)"/><path d="M0-46 19-20q-5 3-9.500.8Q5-15.500 0-18q-5 2.500-9.500-1.200Q-14-17-19-20z" fill="url(#smFir)"/><path d="M0-58 14-34q-3.500 2.600-7 .6Q3.500-30.500 0-32.500q-3.500 2-7-.9Q-10.500-31.400-14-34z" fill="url(#smFir)"/>
+        <path d="M-14-34q3.500 2.600 7 .6l2-3.400zM19-20q-5 3-9.500.8l-1-4.200zM-24-5q6 3.500 12 1.200l1-4.400z" fill="#fff" opacity=".9"/>
+        <path d="M-9-38Q2-30 11-37M-14-25Q0-14 15-24M-18-10Q0 2 19-10" stroke="#fde68a" stroke-width="1.100" fill="none" opacity=".9"/>
+        <g class="sm-lights"><circle cx="-5" cy="-35" r="2" fill="#f43f5e"/><circle cx="6" cy="-27" r="2.200" fill="#38bdf8"/><circle cx="-8" cy="-21" r="2.200" fill="#fbbf24"/><circle cx="11" cy="-13" r="2.400" fill="#f43f5e"/><circle cx="-1" cy="-10" r="2.300" fill="#c084fc"/><circle cx="-14" cy="-8" r="2.300" fill="#38bdf8"/></g>
+        <g class="sm-star">${smStar(0, -60, 6.5)}</g></g>`;
+    const SM_MITT = (x, y, rot) => `<g transform="translate(${x} ${y}) rotate(${rot})"><rect x="-6" y="-4.500" width="4" height="9" rx="1.500" fill="#fff"/><path d="M-3-4.500h5a4.500 4.500 0 0 1 0 9h-5zM-1-4q1-4 4-3.500t1.500 4z" fill="var(--sc)" stroke="#000" stroke-opacity=".15" stroke-width=".6"/></g>`;
+    const SM_SLED = `<g class="sm-sled"><ellipse cx="-86" cy="143" rx="58" ry="4" fill="#000" opacity=".22"/><path d="M-20 116Q4 106 27 86" stroke="#d6a75a" stroke-width="1.600" fill="none"/>
+        ${smFir(-112, 106, 1.05)}${smGift(-104, 80, 34, 34, '#dc2626', '#fbbf24')}${smGift(-68, 90, 27, 24, '#2563eb', '#e0f2fe')}${smGift(-93, 58, 23, 21, '#9333ea', '#fde68a')}${smGift(-64, 71, 19, 18, '#16a34a', '#fff')}
+        <path d="M-134 113h98q10 0 14-9" stroke="#92400e" stroke-width="7" fill="none" stroke-linecap="round"/><path d="M-134 111h98" stroke="#d08a4a" stroke-width="2" stroke-linecap="round"/>
+        <path d="M-118 117v18M-52 117v18" stroke="#b45309" stroke-width="4"/><path d="M-140 138h112q17 0 15-18-1-8-9-6" stroke="#fbbf24" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M-138 136.800h108" stroke="#fff3c4" stroke-width="1.100" stroke-linecap="round"/></g>`;
+    function smArt({ tree = false, gift = false, sled = false } = {}) {
+        return `<svg viewBox="${sled ? '-150 0 300 150' : '0 0 150 150'}" width="${sled ? 280 : 140}" height="140" aria-hidden="true">${SM_DEFS}
+        <ellipse class="sm-sh" cx="66" cy="144" rx="30" ry="4" fill="#000" opacity=".25"/>${sled ? SM_SLED : ''}
+        <g class="sm-hop">
+            <g class="sm-leg a"><path d="M49 124h12v11q9 0 9 5 0 3-3 3H51q-3 0-3-4z" fill="url(#smBoot)"/><rect x="47.500" y="123" width="14.500" height="4" rx="2" fill="#fff"/></g>
+            <g class="sm-leg b"><path d="M70 124h12v11q9 0 9 5 0 3-3 3H72q-3 0-3-4z" fill="url(#smBoot)"/><rect x="68.500" y="123" width="14.500" height="4" rx="2" fill="#fff"/></g>
+            <g class="sm-tail sm-side"><path d="M52 60Q38 58 27 66q-5 4-10 2 0 8 9 8 8 0 15-6 6-4 13-3z" fill="var(--sc)"/><path d="M52 62Q40 64 32 74q-4 5-9 5 2 7 9 5 7-3 11-9 5-6 11-6z" fill="var(--sc)"/><path d="M52 62Q40 64 32 74q-4 5-9 5 2 7 9 5 7-3 11-9 5-6 11-6z" fill="#000" opacity=".2"/></g>
+            <g class="sm-back"><path d="M50 82 30 87M38 85l-4-6" stroke="#8a5a34" stroke-width="3.200" stroke-linecap="round"/>${SM_MITT(28, 87, 165)}</g>
+            <circle cx="66" cy="107" r="27" fill="url(#smSnow)"/><circle cx="66" cy="77" r="20" fill="url(#smSnow)"/>
+            <path d="M46 119q20 13 40 0" stroke="#fff" stroke-width="2" fill="none" opacity=".55" stroke-linecap="round"/>
+            <g class="sm-side" fill="#1f2937"><circle cx="73" cy="77" r="2"/><circle cx="75" cy="97" r="2.300"/><circle cx="76" cy="108" r="2.300"/></g><g class="sm-front" fill="#1f2937"><circle cx="66" cy="79" r="2"/><circle cx="66" cy="97" r="2.300"/><circle cx="66" cy="108" r="2.300"/></g>
+            <circle cx="67" cy="46" r="17.500" fill="url(#smSnow)"/>
+            <g class="sm-side"><path d="M77 42.500a2.800 3.600 0 1 1-5.600 0 2.800 3.600 0 1 1 5.600 0zM66.600 42.500a2.500 3.400 0 1 1-5 0 2.500 3.400 0 1 1 5 0z" fill="#111827"/><circle cx="75.200" cy="41.200" r="1" fill="#fff"/><circle cx="65" cy="41.200" r=".9" fill="#fff"/><path d="M71 37q3-2.500 6-.8M60.500 37q2.500-2 5-.8" stroke="#374151" stroke-width="1.300" fill="none" stroke-linecap="round"/>
+                <ellipse cx="62" cy="50" rx="3.200" ry="2" fill="#fb7185" opacity=".5"/><path d="M78 46.500 98 50.500Q87 53 77 51q-3-2.500 1-4.500z" fill="url(#smNose)"/><path d="M83 48v2.500M88 49v2" stroke="#c2410c" stroke-width=".8"/><path d="M64.500 54q6 5 12 .8" stroke="#1f2937" stroke-width="1.700" fill="none" stroke-linecap="round"/></g>
+            <g class="sm-front"><ellipse cx="60" cy="43" rx="3" ry="3.900" fill="#111827"/><ellipse cx="74" cy="43" rx="3" ry="3.900" fill="#111827"/><circle cx="61" cy="41.500" r="1.100" fill="#fff"/><circle cx="75" cy="41.500" r="1.100" fill="#fff"/><path d="M55.500 38.500l6.500-2M78.500 38.500l-6.500-2" stroke="#374151" stroke-width="1.500" stroke-linecap="round"/><ellipse cx="55.500" cy="50" rx="3.400" ry="2.200" fill="#fb7185" opacity=".55"/><ellipse cx="78.500" cy="50" rx="3.400" ry="2.200" fill="#fb7185" opacity=".55"/><path d="M58.500 53.500q8.500 9 17 0-8.500 3-17 0z" fill="#7f1d1d" stroke="#1f2937" stroke-width="1.200" stroke-linejoin="round"/><circle cx="67" cy="48.500" r="4.200" fill="url(#smNose)"/><circle cx="68" cy="49.300" r="1.700" fill="#ffd0a1"/></g>
+            <path d="M50 58q17 9 34 0l1.500 6.500q-18 9.500-37 0z" fill="var(--sc)"/><path d="M50 58q17 9 34 0l.6 2.600q-17.500 8.600-35.200 0z" fill="#fff" opacity=".22"/><path d="M57 62.500l1 4.500M66 64.500v4.500M75 62.500l-1 4.500" stroke="#fff" stroke-opacity=".55" stroke-width="1.500"/>
+            <g class="sm-front"><path d="M73 64l9 1-1 18-8-1z" fill="var(--sc)"/><path d="M73 78l8.300.6" stroke="#fff" stroke-opacity=".6" stroke-width="1.800"/></g>
+            <g class="sm-cap"><path d="M52.500 31 51 8.500Q51 5 67 5t16 3.500L81.500 31z" fill="url(#smHat)"/><path d="M52 23.500q15 4 30 0l-.4 6.500q-14.600 4-29.200 0z" fill="var(--sc)"/><ellipse cx="67" cy="31.500" rx="23" ry="4.600" fill="url(#smHat)"/><path d="M51.200 9Q53 3 67 3t15.800 6q-3 2.600-6 .8-3 3-6.500.4-4 3-7.500 0-3 2.600-6 .2-3 1.400-5.600-1.400z" fill="#fff"/><path d="M75 26q5-7 9-4-1 5-9 4zM75 26q-1-8-6-7-1 5 6 7z" fill="#22a052"/><circle cx="75" cy="25.500" r="2" fill="#ef4444"/><circle cx="78" cy="27.500" r="1.800" fill="#dc2626"/></g>
+            <g class="sm-snowy" fill="#fff"><path d="M55 70q6-6 11-1 6-1 5 5-3 6-9 3-8 1-7-7z"/><path d="M74 88q5-4 9 0 4 4-1 7-8 2-8-7z"/><path d="M54 24q4-6 9-2 4 4-1 8-7 3-8-6z"/></g>
+            <g class="sm-arm"><path d="M80 80 ${tree ? 116 : gift ? 112 : 103} ${tree ? 73 : gift ? 79 : 71}M94 ${gift ? 79 : 75}l2-7" stroke="#9a673d" stroke-width="3.400" stroke-linecap="round"/>${tree ? smFir(121, 74) : ''}${gift ? smGift(103, 43, 35, 33, '#dc2626', '#fbbf24') : ''}${SM_MITT(tree ? 119 : gift ? 116 : 105, tree ? 73 : gift ? 77 : 70, gift ? -8 : -20)}<circle class="sm-ball" cx="112" cy="63" r="8" fill="url(#smSnow)"/></g>
+        </g></svg>`;
+    }
+    const SM_SCARVES = ['#ef4444', '#2563eb', '#16a34a', '#a855f7', '#f59e0b', '#ec4899'];
+
+    let smEl = null, smTimer = 0, smLast = '';
+    // kind: 'tree' — несёт ёлку, 'gift' — несёт подарок, 'sled' — с ёлкой в руке везёт санки с подарками
     function snowman(kind) {
-        if (smEl || document.hidden || reduced) return;
+        if (smEl || fight || document.hidden || reduced) return;
         const W = window.innerWidth, H = window.innerHeight;
+        const what = kind || pick(['tree', 'gift', 'sled'].filter((k) => k !== smLast)); // подряд не повторяется
+        smLast = what;
+        const sled = what === 'sled';
         const el = document.createElement('div');
         el.id = 'chmaf-ny-snowman';
+        el.className = 'ny-sm run';
         el.title = 'С Новым годом!';
-        el.innerHTML = SM_SVG((kind || pick(['tree', 'gift'])) === 'tree' ? SM_TREE : SM_GIFT);
+        el.style.setProperty('--sc', pick(SM_SCARVES));
+        el.innerHTML = smArt({ tree: what !== 'gift', gift: what === 'gift', sled });
+        const width = sled ? 280 : 140;
         const right = Math.random() < 0.5;
-        const y = Math.max(40, H - rnd(110, 190));      // бежит по нижней части экрана
-        const x0 = right ? -100 : W + 20, x1 = right ? W + 20 : -100;
+        const y = Math.max(40, H - rnd(155, 235));      // бежит по нижней части экрана
+        const x0 = right ? -width - 20 : W + 20, x1 = right ? W + 20 : -width - 20;
         if (!right) el.firstElementChild.style.transform = 'scaleX(-1)';
         el.addEventListener('click', () => {
             const r = el.getBoundingClientRect();
@@ -542,15 +656,249 @@
         smEl = el;
         const anim = el.animate(
             [{ transform: `translate(${x0}px, ${y}px)` }, { transform: `translate(${x1}px, ${y}px)` }],
-            { duration: rnd(9000, 13000), easing: 'linear', fill: 'forwards' });
-        anim.onfinish = () => { el.remove(); smEl = null; };
+            { duration: rnd(11000, 15000), easing: 'linear', fill: 'forwards' });
+        anim.onfinish = () => { el.remove(); if (smEl === el) smEl = null; };
     }
     function scheduleSnowman(first) {
         clearTimeout(smTimer);
         const delay = first ? rnd(60000, 90000) : rnd(480000, 720000);
         smTimer = setTimeout(() => { if (active('santa')) snowman(); scheduleSnowman(false); }, delay);
     }
+
+    // ── Битва снежками ──────────────────────────────────────────────────────
+    // Две команды сбегаются, перекидываются снежками, замечают пользователя, кидают в экран и убегают.
+    // Вся сцена прозрачна для мыши: кликать и печатать можно как обычно. Esc — прекратить.
+    let fight = null, fightTimer = 0;
+
+    /** Клякса снега на «стекле»: рисуется один раз, дальше только сползает и тает. */
+    function makeSplat(R) {
+        const c = document.createElement('canvas'), S = Math.ceil(R * 3.4);
+        c.width = c.height = S;
+        const g = c.getContext('2d'), m = S / 2;
+        const blob = (x, y, r, n, rough) => {
+            const pts = Array.from({ length: n }, (_, i) => {
+                const a = (i + rnd(-0.35, 0.35)) / n * 6.2832, k = r * (1 + (i % 2 ? rnd(-0.1, 1) ** 2 * rough * 1.7 : -rnd(0, rough * 0.45)));
+                return [x + Math.cos(a) * k, y + Math.sin(a) * k];
+            });
+            g.beginPath();
+            pts.forEach((p, i) => {
+                const q = pts[(i + 1) % n], mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+                if (!i) g.moveTo((pts[n - 1][0] + p[0]) / 2, (pts[n - 1][1] + p[1]) / 2);
+                g.quadraticCurveTo(p[0], p[1], mx, my);
+            });
+            g.closePath(); g.fill();
+        };
+        // Голубая тень делает снег видимым и на белом фоне
+        g.shadowColor = 'rgba(40, 90, 150, .5)'; g.shadowBlur = R * 0.16; g.shadowOffsetY = R * 0.05;
+        const fill = g.createRadialGradient(m - R * 0.25, m - R * 0.3, R * 0.1, m, m, R * 1.25);
+        fill.addColorStop(0, '#fff'); fill.addColorStop(0.6, '#eef5fd'); fill.addColorStop(1, '#bfd4ec');
+        g.fillStyle = fill;
+        blob(m, m, R * 0.84, 26, 0.42);
+        blob(m + R * rnd(-0.3, 0.3), m + R * rnd(-0.2, 0.3), R * 0.6, 16, 0.4);
+        for (let i = 0; i < 16; i++) {
+            const a = rnd(0, 6.2832), d = R * rnd(1.1, 1.5);
+            blob(m + Math.cos(a) * d, m + Math.sin(a) * d, R * rnd(0.03, 0.12), 8, 0.2);
+        }
+        g.shadowColor = 'transparent';
+        for (let i = 0; i < 26; i++) { // рыхлые комки: свет сверху, мягкая тень снизу
+            const a = rnd(0, 6.2832), d = R * rnd(0, 0.66), r = R * rnd(0.07, 0.2), x = m + Math.cos(a) * d, y = m + Math.sin(a) * d;
+            const dark = i % 2, s = g.createRadialGradient(x, y, 0, x, y, r);
+            s.addColorStop(0, dark ? 'rgba(148,180,216,.34)' : 'rgba(255,255,255,1)'); s.addColorStop(1, dark ? 'rgba(148,180,216,0)' : 'rgba(255,255,255,0)');
+            g.fillStyle = s; g.beginPath(); g.arc(x, y, r, 0, 6.2832); g.fill();
+        }
+        return c;
+    }
+
+    function stopFight() {
+        if (!fight) return;
+        cancelAnimationFrame(fight.raf);
+        document.removeEventListener('keydown', fight.onKey, true);
+        fight.root.remove();
+        fight = null;
+    }
+
+    function snowballFight() {
+        if (fight || reduced || document.hidden || window.innerWidth < 640) return false;
+        if (smEl) { smEl.remove(); smEl = null; }
+
+        const W = window.innerWidth, H = window.innerHeight, SIZE = 140, AX = 66 / 150 * SIZE;
+        const root = document.createElement('div');
+        root.id = 'chmaf-ny-fight';
+        const cv = document.createElement('canvas');
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        cv.width = W * dpr; cv.height = H * dpr;
+        const g = cv.getContext('2d');
+        g.scale(dpr, dpr);
+
+        const team = W < 1000 ? 2 : 3;
+        const spots = [0.31, 0.2, 0.09];
+        const men = [];
+        for (const side of [1, -1]) {
+            for (let i = 0; i < team; i++) {
+                const el = document.createElement('div');
+                el.className = 'ny-sm run';
+                el.style.setProperty('--sc', side > 0 ? ['#ef4444', '#f97316', '#db2777'][i] : ['#2563eb', '#0d9488', '#7c3aed'][i]);
+                el.style.zIndex = String(3 - i);
+                el.innerHTML = smArt();
+                root.append(el);
+                const share = spots[i] + rnd(-0.015, 0.015);
+                men.push({
+                    el, svg: el.firstElementChild, side, dir: side, kick: 0,
+                    home: side > 0 ? -SIZE - i * 90 : W + SIZE + i * 90,
+                    spot: side > 0 ? W * share : W * (1 - share),
+                    x: 0, y: H - SIZE - 14 - i * 24
+                });
+            }
+        }
+        root.append(cv);
+        document.body.append(root);
+
+        const queue = [], balls = [], puffs = [], splats = [];
+        const at = (time, run) => queue.push({ time, run });
+        const chest = (m) => [m.x, m.y + 78];
+        const hand = (m) => [m.x + m.dir * 40, m.y + 48];
+        const puff = (x, y, n, power) => {
+            for (let i = 0; i < n; i++) puffs.push({ x, y, vx: rnd(-1, 1) * power, vy: rnd(-1.2, 0.4) * power, r: rnd(1.2, 4), age: 0, life: rnd(350, 750) });
+        };
+        const pose = (m, name, ms, now) => {
+            m.el.classList.remove(name); void m.el.offsetWidth; m.el.classList.add(name);
+            at(now + ms, () => m.el.classList.remove(name));
+        };
+
+        // Сценарий, мс от начала
+        const RUN_IN = 2600, LOOK = 9300, SHOOT = 10700, LAUGH = 13300, LEAVE = 14500, END = 17600;
+        men.forEach((m, i) => at(RUN_IN + i * 40, () => m.el.classList.remove('run')));
+
+        let time = 3000, turn = 0;
+        while (time < LOOK - 1100) {
+            const from = pick(men.filter((m) => m.side === (turn % 2 ? -1 : 1)));
+            const to = pick(men.filter((m) => m.side !== from.side));
+            const t = time;
+            at(t, () => pose(from, 'throw', 520, t));
+            at(t + 260, () => {
+                const [x0, y0] = hand(from), miss = Math.random() < 0.18, [cx, cy] = chest(to);
+                balls.push({
+                    x0, y0, x1: miss ? cx - from.dir * rnd(50, 90) : cx, y1: miss ? H - 14 : cy + rnd(-28, 14),
+                    age: 0, life: rnd(560, 720), arc: rnd(70, 150), r0: 8.5, r1: 8.5, spin: rnd(-1, 1),
+                    done(now) {
+                        puff(this.x1, this.y1, miss ? 9 : 18, miss ? 1.6 : 2.6);
+                        if (miss) return;
+                        to.kick = from.dir * 16;
+                        to.el.classList.add('snowy');
+                        pose(to, 'hit', 420, now);
+                    }
+                });
+            });
+            time += rnd(230, 420);
+            turn++;
+        }
+
+        // Заметили пользователя
+        men.forEach((m, i) => {
+            const t = LOOK + i * 110;
+            at(t, () => { m.el.classList.add('front'); m.dir = 1; pose(m, 'spot', 900, t); });
+        });
+        // …и кидают в экран: снежок растёт, будто летит прямо в лицо
+        men.concat(men.slice(0, 2)).forEach((m, i) => {
+            const t = SHOOT + i * 270 + rnd(0, 80);
+            at(t, () => pose(m, 'throwf', 560, t));
+            at(t + 280, () => {
+                const R = rnd(62, 112), [x0, y0] = [m.x + 30, m.y + 20];
+                balls.push({
+                    x0, y0, x1: W * rnd(0.16, 0.84), y1: H * rnd(0.16, 0.6), age: 0, life: 620, arc: 60, r0: 7, r1: R * 0.8, spin: rnd(-1, 1), near: true,
+                    done() {
+                        splats.push({ img: makeSplat(R), x: this.x1, y: this.y1, R, rot: rnd(-0.4, 0.4), age: 0, life: rnd(2300, 3000),
+                            drips: Array.from({ length: 4 }, () => ({ dx: rnd(-0.6, 0.6) * R, w: rnd(5, 11), len: rnd(0.3, 1.1) * R })) });
+                        puff(this.x1, this.y1, 20, 6);
+                    }
+                });
+            });
+        });
+        men.forEach((m, i) => at(LAUGH + i * 60, () => m.el.classList.add('laugh')));
+        men.forEach((m, i) => at(LEAVE + i * 70, () => {
+            m.el.classList.remove('laugh', 'front');
+            m.el.classList.add('run');
+            m.dir = -m.side;
+        }));
+
+        const easeOut = (v) => 1 - (1 - v) ** 2, easeIn = (v) => v * v;
+        const clamp = (v) => Math.max(0, Math.min(1, v));
+        let now = 0, prev = performance.now();
+
+        function frame(stamp) {
+            if (!fight) return;
+            const dt = Math.min(stamp - prev, 50); // вкладку свернули — сцена ждёт, а не проскакивает
+            prev = stamp; now += dt;
+            const due = queue.filter((e) => e.time <= now).sort((a, b) => a.time - b.time);
+            for (const e of due) { queue.splice(queue.indexOf(e), 1); e.run(); }
+
+            for (const m of men) {
+                const x = now < LEAVE
+                    ? m.home + (m.spot - m.home) * easeOut(clamp(now / RUN_IN))
+                    : m.spot + (m.home - m.spot) * easeIn(clamp((now - LEAVE) / 2300));
+                m.kick *= 0.9 ** (dt / 16);
+                m.x = x + m.kick;
+                m.el.style.transform = `translate(${(m.x - AX).toFixed(1)}px, ${m.y}px)`;
+                m.svg.style.transform = `scaleX(${m.dir})`;
+            }
+
+            g.clearRect(0, 0, W, H);
+            for (let i = splats.length - 1; i >= 0; i--) {
+                const s = splats[i];
+                s.age += dt;
+                const t = s.age / s.life;
+                if (t >= 1) { splats.splice(i, 1); continue; }
+                const slide = easeIn(clamp((t - 0.25) / 0.75)) * s.R * 0.9, size = s.img.width * (0.65 + 0.35 * easeOut(clamp(s.age / 110)));
+                g.globalAlpha = 1 - clamp((t - 0.5) / 0.5);
+                g.lineCap = 'round'; g.strokeStyle = '#dfebf8';
+                for (const d of s.drips) {
+                    g.lineWidth = d.w;
+                    g.beginPath(); g.moveTo(s.x + d.dx, s.y + slide); g.lineTo(s.x + d.dx, s.y + slide + s.R * 0.6 + d.len * clamp((t - 0.1) / 0.7)); g.stroke();
+                }
+                g.save(); g.translate(s.x, s.y + slide); g.rotate(s.rot);
+                g.drawImage(s.img, -size / 2, -size / 2, size, size);
+                g.restore();
+            }
+            for (let i = balls.length - 1; i >= 0; i--) {
+                const b = balls[i];
+                b.age += dt;
+                const t = clamp(b.age / b.life), k = b.near ? t ** 2.4 : t;
+                const x = b.x0 + (b.x1 - b.x0) * t, y = b.y0 + (b.y1 - b.y0) * t - Math.sin(t * Math.PI) * b.arc, r = b.r0 + (b.r1 - b.r0) * k;
+                const c = g.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+                c.addColorStop(0, '#fff'); c.addColorStop(0.6, '#e6eff9'); c.addColorStop(1, '#9fb9d6');
+                g.globalAlpha = 1; g.fillStyle = c;
+                g.beginPath(); g.arc(x, y, r, 0, 6.2832); g.fill();
+                if (!b.near && Math.random() < 0.4) puff(x, y, 1, 0.4);
+                if (t >= 1) { balls.splice(i, 1); b.done(now); }
+            }
+            for (let i = puffs.length - 1; i >= 0; i--) {
+                const p = puffs[i];
+                p.age += dt;
+                if (p.age >= p.life) { puffs.splice(i, 1); continue; }
+                p.vy += 0.09 * dt / 16; p.x += p.vx * dt / 16; p.y += p.vy * dt / 16;
+                g.globalAlpha = 1 - p.age / p.life;
+                g.fillStyle = '#fff'; g.strokeStyle = 'rgba(120, 160, 205, .55)'; g.lineWidth = 0.7;
+                g.beginPath(); g.arc(p.x, p.y, p.r, 0, 6.2832); g.fill(); g.stroke();
+            }
+            g.globalAlpha = 1;
+
+            if (now >= END && !splats.length) { stopFight(); return; }
+            fight.raf = requestAnimationFrame(frame);
+        }
+
+        const onKey = (e) => { if (e.key === 'Escape') stopFight(); };
+        document.addEventListener('keydown', onKey, true);
+        fight = { root, onKey, raf: requestAnimationFrame(frame) };
+        return true;
+    }
+    function scheduleFight(first) {
+        clearTimeout(fightTimer);
+        const delay = first ? rnd(240000, 360000) : rnd(1200000, 1800000);
+        fightTimer = setTimeout(() => { if (active('fight')) snowballFight(); scheduleFight(false); }, delay);
+    }
+    window.addEventListener('resize', stopFight);
     scheduleSnowman(true);
+    scheduleFight(true);
 
     // ── Хаотичный снег в панели операторов ──────────────────────────────────
     // Каждая снежинка: своя скорость, размер и качание; общий «ветер» случайно меняет направление
@@ -681,6 +1029,6 @@
     // Сезон может начаться/закончиться без перезагрузки страницы
     setInterval(refresh, 30 * 60 * 1000);
 
-    window.chmafNY = { active, inSeason, refresh, santa, snowman, confetti, fireworks, celebrate };
+    window.chmafNY = { active, inSeason, refresh, santa, snowman, snowballFight, confetti, fireworks, celebrate };
     refresh();
 })();

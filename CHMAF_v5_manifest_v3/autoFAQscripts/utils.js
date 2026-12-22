@@ -87,6 +87,75 @@ function chmafEsc(value) {
 }
 window.chmafEsc = chmafEsc;
 
+// ============================================================
+// AFRT — единое правило для «Статистики» и Grabber
+// ============================================================
+const CHMAF_GROUP_TP = 'c7bbb211-a217-4ed3-8112-98728dc382d8';
+const CHMAF_GROUP_TP_OS = '8266dbb1-db44-4910-8b5f-a140deeec5c0';
+const CHMAF_AFRT_LIMIT_SECONDS = 60;
+
+/** Время из AutoFAQ → мс. Понимает число, строку и строку с суффиксом [Europe/Moscow]. */
+function chmafParseTs(value) {
+    if (value === null || value === undefined || value === '') return NaN;
+    if (typeof value === 'number') return value;
+    const text = String(value).trim();
+    if (/^\d{10,}$/.test(text)) return Number(text);
+    return new Date(text.replace(/\s*\[[^\]]*\]\s*$/, '')).getTime();
+}
+
+/**
+ * AFRT чата: { afrt, seconds, reason }.
+ *   afrt    — 1 (ответ за 60 с), 0 (позже) или null (AFRT для чата не считается никому)
+ *   reason  — почему null: 'transfer-in'  пришёл в ТП переводом из другой группы
+ *                          'transfer-out' ушёл из ТП в КЦ / Prem / Sales и т. д. до первого ответа
+ *                          'not-tp'       в ТП не был
+ *                          'no-reply'     оператор не ответил
+ *                          'no-question'  чат начал не клиент
+ *                          'bad-time'     не удалось прочитать время
+ * Перевод ТП → ТП ОС остаётся внутри техподдержки и AFRT не отменяет.
+ * messages — как отдаёт API: от новых к старым.
+ */
+function chmafCalcAfrt(messages) {
+    const skip = (reason) => ({ afrt: null, seconds: null, reason });
+
+    const first = Array.isArray(messages) ? messages[messages.length - 1] : null;
+    if (first?.tpe !== 'Question') return skip('no-question');
+
+    let started = false;      // группа, с которой начался чат, уже известна
+    let startedInTp = false;
+    let leftTp = false;
+    let reply = null;
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        const group = message?.payload?.group;
+
+        if (group) {
+            if (!started) {
+                // Есть prevGroup — значит, это уже перевод, а не стартовая группа
+                started = true;
+                startedInTp = group === CHMAF_GROUP_TP && message.payload.prevGroup === undefined;
+            }
+            if (!startedInTp && group === CHMAF_GROUP_TP) return skip('transfer-in');
+            if (startedInTp && !reply && group !== CHMAF_GROUP_TP && group !== CHMAF_GROUP_TP_OS) leftTp = true;
+        }
+
+        if (!reply && ['AnswerOperator', 'AnswerOperatorWithBot'].includes(message?.tpe)) {
+            reply = message;
+            if (startedInTp) break;
+        }
+    }
+
+    if (!startedInTp) return skip('not-tp');
+    if (leftTp) return skip('transfer-out');
+    if (!reply) return skip('no-reply');
+
+    const seconds = (chmafParseTs(reply.ts) - chmafParseTs(first.ts)) / 1000;
+    if (!Number.isFinite(seconds)) return skip('bad-time');
+
+    return { afrt: seconds > CHMAF_AFRT_LIMIT_SECONDS ? 0 : 1, seconds, reason: null };
+}
+
 /**
  * Сообщение фоновому скрипту. Возвращает ответ как есть (в том числе { success: false, error }).
  * Бросает ошибку, если фон недоступен или не ответил за timeoutMs (0 — ждать без ограничения);

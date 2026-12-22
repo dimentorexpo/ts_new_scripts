@@ -6,27 +6,15 @@ const themesCSS = document.createElement('style');
 themesCSS.id = 'af-themes-premium-css';
 themesCSS.textContent = `
 #AF_Themes {
-    /* Оформление как в Queue / ChatHistory / Userinfo («corporate graphite») */
-    --primary: #4268c9;
-    --primary-hover: #547ce1;
-    --primary-line: #7293ed;
-    --bg: #111827;
-    --card: #1a2536;
-    --card-hover: #23334b;
+    /* Общий «графит» расширения (Queue / ChatHistory / Userinfo) */
     --line: #344258;
-    --btn: #1b283c;
-    --btn-line: #3c4d68;
-    --btn-hover: #293b56;
-    --btn-hover-line: #7799e2;
-    --field: #0d1625;
-    --field-line: #3a4961;
-    --text-primary: #f1f5f9;
-    --text-secondary: #94a3b8;
-    --text-muted: #7d8ca6;
-    --accent-text: #a9c0ff;
+    --text: #edf2fb;
+    --muted: #a6b4cb;
+    --accent: 66, 104, 201;
+    --good: 74, 222, 128;
+    --bad: 248, 113, 113;
 
-    /* Внешнюю рамку createWindow убираем (как в Marks/SmartRoom):
-       иначе за панелью выглядывает второй прямоугольник другой ширины */
+    /* Внешнюю рамку createWindow убираем: иначе за панелью виден второй прямоугольник */
     background: transparent !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -37,436 +25,392 @@ themesCSS.textContent = `
     min-width: 0 !important;
     overflow: visible !important;
 
-    color: var(--text-primary) !important;
+    color: var(--text) !important;
     font-family: 'Inter', system-ui, -apple-system, sans-serif !important;
     font-size: 14px;
-    line-height: 1.5;
-    letter-spacing: .01em;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+    line-height: 1.4;
     -webkit-font-smoothing: antialiased !important;
 }
 
-/* Сама панель — единственная видимая рамка окна */
+#AF_Themes *, #AF_Themes *::before, #AF_Themes *::after { box-sizing: border-box; }
+#AF_Themes button, #AF_Themes input { font-family: inherit; }
+#AF_Themes [hidden] { display: none !important; }
+
 #AF_Themes .af-theme-widget {
-    width: 760px !important;
+    width: 860px !important;
+    padding: 0 !important;
     max-width: calc(100vw - 16px) !important;
     margin: 0 !important;
     background:
-        radial-gradient(circle at 95% 0%, rgba(105, 137, 238, .13), transparent 40%),
-        var(--bg) !important;
+        radial-gradient(520px 240px at 0% 0%, rgba(116, 92, 235, .16), transparent 70%),
+        radial-gradient(520px 260px at 100% 0%, rgba(80, 140, 255, .16), transparent 70%),
+        #111827 !important;
     border: 1px solid var(--line) !important;
     border-radius: 18px !important;
-    box-shadow: 0 26px 70px rgba(3, 9, 22, .52), inset 0 1px rgba(255, 255, 255, .06) !important;
+    box-shadow: 0 26px 70px rgba(3, 9, 22, .52), inset 0 1px rgba(255, 255, 255, .08) !important;
     overflow: hidden !important;
 }
 
-#AF_Themes * { box-sizing: border-box; }
-
-#AF_Themes button,
-#AF_Themes input { font-family: inherit; }
-
-/* === Шапка: ❌ слева, заголовок, кнопки справа === */
+/* === Шапка === */
 #AF_Themes .af-theme-header {
-    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 0 18px;
-    padding: 18px 0 12px;
-    border-bottom: 1px solid rgba(66, 104, 201, .15);
+    padding: 16px 18px 14px;
     cursor: grab;
     user-select: none;
 }
-
-#AF_Themes .af-theme-header::after {
-    content: '';
-    position: absolute;
-    bottom: -1px;
-    left: 0;
-    width: 40%;
-    height: 1px;
-    background: linear-gradient(90deg, rgba(66, 104, 201, .6), transparent);
-}
-
 #AF_Themes .af-theme-header:active { cursor: grabbing; }
 
 #AF_Themes .af-theme-title {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    color: #fefefe;
-    font-size: 15px;
+    margin-left: 4px;
+    color: #fff;
+    font-size: 17px;
     font-weight: 700;
+    letter-spacing: -.01em;
     white-space: nowrap;
-    text-overflow: ellipsis;
 }
 
 #AF_Themes .af-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: 7px;
     flex: none;
     height: 34px;
     padding: 0 14px;
     color: #dce5f5;
-    background: var(--btn);
-    border: 1px solid var(--btn-line);
+    background: #1b283c;
+    border: 1px solid #3c4d68;
     border-radius: 9px;
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color .16s ease, border-color .16s ease, transform .16s ease;
+    transition: background-color .16s ease, border-color .16s ease, color .16s ease;
 }
+#AF_Themes .af-btn--icon { width: 34px; padding: 0; }
+#AF_Themes .af-btn svg { flex: none; width: 17px; height: 17px; }
+#AF_Themes .af-btn:hover:not(:disabled) { color: #fff; background: #293b56; border-color: #7799e2; }
+#AF_Themes .af-btn:active:not(:disabled) { transform: scale(.98); }
+#AF_Themes .af-btn:disabled { cursor: default; opacity: .55; }
+#AF_Themes #ClearSmartroomData svg { color: #fb923c; }
+#AF_Themes #themesinstr svg { color: #a5b4fc; }
+#AF_Themes #getnewthdata svg { color: #34d399; }
+#AF_Themes #getnewthdata[data-state="busy"] svg { animation: afSpin .8s linear infinite; }
+#AF_Themes .af-btn[data-state="done"] { border-color: rgba(var(--good), .6); background: rgba(var(--good), .16); }
+#AF_Themes .af-btn[data-state="error"] { border-color: rgba(var(--bad), .6); background: rgba(var(--bad), .16); }
 
-#AF_Themes .af-btn--icon {
-    width: 34px;
-    padding: 0;
-    font-size: 16px;
-}
-
-#AF_Themes .af-btn:hover:not(:disabled) {
-    color: #fff;
-    background: var(--btn-hover);
-    border-color: var(--btn-hover-line);
-    transform: translateY(-1px);
-}
-
-#AF_Themes .af-btn:active:not(:disabled) { transform: translateY(0) scale(.98); }
-#AF_Themes .af-btn:disabled { cursor: wait; }
+#AF_Themes #hideMeThemes { height: 34px !important; padding: 0 !important; }
+#AF_Themes .buttonHide { color: #ffb0be; background: rgba(255, 116, 140, .08); border-color: rgba(255, 116, 140, .3); }
 
 #AF_Themes .af-btn.primary {
-    color: #eef3ff;
-    background: var(--primary);
-    border-color: var(--primary-line);
-    box-shadow: 0 5px 15px rgba(58, 96, 205, .22);
+    height: 40px;
+    color: #fff;
+    background: linear-gradient(180deg, #5b82e8, #4066cb);
+    border-color: #86a4f5;
+    box-shadow: 0 8px 20px rgba(58, 96, 205, .3), inset 0 1px rgba(255, 255, 255, .22);
 }
-
-#AF_Themes .af-btn.primary:hover:not(:disabled) {
-    background: var(--primary-hover);
-    border-color: #a2b9fa;
-}
-
-#AF_Themes .buttonHide {
-    color: #ffb0be;
-    background: rgba(255, 116, 140, .08);
-    border-color: rgba(255, 116, 140, .3);
-}
-
-#AF_Themes .buttonHide:hover:not(:disabled) {
-    color: #ffb0be;
-    background: rgba(255, 116, 140, .16);
-    border-color: rgba(255, 116, 140, .55);
-}
+#AF_Themes .af-btn.primary:hover:not(:disabled) { background: linear-gradient(180deg, #6b91f3, #4b73dc); }
+#AF_Themes .af-btn.primary:disabled { background: #1b283c; border-color: #3c4d68; color: #a6b4cb; box-shadow: none; opacity: 1; }
+#AF_Themes .af-btn.primary[data-state="done"] { background: #15803d; border-color: #4ade80; color: #fff; }
 
 /* === Поиск и Jira === */
 #AF_Themes .af-search-row {
     display: grid;
-    grid-template-columns: 1.5fr 1fr;
-    gap: 8px;
-    padding: 14px 18px 4px;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    margin: 0;
+    padding: 0 18px 16px;
+    border-bottom: 1px solid rgba(148, 163, 184, .14);
 }
-
+#AF_Themes .af-field { position: relative; }
+#AF_Themes .af-field > svg {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    width: 16px;
+    height: 16px;
+    margin-top: -8px;
+    color: #8fa3c4;
+    pointer-events: none;
+}
 #AF_Themes .af-input {
     width: 100%;
-    height: 34px;
-    padding: 0 12px;
-    color: #edf2fb;
-    background: var(--field);
-    border: 1px solid var(--field-line);
-    border-radius: 9px;
+    height: 40px;
+    margin: 0;
+    padding: 0 44px 0 37px;
+    color: var(--text);
+    background: rgba(8, 15, 28, .7);
+    border: 1px solid #3a4961;
+    border-radius: 11px;
     outline: none;
     font-size: 14px;
     font-weight: 500;
     transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease;
 }
-
-#AF_Themes .af-input::placeholder { color: var(--text-muted); }
-
-#AF_Themes .af-input:focus {
-    background: #142034;
-    border-color: #829fff;
-    box-shadow: 0 0 0 3px rgba(110, 152, 247, .16);
-}
-
-#AF_Themes .af-jira-container {
-    position: relative;
-    display: flex;
-    align-items: center;
-}
-
-#AF_Themes .af-jira-container .af-input { padding-right: 38px; }
-
-#AF_Themes .af-jira-btn {
+#AF_Themes .af-input::placeholder { color: #8b9ab5; }
+#AF_Themes .af-input:focus { background: #142034; border-color: #829fff; box-shadow: 0 0 0 3px rgba(110, 152, 247, .16); }
+#AF_Themes .af-field-btn {
     position: absolute;
-    right: 4px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
+    right: 5px;
+    top: 5px;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
     padding: 0;
-    background: rgba(66, 104, 201, .08);
-    border: 1px solid rgba(66, 104, 201, .25);
-    border-radius: 6px;
-    font-size: 14px;
-    line-height: 1;
+    color: #a9c0ff;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
     cursor: pointer;
-    transition: all .3s cubic-bezier(.34, 1.56, .64, 1);
 }
+#AF_Themes .af-field-btn svg { width: 16px; height: 16px; }
+#AF_Themes .af-field-btn:hover { color: #fff; background: rgba(var(--accent), .5); }
+#AF_Themes .af-field-btn[data-state="done"] { color: #4ade80; }
+#AF_Themes .af-field-btn[data-state="error"] { color: #f87171; }
 
-#AF_Themes .af-jira-btn:hover {
-    background: rgba(66, 104, 201, .2);
-    border-color: rgba(66, 104, 201, .6);
-    box-shadow: 0 0 12px rgba(66, 104, 201, .3);
-    transform: scale(1.1) rotate(-8deg);
-}
-
-/* === Основная часть === */
+/* === Колонки === */
 #AF_Themes .af-main-layout {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 14px;
-    max-height: 60vh;
-    padding: 10px 18px 18px;
+    gap: 18px;
+    margin: 0;
+    padding: 14px 18px 18px;
+}
+/* Списки прокручиваются отдельно: заголовок и кнопка тегов всегда на виду */
+#AF_Themes .af-column {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-height: 68vh;
+    padding: 0;
+    overflow: hidden;
+}
+#AF_Themes :is(#themes_body, #foundSubthemes, #tags_body) {
+    min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    scrollbar-color: rgba(66, 104, 201, .4) transparent;
+    scrollbar-color: #536a8e transparent;
 }
-
-#AF_Themes .af-main-layout::-webkit-scrollbar,
-#AF_Themes #foundSubthemes::-webkit-scrollbar { width: 4px; }
-#AF_Themes .af-main-layout::-webkit-scrollbar-track { background: transparent; }
-#AF_Themes .af-main-layout::-webkit-scrollbar-thumb,
-#AF_Themes #foundSubthemes::-webkit-scrollbar-thumb {
-    background: rgba(66, 104, 201, .3);
-    border-radius: 8px;
-}
-
-/* Заголовок секции — как в Userinfo: капслок + градиентная линия */
 #AF_Themes .af-section-title {
+    position: static;
     display: flex;
+    flex: none;
     align-items: center;
     gap: 8px;
-    margin: 4px 0 8px;
-    color: #fefefe;
-    font-size: 12px;
+    height: 28px;
+    margin: 0 0 8px;
+    padding: 0;
+    color: #fff;
+    font-size: 15px;
     font-weight: 700;
-    letter-spacing: .06em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
 }
+#AF_Themes .af-section-title > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#AF_Themes .af-section-note { flex: none; margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+#AF_Themes #backtomenu { height: 28px; padding: 0 10px 0 7px; font-size: 13px; gap: 3px; }
+#AF_Themes #backtomenu svg { width: 14px; height: 14px; }
 
-#AF_Themes .af-section-title::after {
-    content: '';
-    flex: 1;
-    height: 1px;
-    background: linear-gradient(90deg, rgba(66, 104, 201, .4), transparent);
-}
-
-/* === Темы === */
-#AF_Themes #themes_body {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-    align-content: start;
-}
-
-#AF_Themes .theme-main-btn {
-    width: 100%;
-    min-height: 38px;
-    margin: 0;
-    padding: 7px 10px;
-    color: #dce5f5;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-left: 3px solid #617fbd;
-    border-radius: 9px;
+/* === Часто ставите === */
+#AF_Themes .af-recent { display: flex; flex: none; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+#AF_Themes .af-recent-label { width: 100%; color: var(--muted); font-size: 12px; }
+#AF_Themes .af-recent button {
+    max-width: 100%;
+    padding: 5px 11px;
+    overflow: hidden;
+    color: #dbe5ff;
+    background: rgba(var(--accent), .26);
+    border: 1px solid rgba(130, 159, 255, .36);
+    border-radius: 8px;
     font-size: 13px;
     font-weight: 600;
-    line-height: 1.3;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color .16s ease, border-color .16s ease, transform .16s ease;
-}
-
-#AF_Themes .theme-main-btn:hover {
-    color: #fff;
-    background: var(--card-hover);
-    border-color: #6685be;
-    border-left-color: #92afff;
-    transform: translateX(2px);
-}
-
-/* Подтемы */
-#AF_Themes .theme-page {
-    grid-column: 1 / span 2;
-    display: none;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 6px;
-    padding: 2px 0 8px;
-    animation: afFadeIn .2s ease;
-}
-
-#AF_Themes .theme-page.is-open { display: grid; }
-
-#AF_Themes .searchSubthemes {
-    display: flex;
-    align-items: center;
-    min-height: 36px;
-    padding: 7px 10px;
-    color: #dce5f5;
-    background: var(--btn);
-    border: 1px solid var(--btn-line);
-    border-radius: 9px;
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 1.35;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color .16s ease, border-color .16s ease, transform .16s ease;
-}
-
-#AF_Themes .searchSubthemes:hover {
-    color: #eef3ff;
-    background: var(--primary);
-    border-color: var(--primary-line);
-    box-shadow: 0 5px 15px rgba(58, 96, 205, .22);
-    transform: translateY(-1px);
-}
-
-/* === Результаты поиска === */
-#AF_Themes #foundSubthemes {
-    display: none;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-    max-height: 260px;
-    padding: 10px 18px 4px;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(66, 104, 201, .4) transparent;
-}
-
-#AF_Themes .af-found-card {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-left: 3px solid #617fbd;
-    border-radius: 10px;
-    transition: background-color .16s ease, border-color .16s ease;
-}
-
-#AF_Themes .af-found-card:hover {
-    background: var(--card-hover);
-    border-color: #6685be;
-    border-left-color: #92afff;
-}
-
-#AF_Themes .af-found-badge {
-    color: var(--accent-text);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: .06em;
-    text-transform: uppercase;
-}
-
-#AF_Themes .af-found-card button {
-    padding: 6px 9px;
-    color: #dce5f5;
-    background: var(--btn);
-    border: 1px solid var(--btn-line);
-    border-radius: 9px;
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 1.35;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color .16s ease, border-color .16s ease;
-}
-
-#AF_Themes .af-found-card button:hover {
-    color: #eef3ff;
-    background: var(--primary);
-    border-color: var(--primary-line);
-}
-
-/* === Теги === */
-#AF_Themes .af-grid-tags {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-}
-
-#AF_Themes .af-tag-row {
-    display: flex;
-    align-items: center;
-    min-height: 38px;
-    padding: 2px;
-    background: rgba(0, 0, 0, .25);
-    border: 1px solid rgba(66, 104, 201, .15);
-    border-radius: 9px;
-    word-wrap: break-word;
-    transition: background-color .16s ease, border-color .16s ease;
-}
-
-#AF_Themes .af-tag-row:hover {
-    background: rgba(0, 0, 0, .35);
-    border-color: rgba(66, 104, 201, .4);
-}
-
-/* Выбранный тег — подсветка берётся ТОЛЬКО из реального состояния чекбокса
-   (:has поддерживается в Chromium 105+). Отдельный класс-флаг не используем:
-   при программном cb.checked = false событие change не стреляет и класс «залипал». */
-#AF_Themes .af-tag-row:has(input[name="tagcheck"]:checked) {
-    background: var(--primary);
-    border-color: var(--primary-line);
-}
-
-#AF_Themes .af-tag-row:has(input[name="tagcheck"]:checked) .af-item-btn { color: #eef3ff; }
-#AF_Themes .af-tag-row:has(input[name="tagcheck"]:checked) .af-checkbox { accent-color: #a2b9fa; }
-
-#AF_Themes .af-checkbox {
-    flex-shrink: 0;
-    width: 15px;
-    height: 15px;
-    margin: 0 4px 0 8px;
-    accent-color: var(--primary);
-    cursor: pointer;
-}
-
-#AF_Themes .af-tag-row .af-item-btn {
-    flex: 1;
-    overflow: hidden;
-    padding: 6px 8px;
-    color: #f1f5f9;
-    background: transparent;
-    border: none;
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 1.3;
-    text-align: left;
     text-overflow: ellipsis;
     white-space: nowrap;
     cursor: pointer;
 }
+#AF_Themes .af-recent button:hover { background: rgba(var(--accent), .6); border-color: #829fff; }
 
-#AF_Themes #multitag {
+/* === Разделы === */
+#AF_Themes #themes_body { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: start; }
+
+#AF_Themes .theme-main-btn {
+    --hue: 130, 159, 255;
+    display: flex;
+    align-items: center;
+    gap: 10px;
     width: 100%;
-    margin-top: 8px;
+    min-height: 58px;
+    padding: 8px 10px;
+    color: #e6edfa;
+    background: linear-gradient(135deg, rgba(var(--hue), .15), rgba(var(--hue), .03) 65%), #18233a;
+    border: 1px solid rgba(var(--hue), .24);
+    border-radius: 13px;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease;
+}
+#AF_Themes .theme-main-btn:hover {
+    background-color: #20304d;
+    border-color: rgba(var(--hue), .7);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, .3), 0 0 18px rgba(var(--hue), .13);
+}
+#AF_Themes .af-theme-icon {
+    display: grid;
+    place-items: center;
+    flex: 0 0 42px;
+    height: 42px;
+    background:
+        radial-gradient(circle at 30% 15%, rgba(255, 255, 255, .28), transparent 55%),
+        linear-gradient(150deg, rgba(var(--hue), .62), rgba(var(--hue), .2));
+    border-radius: 12px;
+    box-shadow: inset 0 1px rgba(255, 255, 255, .3), 0 5px 14px rgba(var(--hue), .2);
+    font-size: 20px;
+    line-height: 1;
+    transition: box-shadow .2s ease;
+}
+#AF_Themes .theme-main-btn:hover .af-theme-icon { box-shadow: inset 0 1px rgba(255, 255, 255, .4), 0 5px 20px rgba(var(--hue), .5); }
+#AF_Themes .af-theme-icon svg { width: 25px; height: 25px; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .45)); }
+
+/* Двухцветный рисунок: белый контур, мягкая заливка и деталь цвета раздела */
+#AF_Themes :is(.af-theme-icon, .af-recent-icon) svg { fill: none; stroke: #fff; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#AF_Themes :is(.af-theme-icon, .af-recent-icon) .f { fill: rgba(255, 255, 255, .16); }
+#AF_Themes :is(.af-theme-icon, .af-recent-icon) .s { stroke: color-mix(in srgb, rgb(var(--hue)) 45%, #fff); stroke-width: 1.9; }
+#AF_Themes :is(.af-theme-icon, .af-recent-icon) .fill { fill: color-mix(in srgb, rgb(var(--hue)) 45%, #fff); stroke-width: .8; }
+#AF_Themes .af-recent-icon { display: inline-grid; place-items: center; margin-right: 6px; vertical-align: -3px; }
+#AF_Themes .af-recent-icon svg { width: 16px; height: 16px; }
+#AF_Themes .af-theme-text { min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+#AF_Themes .af-theme-text small { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; font-weight: 500; }
+
+/* === Подтемы === */
+#AF_Themes .theme-page { grid-column: 1 / -1; display: none; gap: 6px; }
+#AF_Themes .theme-page.is-open { display: grid; animation: afFadeIn .2s ease; }
+#AF_Themes #foundSubthemes { display: grid; gap: 6px; }
+#AF_Themes .af-found-group { margin-top: 6px; color: var(--muted); font-size: 12px; }
+#AF_Themes .af-found-group:first-child { margin-top: 0; }
+
+#AF_Themes .searchSubthemes {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 38px;
+    padding: 8px 12px;
+    color: #e6edfa;
+    background: #1a263b;
+    border: 1px solid #32415a;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color .16s ease, border-color .16s ease;
+}
+#AF_Themes .searchSubthemes:hover { color: #fff; background: rgba(var(--accent), .5); border-color: #829fff; }
+/* Справа — что произойдёт и чем закончилось */
+#AF_Themes .theme-page .searchSubthemes::after, #AF_Themes #foundSubthemes .searchSubthemes::after {
+    content: 'Поставить';
+    margin-left: auto;
+    color: #c3d2ff;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+}
+#AF_Themes .theme-page .searchSubthemes:hover::after, #AF_Themes #foundSubthemes .searchSubthemes:hover::after,
+#AF_Themes .searchSubthemes[data-state]::after { opacity: 1; }
+#AF_Themes .searchSubthemes[data-state="busy"]::after { content: 'Ставлю…' !important; }
+#AF_Themes .searchSubthemes[data-state="done"]::after { content: 'Готово ✓' !important; color: #86efac !important; }
+#AF_Themes .searchSubthemes[data-state="error"]::after { content: 'Ошибка' !important; color: #fca5a5 !important; }
+#AF_Themes button[data-state="done"]:not(.af-btn, .af-field-btn), #AF_Themes .af-tag-row:has([data-state="done"]) {
+    background: rgba(var(--good), .17);
+    border-color: rgba(var(--good), .6);
+}
+#AF_Themes button[data-state="error"]:not(.af-btn, .af-field-btn), #AF_Themes .af-tag-row:has([data-state="error"]) {
+    background: rgba(var(--bad), .17);
+    border-color: rgba(var(--bad), .6);
 }
 
-#AF_Themes button:focus-visible {
-    outline: 2px solid #9ab5ff;
-    outline-offset: 2px;
-}
+#AF_Themes .af-empty { padding: 22px 12px; color: var(--muted); font-size: 13px; text-align: center; }
 
-@keyframes afFadeIn {
-    from { opacity: 0; transform: translateY(3px); }
-    to { opacity: 1; transform: translateY(0); }
+/* === Теги === */
+#AF_Themes .af-grid-tags { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+#AF_Themes .af-tag-row {
+    display: flex;
+    align-items: stretch;
+    min-height: 40px;
+    padding: 0;
+    background: #151f31;
+    border: 1px solid #2c3a52;
+    border-radius: 10px;
+    transition: background-color .16s ease, border-color .16s ease;
+}
+#AF_Themes .af-tag-row:hover { background: #1c2940; border-color: #52688f; }
+
+/* Подсветка берётся только из реального состояния чекбокса: при cb.checked = false
+   событие change не приходит, и класс-флаг «залипал» бы */
+#AF_Themes .af-tag-row:has(input[name="tagcheck"]:checked) {
+    background: linear-gradient(135deg, rgba(var(--accent), .75), rgba(var(--accent), .4));
+    border-color: #829fff;
+}
+#AF_Themes .af-check-hit { display: grid; place-items: center; flex: 0 0 38px; cursor: pointer; }
+#AF_Themes .af-checkbox {
+    appearance: none;
+    -webkit-appearance: none;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    background: #0c1524;
+    border: 1.5px solid #5b6f92;
+    border-radius: 6px;
+    cursor: pointer;
+}
+#AF_Themes .af-check-hit:hover .af-checkbox { border-color: #a9c0ff; }
+#AF_Themes .af-checkbox:checked { background: #fff; border-color: #fff; }
+#AF_Themes .af-checkbox:checked::before {
+    content: '';
+    width: 9px;
+    height: 5px;
+    margin-top: -3px;
+    border-left: 2.2px solid #3558b8;
+    border-bottom: 2.2px solid #3558b8;
+    transform: rotate(-45deg);
+}
+#AF_Themes .af-tag-row .searchSubthemes, #AF_Themes .af-tag-row .searchSubthemes:hover {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    padding: 6px 10px 6px 0;
+    overflow: visible;
+    color: #edf2fb;
+    background: transparent;
+    border: 0;
+    border-radius: 0 10px 10px 0;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: normal;
+}
+#AF_Themes .af-tag-row .searchSubthemes[data-state]::after { content: '' !important; }
+#AF_Themes #multitag_body { flex: none; }
+#AF_Themes #multitag { width: 100%; margin-top: 12px; }
+
+#AF_Themes :is(button, input):focus-visible { outline: 2px solid #9ab5ff; outline-offset: 2px; }
+#AF_Themes .af-input:focus-visible { outline: none !important; }
+
+@keyframes afFadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes afSpin { to { transform: rotate(360deg); } }
+@media (max-width: 640px) {
+    #AF_Themes .af-search-row, #AF_Themes .af-main-layout { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #AF_Themes * { animation: none !important; transition: none !important; }
 }
 `;
 if (!document.getElementById('af-themes-premium-css')) {
@@ -474,40 +418,51 @@ if (!document.getElementById('af-themes-premium-css')) {
 }
 
 // ===== WINDOW HTML =====
+const themesSvg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+
 const win_Themes = `
 <div class="af-theme-widget" id="themes_widget_container">
     <div class="af-theme-header chmaf-drag-handle">
-        <button class="buttonHide af-btn af-btn--icon" id="hideMeThemes" title="Скрыть">❌</button>
-        <div class="af-theme-title">🏷️ Темы и теги</div>
-        <button class="af-btn" id="backtomenu" style="display:none">← Назад</button>
-        <button class="af-btn af-btn--icon" id="ClearSmartroomData" title="Очистить теги">🧹</button>
-        <button class="af-btn af-btn--icon" id="themesinstr" title="Инструкция">📖</button>
-        <button class="af-btn af-btn--icon primary" id="getnewthdata" title="Обновить темы и теги">♻️</button>
+        <button type="button" class="buttonHide af-btn af-btn--icon" id="hideMeThemes" title="Скрыть" aria-label="Скрыть">${themesSvg('<path d="M6 6l12 12M18 6L6 18"/>')}</button>
+        <div class="af-theme-title">Темы и теги</div>
+        <button type="button" class="af-btn af-btn--icon" id="ClearSmartroomData" title="Снять выбор тегов и очистить поиск" aria-label="Снять выбор тегов и очистить поиск">${themesSvg('<path d="M8 21h12M5.6 13.4l7.8-7.8a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8L11 20H8l-2.4-2.4a3 3 0 0 1 0-4.2zM9.5 9.5l6 6"/>')}</button>
+        <button type="button" class="af-btn af-btn--icon" id="themesinstr" title="Инструкция" aria-label="Инструкция">${themesSvg('<path d="M12 6.5C10 5 7 4.5 3 4.5v13.5c4 0 7 .5 9 2 2-1.5 5-2 9-2V4.5c-4 0-7 .5-9 2zM12 6.5V20"/>')}</button>
+        <button type="button" class="af-btn af-btn--icon" id="getnewthdata" title="Обновить темы и теги" aria-label="Обновить темы и теги">${themesSvg('<path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/>')}</button>
     </div>
 
     <div class="af-search-row">
-        <div class="af-search-col">
-            <input class="af-input" id="search4Theme" placeholder="🔎 Поиск подтемы…">
+        <div class="af-field">
+            ${themesSvg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>')}
+            <input class="af-input" id="search4Theme" placeholder="Найти тему" aria-label="Найти тему" autocomplete="off">
+            <button type="button" class="af-field-btn" id="clearThemeSearch" title="Очистить поиск" aria-label="Очистить поиск" hidden>${themesSvg('<path d="M7 7l10 10M17 7L7 17"/>')}</button>
         </div>
-        <div class="af-jira-container">
-            <input class="af-input" id="linktojiracoment" placeholder="Ссылка на Jira">
-            <button class="af-jira-btn" id="linktojirasend" title="Отправить">🚀</button>
+        <div class="af-field">
+            ${themesSvg('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>')}
+            <input class="af-input" id="linktojiracoment" placeholder="Ссылка на Jira" aria-label="Ссылка на Jira" autocomplete="off">
+            <button type="button" class="af-field-btn" id="linktojirasend" title="Записать ссылку в чат" aria-label="Записать ссылку в чат">${themesSvg('<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>')}</button>
         </div>
     </div>
 
-    <div id="foundSubthemes"></div>
-
     <div class="af-main-layout">
         <div class="af-column">
-            <div class="af-section-title">Темы</div>
-            <div id="themes_body" class="af-grid-themes"></div>
+            <div class="af-section-title">
+                <button type="button" class="af-btn" id="backtomenu" style="display:none">${themesSvg('<path d="m15 5-7 7 7 7"/>')}Назад</button>
+                <span id="themesHeading">Темы</span>
+                <span class="af-section-note" id="themesNote"></span>
+            </div>
+            <div class="af-recent" id="themesRecent" hidden></div>
+            <div id="foundSubthemes" hidden></div>
+            <div id="themes_body"></div>
         </div>
 
         <div class="af-column">
-            <div class="af-section-title">Теги</div>
+            <div class="af-section-title">
+                <span>Теги</span>
+                <span class="af-section-note thonlyfortp">название ставит сразу, галочка отмечает</span>
+            </div>
             <div id="tags_body" class="af-grid-tags"></div>
             <div id="multitag_body" class="thonlyfortp">
-                <button class="af-btn primary" id="multitag">Отправить мультитэг</button>
+                <button type="button" class="af-btn primary" id="multitag" disabled>Отметьте теги галочками</button>
             </div>
         </div>
     </div>
@@ -540,8 +495,6 @@ async function startThemes() {
     return await getTextThemes(scriptAdrTH);
 }
 
-startThemes();
-
 window.getThemesButtonPress = function () {
     const afThemes = document.getElementById('AF_Themes');
     const themesBtn = document.getElementById('themes');
@@ -567,36 +520,19 @@ document.getElementById('AF_Themes').addEventListener('dblclick', e => {
 
 document.getElementById('hideMeThemes').addEventListener('click', () => {
     const afThemes = document.getElementById('AF_Themes');
-    const backBtn = document.getElementById('backtomenu');
 
     if (afThemes.style.display !== 'none') {
         afThemes.style.display = 'none';
         document.getElementById('themes')?.classList.remove('active');
     }
 
-    // Сбрасываем поиск при закрытии
+    // При следующем открытии — снова список разделов
     resetSearch();
-
-    if (backBtn.style.display !== 'none') backBtn.click();
+    openThemePage(null);
 });
 
 document.getElementById('themesinstr').addEventListener('click', () => {
     window.open('https://confluence.skyeng.tech/pages/viewpage.action?pageId=140564971#id-%F0%9F%A7%A9...');
-});
-
-function pagethClick(event) {
-    const pagethId = event.currentTarget.dataset.pageId;
-    document.getElementById('backtomenu').style.display = '';
-
-    document.querySelectorAll('.theme-main-btn').forEach(el => el.style.display = 'none');
-    document.querySelectorAll('.theme-page').forEach(el => el.classList.remove('is-open'));
-    document.getElementById(`page_${pagethId}`)?.classList.add('is-open');
-}
-
-document.getElementById('backtomenu').addEventListener('click', e => {
-    document.querySelectorAll('.theme-page').forEach(el => el.classList.remove('is-open'));
-    document.querySelectorAll('.theme-main-btn').forEach(el => el.style.display = '');
-    e.target.style.display = 'none';
 });
 
 const THEMES_CACHE_KEY = 'chmafThemesCache:';
@@ -632,273 +568,419 @@ async function getTextThemes(appThemes) {
         }
     }
     console.error('[ChMAF] Failed to fetch themes' + (cached ? ' — используется кэш' : ''));
-    return !!cached;
+    if (!cached) {
+        const empty = document.createElement('div');
+        empty.className = 'af-empty';
+        empty.style.gridColumn = '1 / -1';
+        empty.textContent = 'Темы не загрузились. Нажмите «Обновить» вверху окна.';
+        document.getElementById('themes_body').replaceChildren(empty);
+    }
+    return false; // показан кэш или пусто: кнопка «Обновить» честно скажет, что не вышло
+}
+
+const themesEl = (id) => document.getElementById(id);
+const themesNotify = (text, type = 'message') => {
+    if (typeof createAndShowButton === 'function') createAndShowButton(text, type);
+};
+
+/**
+ * Действие с чатом по кнопке: проверяет, что чат открыт, и показывает настоящий результат.
+ * Раньше «Отправлено» появлялось, даже если сервер отказал или чат не был выбран.
+ */
+async function runThemeAction(btn, action) {
+    if (btn.dataset.state) return false;
+    const chatId = getChatId();
+    if (!chatId) {
+        themesNotify('Сначала откройте чат', 'warning');
+        return false;
+    }
+
+    btn.dataset.state = 'busy';
+    let ok = false;
+    try {
+        ok = Boolean(await action(chatId)); // об ошибке сервера скажет setChatPayload
+    } catch (error) {
+        console.error('[ChMAF] Темы и теги:', error);
+        themesNotify('Не получилось, попробуйте ещё раз', 'error');
+    }
+    btn.dataset.state = ok ? 'done' : 'error';
+    setTimeout(() => { delete btn.dataset.state; }, 1500);
+    return ok;
+}
+
+// ===== ЧАСТЫЕ ТЕМЫ =====
+// Свой счётчик у каждого отдела: ID тем у ТП и КЦ разные
+const themesUsageKey = () => `chmafThemeUsage:${KCThemesFlag ? 'KC' : 'TP'}`;
+function readThemesUsage() {
+    try { return JSON.parse(localStorage.getItem(themesUsageKey())) || {}; } catch { return {}; }
+}
+function countThemeUse(id) {
+    const usage = readThemesUsage();
+    usage[id] = (usage[id] || 0) + 1;
+    try { localStorage.setItem(themesUsageKey(), JSON.stringify(usage)); } catch { /* хранилище переполнено */ }
+}
+
+async function applyThemeFrom(btn) {
+    const id = btn.value;
+    if (!await runThemeAction(btn, (chatId) => setTheme(id, chatId))) return;
+    countThemeUse(id);
+    // Перерисовываем позже, чтобы нажатая кнопка успела показать результат
+    setTimeout(renderRecentThemes, 1600);
+}
+
+function renderRecentThemes() {
+    const box = themesEl('themesRecent');
+    const usage = readThemesUsage();
+    const buttons = [...document.querySelectorAll('#themes_body .searchSubthemes')];
+    const top = buttons
+        .filter((btn) => usage[btn.value])
+        .sort((a, b) => usage[b.value] - usage[a.value])
+        .slice(0, 4);
+
+    const label = document.createElement('div');
+    label.className = 'af-recent-label';
+    label.textContent = 'Вы часто ставите';
+
+    box.replaceChildren(label, ...top.map((source) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.value = source.value;
+        // Одинаковые названия есть в разных разделах («Чат»), их различает значок
+        const section = document.querySelector(`.theme-main-btn[data-page-id="${source.dataset.theme}"]`);
+        const icon = document.createElement('span');
+        icon.className = 'af-recent-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.append(...[...(section?.querySelector('.af-theme-icon').childNodes || [])].map((node) => node.cloneNode(true)));
+        btn.style.setProperty('--hue', section?.style.getPropertyValue('--hue') || '130, 159, 255');
+        btn.append(icon, document.createTextNode(source.textContent));
+        btn.title = `${sectionNameOf(source)}: ${source.textContent}`;
+        btn.addEventListener('click', () => applyThemeFrom(btn));
+        return btn;
+    }));
+    box.dataset.count = String(top.length);
+    syncThemesView();
+}
+
+// ===== ОТРИСОВКА =====
+const THEME_SECTION_HUES = ['130, 159, 255', '244, 114, 182', '251, 146, 60', '52, 211, 153', '167, 139, 250',
+    '250, 204, 21', '56, 189, 248', '248, 113, 113', '45, 212, 191', '192, 132, 252', '148, 163, 184'];
+
+/**
+ * Рисунки разделов: [что искать в названии, рисунок]. Берётся первое совпадение, поэтому
+ * частное стоит выше общего («Вход… к уроку» — раньше «урок»). Нет совпадения — эмодзи из таблицы.
+ * class="f" — мягкая заливка, class="s" — яркая деталь, остальное — контур.
+ */
+const THEME_PHONE = '<rect class="f" x="6" y="2" width="12" height="20" rx="3"/><path d="M10.5 19h3"/>';
+const THEME_ICONS = [
+    [/связ|звук|видео/i, '<path class="f" d="M4 13.5h2.2a1.3 1.3 0 0 1 1.3 1.3v3.4a1.3 1.3 0 0 1-1.3 1.3H6a2 2 0 0 1-2-2zM20 13.5h-2.2a1.3 1.3 0 0 0-1.3 1.3v3.4a1.3 1.3 0 0 0 1.3 1.3H18a2 2 0 0 0 2-2z"/><path d="M4 14v-2.5a8 8 0 0 1 16 0V14"/><path class="s" d="M9.5 9.8v2.4M12 8v6M14.5 9.8v2.4"/>'],
+    [/вход|авториз|логин/i, '<path class="f" d="M11 3.5h6.5a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H11"/><path class="s" d="M3.5 12h10M9.8 8.2l3.8 3.8-3.8 3.8"/>'],
+    [/parents|родител/i, `${THEME_PHONE}<path class="s fill" d="M12 14.2c-2.6-1.6-3.5-2.9-3.5-4.2a1.8 1.8 0 0 1 3.5-.7A1.8 1.8 0 0 1 15.5 10c0 1.3-.9 2.6-3.5 4.2z"/>`],
+    [/teachers|преподав|учител/i, `${THEME_PHONE}<path class="s fill" d="M12 7.2 7.9 9.2 12 11.2l4.1-2z"/><path class="s" d="M9.7 10.6v2.3c1.3 1 3.3 1 4.6 0v-2.3"/>`],
+    [/приложени|app/i, `${THEME_PHONE}<path class="s fill" d="M12 6.3l1.15 2.95 2.95 1.15-2.95 1.15L12 14.5l-1.15-2.95L7.9 10.4l2.95-1.15z"/>`],
+    [/кабинет|лк|профил/i, '<path class="f" d="M3.5 10.8 12 3.5l8.5 7.3v7.7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><circle class="s" cx="12" cy="11.7" r="2.1"/><path class="s" d="M8.3 17.5a3.8 3.8 0 0 1 7.4 0"/>'],
+    [/дз|домашн|вимбокс/i, '<path class="f" d="M6 3h9.5L19 6.5V19a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a1 1 0 0 1 1-1z"/><path d="M8.5 8h4M8.5 11.5h2.5"/><path class="s" d="m9.5 16 2 2 4.2-4.6"/>'],
+    [/оплат|финанс|баланс|рассроч/i, '<rect class="f" x="2.5" y="5" width="19" height="14" rx="3"/><path class="s" d="M2.5 9.7h19"/><path d="M6.5 15h3.5"/><circle class="s fill" cx="16.7" cy="14.8" r="1.2"/>'],
+    [/отзыв|пожелан|предложен/i, '<path class="f" d="M6 3.5h12a3 3 0 0 1 3 3v7.5a3 3 0 0 1-3 3h-5.5L8 21v-4H6a3 3 0 0 1-3-3V6.5a3 3 0 0 1 3-3z"/><path class="s fill" d="m12 6.3 1.25 2.55 2.8.4-2.03 1.98.48 2.8L12 12.7l-2.5 1.33.48-2.8L7.95 9.25l2.8-.4z"/>'],
+    [/урок|функционал/i, '<rect class="f" x="2.5" y="3.5" width="19" height="13" rx="2.5"/><path d="M12 16.5v2M8 21l4-2.5 4 2.5"/><path class="s fill" d="M10.2 7.2v5.6l4.6-2.8z"/>'],
+    [/внутр|проч|друг/i, '<path class="f" d="M3 7a2 2 0 0 1 2-2h4.2l2.3 2.5H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle class="s fill" cx="8" cy="13.2" r="1"/><circle class="s fill" cx="12" cy="13.2" r="1"/><circle class="s fill" cx="16" cy="13.2" r="1"/>']
+];
+
+/** Значок раздела: рисунок по названию, иначе эмодзи из таблицы, иначе первая буква. */
+function fillThemeIcon(el, name, emoji) {
+    const art = THEME_ICONS.find(([pattern]) => pattern.test(name))?.[1];
+    if (art) el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${art}</svg>`; // своя разметка, не из таблицы
+    else el.textContent = emoji || [...name][0].toUpperCase();
+}
+
+/** «📱Приложение Skyeng 👩‍💻» → значок и чистое название. Конечный значок точнее: начальные повторяются. */
+function splitThemeLabel(label) {
+    const emoji = '(?:\\p{Extended_Pictographic}(?:\\uFE0F|\\p{Emoji_Modifier}|\\u200D\\p{Extended_Pictographic})*)';
+    const text = String(label ?? '').trim();
+    const start = text.match(new RegExp(`^${emoji}+`, 'u'))?.[0] || '';
+    const rest = text.slice(start.length).trim();
+    const end = rest.match(new RegExp(`${emoji}+$`, 'u'))?.[0] || '';
+    const name = rest.slice(0, rest.length - end.length).trim().replace(/(\S)\(/g, '$1 (');
+    return name ? { icon: end || start, name } : { icon: '', name: text };
+}
+
+const sectionNameOf = (btn) =>
+    document.querySelector(`.theme-main-btn[data-page-id="${btn.dataset.theme}"]`)?.dataset.name || 'Тема';
+
+const themesCountText = (n) => {
+    const m10 = n % 10, m100 = n % 100;
+    const word = m10 === 1 && m100 !== 11 ? 'тема' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'темы' : 'тем';
+    return `${n} ${word}`;
+};
+
+/** Что видно в колонке тем: разделы, один открытый раздел или результаты поиска. */
+function syncThemesView() {
+    const searching = Boolean(themesEl('search4Theme').value.trim());
+    const open = document.querySelector('.theme-page.is-open');
+
+    themesEl('foundSubthemes').hidden = !searching;
+    themesEl('themes_body').hidden = searching;
+    themesEl('clearThemeSearch').hidden = !searching;
+    themesEl('themesRecent').hidden = searching || Boolean(open) || !Number(themesEl('themesRecent').dataset.count);
+    themesEl('backtomenu').style.display = open && !searching ? '' : 'none';
+    document.querySelectorAll('.theme-main-btn').forEach((btn) => { btn.hidden = Boolean(open); });
+
+    const section = open && document.querySelector(`.theme-main-btn[data-page-id="${open.id.slice(5)}"]`);
+    themesEl('themesHeading').textContent = searching ? 'Найдено' : section ? section.dataset.name : 'Темы';
+    themesEl('themesNote').textContent = searching
+        ? String(themesEl('foundSubthemes').querySelectorAll('button').length)
+        : open ? themesCountText(open.children.length) : '';
+}
+
+function openThemePage(pageId) {
+    document.querySelectorAll('.theme-page').forEach((page) =>
+        page.classList.toggle('is-open', page.id === `page_${pageId}`));
+    syncThemesView();
+    themesEl('themes_body').scrollTop = 0;
+}
+
+/** Размер шрифта из таблицы. Мельче 12 px не ставим: такие подписи не прочитать, текст теперь переносится. */
+function applyTableFont(el, fontSize) {
+    if (Number(fontSize) > 0) el.style.fontSize = `${Math.max(12, Number(fontSize))}px`;
+}
+
+function openSmartroomForm() {
+    const form = document.getElementById('AF_Smartroomform');
+    if (form && getComputedStyle(form).display === 'none') document.getElementById('smartroomform')?.click();
+}
+
+function createTagButton(name, value, hint) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.name = 'tagssbtn';
+    btn.className = 'searchSubthemes';
+    btn.textContent = name;
+    btn.value = value;
+    btn.title = `${hint ? `${hint}. ` : ''}Нажмите, чтобы сразу поставить только этот тег`;
+    btn.addEventListener('click', async () => {
+        const ok = await runThemeAction(btn, () => newTaggg(value));
+        if (ok && value === 'smartroom') openSmartroomForm();
+    });
+    return btn;
 }
 
 function refreshThemesBtns() {
-    const areaThbtns = document.getElementById('themes_body');
-    const areaTagbtns = document.getElementById('tags_body');
+    const themesBody = themesEl('themes_body');
+    const tagsBody = themesEl('tags_body');
 
-    areaThbtns.innerHTML = '';
-    areaTagbtns.innerHTML = '';
+    // Таблица обновляется в фоне: отмеченные теги и открытый раздел при этом не сбрасываем
+    const checked = new Set([...document.querySelectorAll('input[name="tagcheck"]:checked')].map((cb) => cb.value));
+    const openName = document.querySelector('.theme-page.is-open')
+        && themesEl('themesHeading').textContent;
 
-    let currentThemePageId = -1;
-    let currentThemePage = null;
-    let addTagFlag = false;
+    themesBody.replaceChildren();
+    tagsBody.replaceChildren();
 
-    tableth.forEach(row => {
+    let pageId = -1;
+    let page = null;
+    let inTags = false;
+
+    tableth.forEach((row) => {
         const [type, label, title, fontSize] = row;
 
-        if (type === '') {
-            addTagFlag = false;
-            return;
-        }
-
-        if (type === 'Тэги') {
-            addTagFlag = true;
-            return;
-        }
+        if (type === '') { inTags = false; return; }
+        if (type === 'Тэги') { inTags = true; return; }
 
         if (type === 'Темы') {
-            currentThemePageId++;
-            addTagFlag = false;
+            pageId++;
+            inTags = false;
+            const { icon, name } = splitThemeLabel(label);
 
-            const mainBtn = document.createElement('button');
-            mainBtn.className = 'af-item-btn theme-main-btn';
-            mainBtn.textContent = label;
-            mainBtn.dataset.pageId = currentThemePageId;
-            if (title) mainBtn.title = title;
-            if (fontSize) mainBtn.style.fontSize = `${fontSize}px`;
-            mainBtn.addEventListener('click', pagethClick);
-            areaThbtns.appendChild(mainBtn);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'theme-main-btn';
+            btn.dataset.pageId = pageId;
+            btn.dataset.name = name;
+            btn.style.setProperty('--hue', THEME_SECTION_HUES[pageId % THEME_SECTION_HUES.length]);
+            if (title) btn.title = title;
 
-            currentThemePage = document.createElement('div');
-            currentThemePage.id = `page_${currentThemePageId}`;
-            currentThemePage.className = 'af-grid-themes theme-page';
-            areaThbtns.appendChild(currentThemePage);
+            const iconEl = document.createElement('span');
+            iconEl.className = 'af-theme-icon';
+            iconEl.setAttribute('aria-hidden', 'true');
+            fillThemeIcon(iconEl, name, icon);
+            const text = document.createElement('span');
+            text.className = 'af-theme-text';
+            text.textContent = name;
+            applyTableFont(text, fontSize);
+            text.append(document.createElement('small'));
+            btn.append(iconEl, text);
 
+            const id = pageId;
+            btn.addEventListener('click', () => openThemePage(id));
+
+            page = document.createElement('div');
+            page.id = `page_${pageId}`;
+            page.className = 'theme-page';
+            themesBody.append(btn, page);
             return;
         }
 
-        const subBtn = document.createElement('button');
-        subBtn.textContent = type;
-        subBtn.value = label;
-        subBtn.className = 'af-item-btn searchSubthemes';
-        subBtn.dataset.theme = currentThemePageId;
-        if (title) subBtn.title = title;
-        if (fontSize) subBtn.style.fontSize = `${fontSize}px`;
-
-        if (!addTagFlag && currentThemePage) {
-            subBtn.addEventListener('click', e => setTheme(e.currentTarget.value));
-            currentThemePage.appendChild(subBtn);
-        } else {
-            subBtn.name = "tagssbtn";
-
-            subBtn.addEventListener('click', e => {
-                const val = e.currentTarget.value;
-                if (val === 'refusal_of_help') RefBtnTag(val);
-                else if (val === 'smartroom') SmartBtnTag(val);
-                else newTaggg(val);
-            });
-
-            if (KCThemesFlag === 0) {
-                const wrapper = document.createElement('div');
-                wrapper.className = 'af-tag-row';
-
-                const checkbox = document.createElement('input');
-                checkbox.type = 'checkbox';
-                checkbox.name = 'tagcheck';
-                checkbox.className = 'af-checkbox';
-                checkbox.value = label;
-
-                wrapper.appendChild(checkbox);
-                wrapper.appendChild(subBtn);
-                areaTagbtns.appendChild(wrapper);
-            } else {
-                areaTagbtns.appendChild(subBtn);
-            }
+        if (!inTags && page) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'searchSubthemes';
+            btn.dataset.theme = pageId;
+            btn.textContent = type;
+            btn.value = label;
+            if (title) btn.title = title;
+            applyTableFont(btn, fontSize);
+            btn.addEventListener('click', () => applyThemeFrom(btn));
+            page.append(btn);
+            return;
         }
+
+        const tagBtn = createTagButton(type, label, title);
+        applyTableFont(tagBtn, fontSize);
+        if (KCThemesFlag !== 0) {
+            tagsBody.append(tagBtn);
+            return;
+        }
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'af-tag-row';
+        // Нажимать можно на всю область вокруг галочки, а не только на неё
+        const hit = document.createElement('label');
+        hit.className = 'af-check-hit';
+        hit.title = 'Отметить, чтобы поставить несколько тегов вместе';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.name = 'tagcheck';
+        checkbox.className = 'af-checkbox';
+        checkbox.value = label;
+        checkbox.checked = checked.has(String(label));
+        checkbox.setAttribute('aria-label', `Отметить тег «${type}»`);
+        hit.append(checkbox);
+        wrapper.append(hit, tagBtn);
+        tagsBody.append(wrapper);
     });
 
-    document.querySelectorAll('.thonlyfortp').forEach(el => {
+    document.querySelectorAll('.theme-main-btn').forEach((btn) => {
+        const count = themesEl(`page_${btn.dataset.pageId}`).children.length;
+        btn.querySelector('small').textContent = themesCountText(count);
+        if (openName && btn.dataset.name === openName) themesEl(`page_${btn.dataset.pageId}`).classList.add('is-open');
+    });
+
+    document.querySelectorAll('.thonlyfortp').forEach((el) => {
         el.style.display = KCThemesFlag === 1 ? 'none' : '';
     });
+
+    updateMultitagButton();
+    renderFoundThemes();
+    renderRecentThemes();
 }
 
-// Снять выбор со всех тегов (подсветка строк снимется сама через :has)
+// ===== ТЕГИ =====
+const checkedTags = () => [...document.querySelectorAll('input[name="tagcheck"]:checked')].map((cb) => cb.value);
+
+function updateMultitagButton() {
+    const btn = themesEl('multitag');
+    if (btn.dataset.state) return; // сейчас показан результат отправки
+    const count = checkedTags().length;
+    btn.disabled = !count;
+    btn.textContent = count ? `Поставить теги: ${count}` : 'Отметьте теги галочками';
+}
+
 function clearTagSelection() {
-    document.querySelectorAll('input[name="tagcheck"]').forEach(cb => cb.checked = false);
+    document.querySelectorAll('input[name="tagcheck"]').forEach((cb) => { cb.checked = false; });
+    updateMultitagButton();
 }
 
-// Функция для полного сброса поиска
-function resetSearch() {
-    const searchInput = document.getElementById('search4Theme');
-    const foundField = document.getElementById('foundSubthemes');
-    const themesColumnBody = document.getElementById('themes_body');
+themesEl('tags_body').addEventListener('change', updateMultitagButton);
 
-    if (searchInput) searchInput.value = ""; // Очищаем текст в инпуте
-    if (foundField) {
-        foundField.innerHTML = ""; // Удаляем результаты поиска
-        foundField.style.display = 'none'; // Скрываем контейнер результатов
-    }
-    if (themesColumnBody) {
-        themesColumnBody.style.display = ''; // Возвращаем стандартный список тем
-    }
-}
-
-document.getElementById('ClearSmartroomData').addEventListener('click', () => {
-    clearTagSelection();
-    resetSearch();
-});
-
-document.getElementById('multitag').addEventListener('click', async e => {
+themesEl('multitag').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const chatId = getChatId();
-    if (!chatId || btn.disabled) return;
+    const tags = checkedTags();
+    if (!tags.length || btn.dataset.state) return;
 
-    const tagsvaluesarr = [...document.querySelectorAll('input[name="tagcheck"]:checked')].map(cb => cb.value);
+    btn.textContent = 'Ставлю теги…';
+    const ok = await runThemeAction(btn, (chatId) =>
+        setChatPayload(chatId, [{ name: 'tags', value: tags }], 'Теги не поставлены, выбор сохранён'));
 
-    if (tagsvaluesarr.length === 0) {
-        createAndShowButton('Не выбраны теги. Выберите 1 или несколько.', 'error');
-        return;
-    }
-
-    if (tagsvaluesarr.includes('smartroom')) {
-        const smartForm = document.getElementById('AF_Smartroomform');
-        if (smartForm && smartForm.style.display === 'none') {
-            document.getElementById('smartroomform')?.click();
-        }
-    }
-
-    const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = '⏳ Отправка...';
-
-    try {
-        const res = await fetch(`https://skyeng.autofaq.ai/api/conversation/${chatId}/payload`, {
-            method: "POST",
-            headers: {
-                "content-type": "application/json",
-                "x-csrf-token": aftoken
-            },
-            body: JSON.stringify({
-                conversationId: chatId,
-                elements: [{ name: "tags", value: tagsvaluesarr }]
-            }),
-            credentials: "include"
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
+    if (ok) {
+        if (tags.includes('smartroom')) openSmartroomForm();
         clearTagSelection();
-        btn.textContent = `✓ Отправлено (${tagsvaluesarr.length})`;
-    } catch (err) {
-        console.error('Payload error:', err);
-        createAndShowButton('Не удалось отправить теги, выбор сохранён — попробуйте ещё раз.', 'error');
-        btn.textContent = originalText;
-    } finally {
-        setTimeout(() => {
-            btn.textContent = originalText;
-            btn.disabled = false;
-        }, 1200);
+        btn.textContent = `Готово, тегов: ${tags.length}`;
     }
+    setTimeout(updateMultitagButton, ok ? 1600 : 0);
+    if (!ok) setTimeout(updateMultitagButton, 1600);
 });
 
-document.getElementById('linktojirasend').addEventListener('click', async () => {
-    const input = document.getElementById('linktojiracoment');
-    const getval = input.value.trim();
-    const chatId = getChatId();
+// ===== ПОИСК =====
+function renderFoundThemes() {
+    const query = themesEl('search4Theme').value.toLowerCase().trim();
+    const found = themesEl('foundSubthemes');
+    found.replaceChildren();
+    if (!query) return;
 
-    if (getval && !chatId) createAndShowButton('Сначала откройте чат', 'warning');
-    if (getval && chatId) {
-        if (window.location.href.includes('tickets/assigned')) sendCommentQuiet(getval, chatId);
-        const saved = await setChatPayload(chatId, [{ name: "taskUrl", value: getval }], 'Ссылка на задачу не записана в чат');
-        if (saved) input.value = "";
+    let lastSection = null;
+    document.querySelectorAll('#themes_body .searchSubthemes').forEach((source) => {
+        const section = sectionNameOf(source);
+        // Ищем и по разделу: «оплата» покажет все темы оплаты
+        if (!`${section} ${source.textContent}`.toLowerCase().includes(query)) return;
+
+        if (section !== lastSection) {
+            const group = document.createElement('div');
+            group.className = 'af-found-group';
+            group.textContent = section;
+            found.append(group);
+            lastSection = section;
+        }
+        const btn = source.cloneNode(true);
+        delete btn.dataset.state;
+        btn.addEventListener('click', () => applyThemeFrom(btn));
+        found.append(btn);
+    });
+
+    if (!found.children.length) {
+        const empty = document.createElement('div');
+        empty.className = 'af-empty';
+        empty.textContent = 'Такой темы нет. Попробуйте другое слово.';
+        found.append(empty);
     }
-});
+}
 
-document.getElementById("search4Theme").addEventListener("input", function () {
-    const query = this.value.toLowerCase().trim();
-    const foundField = document.getElementById('foundSubthemes');
-    const mainLayout = document.querySelector('.af-main-layout');
-    const themesColumnBody = document.getElementById('themes_body'); // Берем только колонку тем
+function resetSearch() {
+    themesEl('search4Theme').value = '';
+    renderFoundThemes();
+    syncThemesView();
+}
 
-    if (!query) {
-        foundField.innerHTML = "";
-        foundField.style.display = 'none';
-        themesColumnBody.style.display = ''; // Возвращаем обычные темы
+themesEl('search4Theme').addEventListener('input', () => { renderFoundThemes(); syncThemesView(); });
+themesEl('clearThemeSearch').addEventListener('click', () => { resetSearch(); themesEl('search4Theme').focus(); });
+themesEl('ClearSmartroomData').addEventListener('click', () => { clearTagSelection(); resetSearch(); });
+themesEl('backtomenu').addEventListener('click', () => openThemePage(null));
+
+// ===== JIRA =====
+async function sendJiraLink() {
+    const input = themesEl('linktojiracoment');
+    const link = input.value.trim();
+    if (!link) {
+        input.focus();
         return;
     }
-
-    // Скрываем основные темы, но оставляем Теги (mainLayout не трогаем)
-    themesColumnBody.style.display = 'none';
-    foundField.style.display = 'grid';
-    foundField.innerHTML = "";
-
-    const buttons = [...document.querySelectorAll(".searchSubthemes")].filter(btn => btn.name !== "tagssbtn");
-
-    buttons.forEach(btn => {
-        if (btn.textContent.toLowerCase().includes(query)) {
-            const themePageId = btn.dataset.theme;
-            const parentThemeBtn = document.querySelector(`.theme-main-btn[data-page-id="${themePageId}"]`);
-            const themeName = parentThemeBtn ? parentThemeBtn.textContent.trim() : "Тема";
-
-            const card = document.createElement('div');
-            card.className = 'af-found-card';
-
-            const badge = document.createElement('div');
-            badge.className = 'af-found-badge';
-            badge.textContent = themeName;
-
-            const cloneBtn = btn.cloneNode(true);
-
-            cloneBtn.addEventListener('click', () => {
-                setTheme(cloneBtn.value);
-
-                // Визуальный отклик
-                const originalText = cloneBtn.textContent;
-                const originalBg = cloneBtn.style.background;
-
-                cloneBtn.textContent = "✓ Отправлено";
-                cloneBtn.style.background = "rgba(74, 222, 128, 0.2)";
-
-                setTimeout(() => {
-                    cloneBtn.textContent = originalText;
-                    cloneBtn.style.background = originalBg;
-                }, 700);
-            });
-
-            card.appendChild(badge);
-            card.appendChild(cloneBtn);
-            foundField.appendChild(card);
-        }
+    const ok = await runThemeAction(themesEl('linktojirasend'), (chatId) => {
+        if (window.location.href.includes('tickets/assigned')) sendCommentQuiet(link, chatId);
+        return setChatPayload(chatId, [{ name: 'taskUrl', value: link }], 'Ссылка на задачу не записана в чат');
     });
+    if (ok) input.value = '';
+}
+themesEl('linktojirasend').addEventListener('click', sendJiraLink);
+themesEl('linktojiracoment').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendJiraLink(); });
+
+// ===== ОБНОВЛЕНИЕ ИЗ ТАБЛИЦЫ =====
+themesEl('getnewthdata').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.dataset.state) return;
+    btn.dataset.state = 'busy';
+    const ok = await startThemes().catch(() => false);
+    btn.dataset.state = ok ? 'done' : 'error';
+    if (!ok) themesNotify('Темы не обновились, показан прошлый список', 'error');
+    setTimeout(() => { delete btn.dataset.state; }, 1500);
 });
 
-const refreshBtn = document.getElementById('getnewthdata');
-if (refreshBtn) {
-    refreshBtn.onclick = async function () {
-        const btn = this;
-        const originalHTML = btn.innerHTML;
-
-        btn.disabled = true;
-        btn.innerHTML = "⏳";
-        btn.style.opacity = "0.6";
-
-        const backBtn = document.getElementById('backtomenu');
-        if (backBtn) backBtn.style.display = 'none';
-        document.querySelectorAll('.theme-page').forEach(el => el.classList.remove('is-open'));
-        document.querySelectorAll('.theme-main-btn').forEach(el => el.style.display = '');
-
-        const isSuccess = await startThemes();
-
-        btn.innerHTML = isSuccess ? "✓" : "✕";
-        btn.style.color = isSuccess ? "#4ade80" : "#f87171";
-
-        setTimeout(() => {
-            btn.innerHTML = originalHTML;
-            btn.disabled = false;
-            btn.style.opacity = "1";
-            btn.style.color = "";
-        }, 2000);
-    };
-}
+// Загрузка — после объявления всего, что нужно для отрисовки
+startThemes();

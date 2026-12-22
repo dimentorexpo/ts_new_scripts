@@ -10,10 +10,19 @@
     const API = 'https://skyeng.autofaq.ai/api';
     const SERVICE_ID = '361c681b-340a-4e47-9342-c7309e27e7b5';
 
-    const OPERATOR_GROUPS = new Set([
-        'c7bbb211-a217-4ed3-8112-98728dc382d8',
-        '8266dbb1-db44-4910-8b5f-a140deeec5c0'
-    ]);
+    // Таргеты — те же, что в «Статистике»
+    const SLA_TARGET = 81;
+    const AFRT_TARGET = 86;
+
+    // Почему у чата нет AFRT (см. chmafCalcAfrt в utils.js)
+    const AFRT_SKIP_REASONS = {
+        'transfer-in': 'AFRT не считается: чат переведён в ТП из другой группы',
+        'transfer-out': 'AFRT не считается: чат ушёл из ТП в другую группу до первого ответа',
+        'not-tp': 'AFRT не считается: чат не был в группе ТП',
+        'no-reply': 'AFRT не считается: оператор не ответил',
+        'no-question': 'AFRT не считается: чат начал не клиент',
+        'bad-time': 'AFRT не посчитан: не удалось прочитать время сообщений'
+    };
 
     const DEPARTMENTS = [
         ['Техподдержка 2-я линия crm2', '2ЛТП'],
@@ -234,10 +243,96 @@
         delete group.data;
     }
 
+    const UNKNOWN_THEME = 'Неизвестная тематика';
+
+    /** Название по ID. Неизвестные показываем с ID, чтобы разные темы не сливались в одну. */
+    function themeTitle(topicId) {
+        if (!topicId) return 'Без тематики';
+        return themeNames.get(String(topicId)) ?? `${UNKNOWN_THEME} · ID ${topicId}`;
+    }
+
+    /** Строки таблицы «Тематики»: ['Темы', раздел] открывает раздел, дальше [название, ID]. */
+    function addThemeRows(rows) {
+        let section = '';
+
+        for (const row of Array.isArray(rows) ? rows : []) {
+            const [name, value] = row;
+
+            if (name === 'Темы') {
+                section = String(value ?? '').trim();
+                continue;
+            }
+            if (name === 'Тэги' || name === '') {
+                section = '';
+                continue;
+            }
+
+            const id = String(value ?? '').trim();
+            if (section && /^\d+$/.test(id) && !themeNames.has(id)) {
+                themeNames.set(id, `${section} · ${String(name).trim()}`);
+            }
+        }
+    }
+
+    let extraThemesLoaded = false;
+
+    /**
+     * Темы, которых нет в списке выше, ищем там, откуда их ставят операторы:
+     * в таблицах «Тематики» (ТП и КЦ) и в списке серверных тематик.
+     * Ошибка здесь не мешает поиску: у темы просто останется ID.
+     */
+    async function loadExtraThemes() {
+        if (extraThemesLoaded) return;
+        let complete = true;
+
+        // Таблица текущего отдела уже загружена модулем Themes.js
+        if (typeof tableth !== 'undefined') addThemeRows(tableth);
+
+        try {
+            const addresses = await chrome.storage.local.get(['TP_addrth', 'KC_addrth']);
+
+            await Promise.all(Object.values(addresses).filter(Boolean).map(async address => {
+                const key = `chmafThemesCache:${address}`; // тот же кэш, что у Themes.js
+                const cached = (await chrome.storage.local.get(key))[key]?.rows;
+
+                try {
+                    addThemeRows(cached?.length
+                        ? cached
+                        : (await fetchGasJson(address, 10_000))?.result);
+                } catch (error) {
+                    complete = false;
+                    console.warn('[AF Grabber] Таблица тематик не загрузилась:', error);
+                }
+            }));
+        } catch (error) {
+            complete = false;
+            console.warn('[AF Grabber] Адреса таблиц тематик недоступны:', error);
+        }
+
+        if (typeof loadServerThemes === 'function') {
+            const rows = await Promise.race([
+                loadServerThemes(),
+                new Promise(resolve => setTimeout(resolve, 10_000, []))
+            ]);
+
+            if (!rows.length) complete = false;
+            for (const row of rows) {
+                const id = String(row?.[4] ?? '').trim();
+                const name = String(row?.[3] ?? '').trim();
+                if (/^\d+$/.test(id) && name && !themeNames.has(id)) {
+                    themeNames.set(id, `Серверные · ${name}`);
+                }
+            }
+        }
+
+        extraThemesLoaded = complete; // не загрузилось — попробуем при следующем поиске
+    }
+
     const state = {
         operators: [],
         records: [],
         columnFilters: new Map(),
+        sort: { field: 'date', dir: -1 },
         busy: false,
         operatorsLoadedAt: 0,
 
@@ -245,6 +340,8 @@
             group: 'theme',
             mode: 'timeline',
             view: 'chart',
+            step: 2, // получасов в делении: 2 — час, 1 — 30 минут
+            sort: { field: 'count', dir: -1 },
             selected: new Set(),
             initializedFor: ''
         }
@@ -283,7 +380,7 @@
 }
 
 #AF_Grabber .ag {
-    width: min(780px, calc(100vw - 24px));
+    width: min(1120px, calc(100vw - 24px));
     max-height: calc(100vh - 24px);
     overflow-y: auto;
     overflow-x: hidden;
@@ -457,8 +554,11 @@
     border-radius: 10px;
     background: #182335;
     color: #a9c0ff;
-    font-size: 14px;
-    font-weight: 700;
+}
+
+#AF_Grabber .ag-mark svg {
+    width: 18px;
+    height: 18px;
 }
 
 #AF_Grabber .ag-head h2 {
@@ -653,61 +753,144 @@
 }
 
 #AF_Grabber .ag-progress {
-    height: 5px;
+    height: 4px;
     overflow: hidden;
-    border-radius: 6px;
+    border-radius: 4px;
     background: #1e293b;
     margin: 8px 0;
+    opacity: 0;
+    transition: opacity .3s ease;
+}
+
+#AF_Grabber .ag-progress[data-active="true"] {
+    opacity: 1;
 }
 
 #AF_Grabber .ag-progress > span {
     display: block;
     width: 0;
     height: 100%;
-    background: linear-gradient(90deg, #4268c9, #7293ed);
+    background: #7293ed;
     border-radius: inherit;
     transition: width .2s ease;
+}
+
+#AF_Grabber .ag [hidden] {
+    display: none !important;
+}
+
+/* Быстрый выбор периода — слитная группа кнопок */
+#AF_Grabber .ag-presets {
+    display: inline-flex;
+}
+
+#AF_Grabber .ag .ag-presets button,
+#AF_Grabber .ag .ag-presets button:hover:not(:disabled) {
+    padding: 8px 12px;
+    border-radius: 0;
+    margin-left: -1px;
+    transform: none;
+}
+
+#AF_Grabber .ag .ag-presets button:first-child {
+    margin-left: 0;
+    border-radius: 9px 0 0 9px;
+}
+
+#AF_Grabber .ag .ag-presets button:last-child {
+    border-radius: 0 9px 9px 0;
+}
+
+#AF_Grabber .ag-badge,
+#ag-analytics .ag-badge {
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 7px;
+    background: #2b4372;
+    color: #dbe5ff;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Показатели */
+#AF_Grabber .ag-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+}
+
+#AF_Grabber .ag-metric {
+    min-width: 0;
+    padding: 10px 12px;
+    background: #182335;
+    border: 1px solid #344258;
+    border-radius: 11px;
+}
+
+#AF_Grabber .ag-metric-label {
+    color: #a6b4cb;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#AF_Grabber .ag-metric b {
+    display: block;
+    margin: 1px 0;
+    color: #fff;
+    font-size: 21px;
+    line-height: 1.25;
+    font-weight: 700;
+    letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums;
+}
+
+#AF_Grabber .ag-metric[data-tone="good"] b { color: #86e0ae; }
+#AF_Grabber .ag-metric[data-tone="bad"] b { color: #ff9aac; }
+
+#AF_Grabber .ag-metric-note {
+    color: #a6b4cb;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Полоска процента; риска — таргет */
+#AF_Grabber .ag-meter {
+    position: relative;
+    height: 4px;
+    margin: 6px 0;
+    border-radius: 2px;
+    background: #2a3850;
+}
+
+#AF_Grabber .ag-meter > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: #7293ed;
+}
+
+#AF_Grabber .ag-metric[data-tone="good"] .ag-meter > span { background: #5cc48c; }
+#AF_Grabber .ag-metric[data-tone="bad"] .ag-meter > span { background: #ef7288; }
+
+#AF_Grabber .ag-meter > i {
+    position: absolute;
+    top: -3px;
+    width: 2px;
+    height: 10px;
+    border-radius: 1px;
+    background: #edf2fb;
 }
 
 #AF_Grabber .ag-result-head {
     justify-content: space-between;
     flex-wrap: wrap;
-    margin: 14px 0 10px;
+    min-height: 36px;
+    margin: 12px 0 8px;
     gap: 10px;
 }
 
-/* Метрики (аналог .qg5-stats) */
-#AF_Grabber .ag-metrics {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-}
-
-#AF_Grabber .ag-metric {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    padding: 7px 12px;
-    color: #a6b4cb;
-    background: #182335;
-    border: 1px solid #364660;
-    border-radius: 10px;
-    letter-spacing: .03em;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-}
-
-#AF_Grabber .ag-metric b {
-    color: #a9c0ff;
-    font-family: 'JetBrains Mono', 'SF Mono', monospace;
-    font-size: 12px;
-    font-weight: 700;
-}
-
-/* Таблица в стиле Queue.js */
+/* Таблицы */
 #AF_Grabber .ag-table-wrap,
 #ag-analytics .ag-analytics-table {
     max-height: min(48vh, 460px);
@@ -733,8 +916,8 @@
     padding: 9px 10px;
     border-bottom: 1px solid #344258;
     background: #182335;
-    color: #a9c0ff;
-    font-weight: 700;
+    color: #b6c6e6;
+    font-weight: 600;
     text-align: left;
     white-space: nowrap;
 }
@@ -742,12 +925,13 @@
 #AF_Grabber .ag td,
 #ag-analytics td {
     max-width: 230px;
-    padding: 8px 10px;
-    border-bottom: 1px solid #233044;
+    padding: 7px 10px;
+    border-bottom: 1px solid #1f2b3f;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: #edf2fb;
+    font-variant-numeric: tabular-nums;
 }
 
 #AF_Grabber .ag tbody tr {
@@ -756,20 +940,187 @@
     transition: background-color .15s ease;
 }
 
-#AF_Grabber .ag tbody tr:nth-child(even) {
-    background: #141d2d;
+#AF_Grabber .ag tbody tr:hover td {
+    background: #1e2c42;
 }
 
-#AF_Grabber .ag tbody tr:hover td {
-    background: #23334b;
+#AF_Grabber .ag tbody tr:focus-visible {
+    outline-offset: -2px;
+}
+
+#AF_Grabber .ag tbody tr[data-opened="true"] td {
+    background: #22345a;
+}
+
+/* Заголовок столбца: клик по названию сортирует, воронка фильтрует */
+#AF_Grabber .ag .ag-th {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+}
+
+#AF_Grabber .ag .ag-table-wrap th button {
+    min-height: 0;
+    padding: 2px 3px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    gap: 4px;
+    transform: none;
+}
+
+#AF_Grabber .ag .ag-table-wrap th button:hover:not(:disabled) {
+    background: #2a3b57;
+    color: #fff;
+    transform: none;
+}
+
+#AF_Grabber .ag .ag-table-wrap th .ag-filter-btn {
+    padding: 4px;
+    color: #7486a6;
+}
+
+#AF_Grabber .ag .ag-table-wrap th .ag-filter-btn[data-active="true"] {
+    background: #4268c9;
     color: #fff;
 }
 
-#AF_Grabber .ag-empty {
-    padding: 28px;
+#AF_Grabber .ag-filter-btn svg {
+    display: block;
+    width: 11px;
+    height: 11px;
+}
+
+#AF_Grabber .ag .ag-dim {
+    color: #7d8ca8;
+}
+
+#AF_Grabber .ag .ag-sub {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #93a2bd;
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+#AF_Grabber .ag .ag-chat-id {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: 'JetBrains Mono', 'SF Mono', monospace;
+    color: #a9c0ff;
+}
+
+#AF_Grabber .ag .ag-table-wrap td .ag-copy {
+    min-height: 0;
+    padding: 4px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: #7486a6;
+    transform: none;
+}
+
+#AF_Grabber .ag .ag-table-wrap td .ag-copy:hover:not(:disabled) {
+    background: #2f4364;
+    color: #fff;
+    transform: none;
+}
+
+#AF_Grabber .ag .ag-table-wrap td .ag-copy[data-done="true"] {
+    color: #86e0ae;
+}
+
+#AF_Grabber .ag-copy svg {
+    display: block;
+    width: 13px;
+    height: 13px;
+}
+
+/* Значения-метки */
+#AF_Grabber .ag .ag-pill {
+    display: inline-block;
+    min-width: 26px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: #22304a;
+    color: #c6d3ec;
+    font-weight: 600;
+    text-align: center;
+}
+
+#AF_Grabber .ag .ag-pill[data-tone="good"] { background: rgba(72, 187, 128, .16); color: #8fe3b4; }
+#AF_Grabber .ag .ag-pill[data-tone="warn"] { background: rgba(236, 190, 90, .16); color: #f3d38a; }
+#AF_Grabber .ag .ag-pill[data-tone="bad"] { background: rgba(255, 105, 130, .16); color: #ffa9b8; }
+
+#AF_Grabber .ag-empty,
+#ag-analytics .ag-empty {
+    padding: 36px 28px;
     color: var(--ag-muted);
     text-align: center;
     font-size: 13px;
+}
+
+#ag-column-popover[data-wide="true"] {
+    width: min(380px, calc(100vw - 20px));
+}
+
+#ag-column-popover .ag-unknown-note {
+    margin: 4px 0 0;
+    color: var(--ag-muted);
+}
+
+#ag-column-popover .ag-unknown-controls {
+    display: flex;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+#ag-column-popover .ag-unknown {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #344258;
+}
+
+#ag-column-popover .ag-unknown .ag-unknown-chat {
+    display: block;
+    width: 100%;
+    min-height: 0;
+    margin-top: 3px;
+    padding: 4px 8px;
+    border-color: transparent;
+    border-radius: 6px;
+    color: #a9c0ff;
+    font: 12px/1.4 'JetBrains Mono', 'SF Mono', monospace;
+    text-align: left;
+    transform: none;
+}
+
+#ag-column-popover .ag-popover-search {
+    width: 100%;
+    min-height: 34px;
+    margin-top: 8px;
+    padding: 0 10px;
+    border: 1px solid #3a4961;
+    border-radius: 9px;
+    background: #0d1625;
+    color: #edf2fb;
+    font: inherit;
+}
+
+#ag-column-popover label[hidden] {
+    display: none;
+}
+
+#ag-column-popover .ag-popover-count {
+    margin-left: auto;
+    padding-left: 8px;
+    color: var(--ag-muted);
+    font-variant-numeric: tabular-nums;
 }
 
 /* Выпадающие списки и поповеры колонок */
@@ -823,6 +1174,8 @@
 /* Стили выпадающего списка тематик */
 #AF_Grabber .ag .ag-theme-row .ag-theme-dropdown {
     position: relative;
+    border: 0;
+    background: none;
     min-width: 0;
     width: 100%;
 }
@@ -908,9 +1261,9 @@
 #ag-analytics {
     position: fixed;
     top: 45px;
-    left: max(12px, calc((100vw - 980px) / 2));
+    left: max(12px, calc((100vw - 1040px) / 2));
     z-index: var(--z-popover, 2147483000);
-    width: min(980px, calc(100vw - 24px));
+    width: min(1040px, calc(100vw - 24px));
     max-height: calc(100vh - 24px);
     overflow: hidden;
     border: 1px solid #344258;
@@ -949,11 +1302,95 @@
     gap: 8px;
 }
 
+#AF_Grabber .ag .ag-presets button[aria-pressed="true"],
 #ag-analytics button[aria-pressed="true"] {
     background: #2b4372;
     border-color: #7093e6;
-    box-shadow: 0 0 8px rgba(112, 147, 230, 0.35);
     color: #fff;
+}
+
+#ag-analytics [hidden] {
+    display: none !important;
+}
+
+#ag-analytics .ag-seg {
+    display: inline-flex;
+}
+
+#ag-analytics .ag-seg button,
+#ag-analytics .ag-seg button:hover:not(:disabled) {
+    padding: 7px 12px;
+    border-radius: 0;
+    margin-left: -1px;
+    transform: none;
+}
+
+#ag-analytics .ag-seg button:first-child {
+    margin-left: 0;
+    border-radius: 9px 0 0 9px;
+}
+
+#ag-analytics .ag-seg button:last-child {
+    border-radius: 0 9px 9px 0;
+}
+
+#ag-analytics .ag-seg button[aria-pressed="true"] {
+    position: relative;
+    z-index: 1;
+}
+
+#ag-analytics .ag-export {
+    margin-left: auto;
+}
+
+/* Выводы над графиком */
+#ag-analytics .ag-insights {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 8px;
+}
+
+#ag-analytics .ag-insight {
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid #344258;
+    border-radius: 11px;
+    background: #182335;
+}
+
+#ag-analytics .ag-insight > * {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#ag-analytics .ag-insight span,
+#ag-analytics .ag-insight small {
+    color: #a6b4cb;
+    font-size: 11px;
+}
+
+#ag-analytics .ag-insight b {
+    margin: 2px 0;
+    color: #fff;
+    font-size: 15px;
+}
+
+/* Выбор категорий */
+#ag-analytics .ag-picker {
+    margin: 10px 0;
+    border: 1px solid #344258;
+    border-radius: 10px;
+    background: #151e2d;
+}
+
+#ag-analytics .ag-picker summary {
+    padding: 8px 12px;
+    color: #b6c9f5;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
 }
 
 #ag-analytics .ag-series-toolbar {
@@ -961,63 +1398,75 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    margin: 12px 0;
+    padding: 4px 12px 10px;
 }
 
 #ag-analytics .ag-series-toolbar input {
     flex: 1 1 180px;
-    max-width: 260px;
+    max-width: 280px;
 }
 
 #ag-analytics .ag-series-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    max-height: 110px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 2px 10px;
+    max-height: 190px;
     overflow: auto;
-    padding: 2px 0 8px;
+    padding: 0 12px 10px;
 }
 
 #ag-analytics .ag-series {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 6px;
-    max-width: 300px;
-    padding: 5px 8px;
-    border: 1px solid #344258;
-    border-radius: 8px;
-    background: #182335;
-    color: var(--ag-text);
+    gap: 8px;
+    min-width: 0;
+    padding: 4px 6px;
+    border-radius: 7px;
+    cursor: pointer;
+}
+
+#ag-analytics .ag-series:hover {
+    background: #1e2c40;
 }
 
 #ag-analytics .ag-series input {
+    flex: 0 0 auto;
     margin: 0;
     accent-color: #7293ed;
 }
 
-#ag-analytics .ag-series-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    cursor: pointer;
-    font-size: 12px;
+#ag-analytics .ag-series .ag-name {
+    flex: 1 1 auto;
+}
+
+#ag-analytics .ag-series b {
+    font-variant-numeric: tabular-nums;
 }
 
 #ag-analytics .ag-series .ag-only {
     min-height: 0;
-    padding: 2px 5px;
-    border: 1px solid #3a4961;
+    padding: 2px 6px;
     border-radius: 5px;
-    background: #111827;
+    background: transparent;
     color: var(--ag-muted);
-    font-size: 10px;
+    font-size: 11px;
 }
 
-#ag-analytics .ag-series .ag-only:hover {
-    color: #fff;
-    border-color: #657caa;
+#ag-analytics .ag-name {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
+#ag-analytics .ag-name small {
+    margin-left: 6px;
+    color: #93a2bd;
+    font-size: 11px;
+}
+
+/* Столбцы */
 #ag-analytics .ag-graph-scroll {
     overflow-x: auto;
     border: 1px solid #344258;
@@ -1027,45 +1476,169 @@
 
 #ag-analytics svg {
     display: block;
+    width: 100%;
+    height: auto;
+    font-family: inherit;
 }
 
-#ag-analytics .ag-bars {
-    display: grid;
-    gap: 8px;
-    padding: 14px;
+#ag-analytics .ag-column-hit {
+    fill: transparent;
 }
 
-#ag-analytics .ag-bar {
-    display: grid;
-    grid-template-columns: minmax(100px, 230px) 1fr 40px;
+#ag-analytics .ag-column:hover .ag-column-hit {
+    fill: rgba(130, 159, 255, .1);
+}
+
+.ag-swatch {
+    display: inline-block;
+    flex: 0 0 10px;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+}
+
+#ag-analytics .ag-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin-top: 10px;
+}
+
+#ag-analytics .ag-legend > span {
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 7px;
+    min-width: 0;
 }
 
-#ag-analytics .ag-bar-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+/* Тепловая карта */
+#ag-analytics .ag-heat-wrap {
+    max-height: 52vh;
+    overflow: auto;
+}
+
+#ag-analytics .ag-heat th,
+#ag-analytics .ag-heat td {
+    padding: 2px;
+    border: 0;
+    text-align: center;
+}
+
+#ag-analytics .ag-heat th {
+    padding: 8px 2px;
+    font-size: 11px;
+}
+
+#ag-analytics .ag-heat th:first-child,
+#ag-analytics .ag-heat td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    width: 250px;
+    max-width: 250px;
+    padding: 2px 12px;
+    background: #0d1625;
+    text-align: left;
+}
+
+#ag-analytics .ag-heat th:first-child {
+    z-index: 3;
+    background: #182335;
+}
+
+#ag-analytics .ag-heat td > span:not(.ag-name) {
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    height: 26px;
+    border-radius: 5px;
+    background: #141f31;
+    font-weight: 600;
+}
+
+#ag-analytics .ag-heat .ag-heat-total,
+#ag-analytics .ag-heat tfoot td {
+    padding: 7px 8px;
+    font-weight: 700;
+}
+
+#ag-analytics .ag-heat tfoot td {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    background: #182335;
+}
+
+#ag-analytics .ag-heat tfoot td:first-child {
+    z-index: 3;
+    padding-left: 12px;
+    background: #182335;
+}
+
+/* Сводка */
+#ag-analytics .ag-summary td {
+    max-width: 330px;
+}
+
+#ag-analytics .ag-summary th button {
+    min-height: 0;
+    padding: 2px 3px;
+    border: 0;
+    background: transparent;
+    color: inherit;
     font-size: 12px;
+    transform: none;
 }
 
-#ag-analytics .ag-bar-track {
-    height: 12px;
-    border-radius: 9px;
-    background: #1e293b;
-    border: 1px solid #344258;
+#ag-analytics .ag-summary td:nth-child(2) {
+    width: 210px;
 }
 
-#ag-analytics .ag-bar-fill {
+#ag-analytics .ag-summary td b {
+    display: inline-block;
+    width: 38px;
+}
+
+#ag-analytics .ag-count-bar {
+    display: inline-block;
+    width: 140px;
+    height: 8px;
+    border-radius: 3px;
+    background: #1b283c;
+    overflow: hidden;
+}
+
+#ag-analytics .ag-count-bar i {
+    display: block;
     height: 100%;
-    border-radius: inherit;
-    background: linear-gradient(90deg, #4268c9, #7293ed);
+    background: #7293ed;
 }
+
+#ag-analytics td[data-tone="good"] { color: #86e0ae; }
+#ag-analytics td[data-tone="bad"] { color: #ff9aac; }
+#ag-analytics td[data-tone="dim"] { color: #7d8ca8; }
 
 #ag-analytics .ag-hint {
     margin: 10px 0 0;
     color: var(--ag-muted);
     font-size: 11px;
+}
+
+#ag-tooltip strong {
+    display: block;
+    margin-bottom: 3px;
+    font-size: 12px;
+}
+
+#ag-tooltip .ag-tip-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+
+#ag-tooltip .ag-tip-row b {
+    margin-left: auto;
+    padding-left: 12px;
 }
 
 #ag-tooltip {
@@ -1182,13 +1755,13 @@
 <div class="ag">
     <div class="ag-head chmaf-drag-handle">
         <div class="ag-title">
-            <div class="ag-mark">📊</div>
+            <div class="ag-mark"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 15V9M9 15V3M15 15v-4"/></svg></div>
             <div>
                 <h2>Аналитика обращений</h2>
                 <div class="ag-caption">Чаты · фильтры · динамика</div>
             </div>
         </div>
-        <button type="button" class="buttonHide" data-action="close" title="Закрыть">❌</button>
+        <button type="button" class="buttonHide" data-action="close" title="Закрыть" aria-label="Закрыть">✕</button>
     </div>
 
     <div class="ag-controls">
@@ -1200,6 +1773,12 @@
         </div>
 
         <div class="ag-row">
+            <div class="ag-presets" data-id="presets" role="group" aria-label="Быстрый выбор периода">
+                <button type="button" data-preset="today">Сегодня</button>
+                <button type="button" data-preset="yesterday">Вчера</button>
+                <button type="button" data-preset="week">7 дней</button>
+                <button type="button" data-preset="month">Месяц</button>
+            </div>
             <button type="button" data-action="previous"
                     title="Сдвинуть обе даты на день назад">← День</button>
             <button type="button" data-action="next"
@@ -1222,7 +1801,7 @@
 
     <div class="ag-filters">
         <details>
-            <summary>Операторы</summary>
+            <summary>Операторы<span class="ag-badge" data-id="badge-operators" hidden></span></summary>
             <div class="ag-detail-body">
                 <button type="button" data-action="toggle-operators">
                     Выбрать всех / снять выбор
@@ -1233,7 +1812,7 @@
         </details>
 
         <details>
-            <summary>Оценки и теги</summary>
+            <summary>Оценки и теги<span class="ag-badge" data-id="badge-marks" hidden></span></summary>
             <div class="ag-detail-body">
                 <strong>Оценки</strong>
                 <div class="ag-checkgrid" data-id="marks"></div>
@@ -1244,7 +1823,7 @@
         </details>
 
         <details>
-            <summary>Дополнительные фильтры</summary>
+            <summary>Дополнительные фильтры<span class="ag-badge" data-id="badge-extra" hidden></span></summary>
             <div class="ag-detail-body">
                 <div class="ag-filter-columns">
                     <div class="ag-filter-section">
@@ -1275,11 +1854,15 @@
 
     <div class="ag-progress"><span data-id="progress"></span></div>
 
+    <div class="ag-metrics" data-id="metrics"></div>
+
     <div class="ag-result-head">
-        <div class="ag-metrics" data-id="metrics"></div>
-        <button type="button" data-action="export" disabled>
-            Скачать видимые CSV
-        </button>
+        <span class="ag-caption" data-id="shown"></span>
+        <div class="ag-row">
+            <button type="button" data-action="unknown-themes" hidden></button>
+            <button type="button" data-action="reset-columns" hidden>Сбросить фильтры столбцов</button>
+            <button type="button" data-action="export" disabled>Скачать CSV</button>
+        </div>
     </div>
 
     <div class="ag-table-wrap" data-id="table">
@@ -1314,39 +1897,51 @@
             <div>
                 <strong>Аналитика</strong>
                 <div style="color:#a6b4cb;font-size:11px">
-                    Выбирайте одну или несколько линий
+                    Когда, с чем и насколько хорошо помогаем
                 </div>
             </div>
-            <button type="button" class="buttonHide" data-a-action="close" title="Закрыть">❌</button>
+            <button type="button" class="buttonHide" data-a-action="close" title="Закрыть" aria-label="Закрыть">✕</button>
         </div>
 
         <div class="ag-analytics-body">
             <div class="ag-analytics-controls">
-                <button type="button" data-group="theme">Тематики</button>
-                <button type="button" data-group="country">Страны</button>
-                <button type="button" data-mode="timeline">Динамика</button>
-                <button type="button" data-mode="summary">Сводка</button>
-                <button type="button" data-view="chart">График</button>
-                <button type="button" data-view="table">Таблица</button>
-                <button type="button" data-a-action="export">
-                    CSV
-                </button>
+                <div class="ag-seg" role="group" aria-label="Разрез">
+                    <button type="button" data-group="theme">Тематики</button>
+                    <button type="button" data-group="section">Разделы</button>
+                    <button type="button" data-group="country">Страны</button>
+                </div>
+                <div class="ag-seg" role="group" aria-label="Что показать">
+                    <button type="button" data-mode="timeline">По часам</button>
+                    <button type="button" data-mode="days">По дням</button>
+                    <button type="button" data-mode="summary">Сводка</button>
+                </div>
+                <div class="ag-seg" role="group" aria-label="Вид" data-a-id="views">
+                    <button type="button" data-view="chart">Столбцы</button>
+                    <button type="button" data-view="heat">Карта</button>
+                    <button type="button" data-view="table">Таблица</button>
+                </div>
+                <div class="ag-seg" role="group" aria-label="Шаг" data-a-id="steps">
+                    <button type="button" data-step="2">1 час</button>
+                    <button type="button" data-step="1">30 мин</button>
+                </div>
+                <button type="button" class="ag-export" data-a-action="export">Скачать CSV</button>
             </div>
 
-            <div class="ag-series-toolbar">
-                <input type="search" data-a-id="series-search"
-                       placeholder="Найти тематику или страну">
-                <button type="button" data-a-action="select-all">
-                    Выбрать всё
-                </button>
-                <button type="button" data-a-action="clear">
-                    Снять всё
-                </button>
-                <span data-a-id="selected-count"
-                      style="color:#a6b4cb"></span>
-            </div>
+            <div class="ag-insights" data-a-id="insights"></div>
 
-            <div class="ag-series-list" data-a-id="series"></div>
+            <details class="ag-picker">
+                <summary>Категории<span class="ag-badge" data-a-id="selected-count"></span></summary>
+                <div class="ag-series-toolbar">
+                    <input type="search" data-a-id="series-search"
+                           placeholder="Найти категорию" aria-label="Найти категорию">
+                    <button type="button" data-a-action="top"
+                            title="Оставить 8 самых частых категорий">Топ-8</button>
+                    <button type="button" data-a-action="select-all">Выбрать всё</button>
+                    <button type="button" data-a-action="clear">Снять всё</button>
+                </div>
+                <div class="ag-series-list" data-a-id="series"></div>
+            </details>
+
             <div data-a-id="content"></div>
         </div>
     `;
@@ -1382,16 +1977,43 @@
 
     const CHART_COLORS = [
         '#829fff',
-        '#75c3db',
-        '#b49ae7',
-        '#8ccf9e',
-        '#e8999b',
-        '#617fbd',
-        '#a9c0ff',
-        '#d696cf',
-        '#98c4be',
-        '#c8d6f4'
+        '#f0a35e',
+        '#5fd0b5',
+        '#e58bb8',
+        '#e6cf6a',
+        '#7cc4f2',
+        '#e8766d',
+        '#a98bf0'
     ];
+    const CHART_COLOR_REST = '#53627c';
+
+    /**
+     * Цвет закреплён за категорией по её месту в общем списке и не меняется,
+     * когда другие линии включают и выключают. Восемь цветов — самым частым,
+     * остальные серые; если выбрано не больше восьми линий, цветные все.
+     */
+    function chartColors(groups, names) {
+        const colors = new Map();
+        const chosen = new Set(names);
+
+        groups.forEach((group, index) => {
+            if (chosen.has(group.name) && index < CHART_COLORS.length) {
+                colors.set(group.name, CHART_COLORS[index]);
+            }
+        });
+
+        const free = names.length <= CHART_COLORS.length
+            ? CHART_COLORS.filter(color => ![...colors.values()].includes(color))
+            : [];
+
+        for (const name of names) {
+            if (!colors.has(name)) {
+                colors.set(name, free.shift() ?? CHART_COLOR_REST);
+            }
+        }
+
+        return colors;
+    }
 
     function checkbox(value, label, name, checked = false) {
         const wrapper = document.createElement('label');
@@ -1439,15 +2061,8 @@
             `${Math.max(0, Math.min(100, percent))}%`;
     }
 
-    // API иногда возвращает дату с суффиксом [Europe/Moscow] —
-    // new Date() такую строку не понимает (Invalid Date → NaN).
-    function parseAfTs(value) {
-        if (value === null || value === undefined || value === '') return NaN;
-        // tsCreate / tsMod теперь приходят числом (мс с 1970), раньше были строкой
-        if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
-        if (/^\d{10,}$/.test(String(value).trim())) return Number(value);
-        return new Date(String(value).replace(/\s*\[[^\]]*\]\s*$/, '')).getTime();
-    }
+    // Общий разбор дат AutoFAQ — в utils.js
+    const parseAfTs = chmafParseTs;
 
     function formatMoscowDate(date = new Date()) {
         const parts = new Intl.DateTimeFormat('en-GB', {
@@ -1712,6 +2327,7 @@
                 return;
             }
 
+            updateBadges();
             action('search').disabled = false;
             setStatus(
                 `Доступно операторов: ${state.operators.length}.`
@@ -1926,43 +2542,11 @@
     }
 
     function calculateAFRT(messages) {
-        if (!Array.isArray(messages) || !messages.length) {
-            return { afrt: null, queue: false };
-        }
-
-        const lastMsg = messages[messages.length - 1];
-        if (lastMsg?.tpe !== 'Question') {
-            return { afrt: null, queue: false };
-        }
-
-        const firstMessageTime = lastMsg.ts;
-        let groupFoundIndex = -1;
-
-        for (let z = messages.length - 1; z >= 0; z--) {
-            if (
-                messages[z].payload?.prevGroup === undefined &&
-                messages[z].payload?.group === 'c7bbb211-a217-4ed3-8112-98728dc382d8'
-            ) {
-                groupFoundIndex = z;
-                break;
-            }
-        }
-
-        let afrt = null;
-
-        if (groupFoundIndex !== -1) {
-            for (let b = groupFoundIndex; b >= 0; b--) {
-                const m = messages[b];
-                if (['AnswerOperatorWithBot', 'AnswerOperator'].includes(m.tpe)) {
-                    const diff = (parseAfTs(m.ts) - parseAfTs(firstMessageTime)) / 1000;
-                    if (Number.isFinite(diff)) afrt = diff > 60 ? 0 : 1;
-                    break;
-                }
-            }
-        }
+        // Правило общее со «Статистикой»: переведённые до первого ответа чаты не считаются никому
+        const { afrt, seconds, reason } = chmafCalcAfrt(messages);
 
         if (afrt === null) {
-            return { afrt: null, queue: false };
+            return { afrt, seconds, reason, queue: false };
         }
 
         let queue = false;
@@ -2022,7 +2606,7 @@
             }
         }
 
-        return { afrt, queue };
+        return { afrt, seconds, reason, queue };
     }
 
     /*
@@ -2054,7 +2638,12 @@
             ? data.messages
             : [];
 
-        const { afrt, queue } = calculateAFRT(messages);
+        const {
+            afrt,
+            queue,
+            seconds: afrtSeconds,
+            reason: afrtReason
+        } = calculateAFRT(messages);
         const autoClose = detectAutoClose(messages);
 
         // Если чат был переведен (закрыт не этим оператором):
@@ -2084,11 +2673,13 @@
                 date: Number.isFinite(timestamp) ? formatMoscow(timestamp) : '—',
                 operator: chat.operator,
                 csat: null,
-                theme: topicId
-                    ? themeNames.get(String(topicId)) ?? 'Неизвестная тематика'
-                    : 'Без тематики',
+                topicId: topicId ? String(topicId) : null,
+                theme: themeTitle(topicId),
                 sla: null,
                 afrt,
+                afrtSeconds,
+                afrtReason,
+                closed: false,
                 queue,
                 autoClose,
                 country: String(data.channelUser?.payload?.country ?? '—'),
@@ -2238,14 +2829,15 @@
                 : '—',
             operator: chat.operator,
             csat: chat.rate,
-            theme: topicId
-                ? themeNames.get(String(topicId)) ??
-                'Неизвестная тематика'
-                : 'Без тематики',
+            topicId: topicId ? String(topicId) : null,
+            theme: themeTitle(topicId),
             sla: duration === null
                 ? null
                 : duration <= 25 * 60 * 1000,
             afrt,
+            afrtSeconds,
+            afrtReason,
+            closed: true,
             queue,
             autoClose,
             country: String(
@@ -2317,6 +2909,11 @@
         return record[field] ?? '—';
     }
 
+    const AFRT_LABELS = {
+        0: '0 · дольше 60 с',
+        1: '1 · за 60 с'
+    };
+
     function visibleRecords() {
         return state.records.filter(record => {
             for (const [field, accepted] of state.columnFilters) {
@@ -2331,73 +2928,271 @@
         });
     }
 
-    function renderMetrics(records) {
-        const rated = records.filter(
-            record => record.csat !== null
-        );
+    /** Значение для сортировки; null (нет данных) всегда уходит в конец. */
+    function sortValue(record, field) {
+        if (field === 'date') return record.timestamp;
+        if (field === 'csat') return record.csat;
+        if (field === 'afrt') return record.afrt === null ? null : record.afrtSeconds;
+        if (field === 'sla') return record.sla === null ? null : Number(record.sla);
 
-        const knownSla = records.filter(
-            record => record.sla !== null
-        );
+        const value = String(cellValue(record, field));
+        return value === '—' || value === '' ? null : value;
+    }
+
+    function sortRecords(records) {
+        const { field, dir } = state.sort;
+
+        return [...records].sort((first, second) => {
+            const a = sortValue(first, field);
+            const b = sortValue(second, field);
+
+            if (a === null || b === null) {
+                return (a === null) - (b === null);
+            }
+
+            return dir * (typeof a === 'number'
+                ? a - b
+                : a.localeCompare(b, 'ru', { numeric: true }));
+        });
+    }
+
+    function element(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+    }
+
+    function renderMetrics(records) {
+        const share = (list, test) => list.length
+            ? list.filter(test).length / list.length * 100
+            : null;
+        const percent = value => value === null ? '—' : `${value.toFixed(1)}%`;
+
+        const rated = records.filter(record => record.csat !== null);
+        const knownSla = records.filter(record => record.sla !== null);
+        const knownAfrt = records.filter(record => record.afrt !== null);
+        const closed = records.filter(record => record.closed);
 
         const average = rated.length
-            ? rated.reduce(
-                (sum, record) => sum + record.csat,
-                0
-            ) / rated.length
+            ? rated.reduce((sum, record) => sum + record.csat, 0) / rated.length
             : null;
 
-        const slaPercent = knownSla.length
-            ? knownSla.filter(record => record.sla).length /
-            knownSla.length * 100
-            : null;
+        const sla = share(knownSla, record => record.sla);
+        const afrt = share(knownAfrt, record => record.afrt === 1);
+        const autoClosed = share(closed, record => record.autoClose);
 
         const metrics = [
-            ['Чаты', `${records.length} / ${state.records.length}`],
-            [
-                'CSAT',
-                average === null ? '—' : average.toFixed(2)
-            ],
-            [
-                'SLA',
-                slaPercent === null
-                    ? '—'
-                    : `${slaPercent.toFixed(1)}%`
-            ]
+            {
+                label: 'Чаты',
+                value: String(records.length),
+                note: records.length === state.records.length
+                    ? `закрыто операторами: ${closed.length}`
+                    : `из ${state.records.length} найденных`
+            },
+            {
+                label: 'CSAT',
+                value: average === null ? '—' : average.toFixed(2),
+                note: `оценок: ${rated.length}`
+            },
+            {
+                label: 'SLA',
+                value: percent(sla),
+                share: sla,
+                target: SLA_TARGET,
+                note: `чатов: ${knownSla.length}, таргет ${SLA_TARGET}%`
+            },
+            {
+                label: 'AFRT',
+                value: percent(afrt),
+                share: afrt,
+                target: AFRT_TARGET,
+                note: `чатов: ${knownAfrt.length}, таргет ${AFRT_TARGET}%`,
+                title: 'Чаты, переведённые между группами до первого ответа, не учитываются'
+            },
+            {
+                label: 'Автозакрытие',
+                value: percent(autoClosed),
+                note: `чатов: ${closed.filter(record => record.autoClose).length} из ${closed.length}`
+            },
+            {
+                label: 'Очередь',
+                value: String(records.filter(record => record.queue).length),
+                note: 'сорвали AFRT',
+                title: 'Поздний первый ответ из-за ожидания в очереди'
+            }
         ];
 
         $('metrics').replaceChildren(
-            ...metrics.map(([label, value]) => {
-                const item = document.createElement('span');
-                item.className = 'ag-metric';
-
-                const bold = document.createElement('b');
-                bold.textContent = value;
+            ...metrics.map(metric => {
+                const item = element('div', 'ag-metric');
+                if (metric.title) item.title = metric.title;
 
                 item.append(
-                    document.createTextNode(`${label} `),
-                    bold
+                    element('div', 'ag-metric-label', metric.label),
+                    element('b', '', metric.value)
                 );
 
+                if (metric.share !== undefined && metric.share !== null) {
+                    item.dataset.tone =
+                        metric.share >= metric.target ? 'good' : 'bad';
+
+                    const meter = element('div', 'ag-meter');
+                    const fill = element('span');
+                    const mark = element('i');
+
+                    fill.style.width = `${metric.share}%`;
+                    mark.style.left = `${metric.target}%`;
+                    meter.append(fill, mark);
+                    item.append(meter);
+                }
+
+                item.append(element('div', 'ag-metric-note', metric.note));
                 return item;
             })
         );
     }
 
+    const FILTER_ICON =
+        '<svg viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M1 1.5h10L7.2 6.2v3.6L4.8 11V6.2z"/></svg>';
+    const COPY_ICON =
+        '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="4.7" y="4.7" width="7.6" height="7.6" rx="1.6"/><path d="M9.3 2.9A1.2 1.2 0 0 0 8.1 1.7H2.9a1.2 1.2 0 0 0-1.2 1.2v5.2a1.2 1.2 0 0 0 1.2 1.2"/></svg>';
+
+    function pill(text, tone) {
+        const node = element('span', 'ag-pill', text);
+        if (tone) node.dataset.tone = tone;
+        return node;
+    }
+
+    function formatSeconds(value) {
+        const total = Math.round(value);
+        if (total < 60) return `${total} с`;
+        if (total < 3600) return `${Math.floor(total / 60)} мин ${total % 60} с`;
+        return `${Math.floor(total / 3600)} ч ${Math.floor(total % 3600 / 60)} мин`;
+    }
+
+    function copyButton(id) {
+        const button = element('button', 'ag-copy');
+        button.type = 'button';
+        button.title = 'Скопировать Chat ID';
+        button.setAttribute('aria-label', 'Скопировать Chat ID');
+        button.innerHTML = COPY_ICON;
+
+        button.addEventListener('click', async event => {
+            event.stopPropagation(); // клик по строке открывает историю чата
+
+            try {
+                await navigator.clipboard.writeText(id);
+                button.dataset.done = 'true';
+                setTimeout(() => delete button.dataset.done, 1200);
+            } catch {
+                setStatus(`Не удалось скопировать. Chat ID: ${id}`, true);
+            }
+        });
+
+        return button;
+    }
+
+    /** Содержимое ячейки. Для фильтров и CSV по-прежнему используется cellValue(). */
+    function fillCell(td, record, field) {
+        const value = String(cellValue(record, field));
+        td.title = value;
+
+        if (field === 'id') {
+            const wrap = element('span', 'ag-chat-id');
+            wrap.append(
+                document.createTextNode(record.id.slice(0, 8)),
+                copyButton(record.id)
+            );
+            td.append(wrap);
+            return;
+        }
+
+        if (field === 'afrt') {
+            if (record.afrt !== null) {
+                td.title = `Первый ответ через ${formatSeconds(record.afrtSeconds)}`;
+                td.append(pill(
+                    formatSeconds(record.afrtSeconds),
+                    record.afrt === 1 ? 'good' : 'bad'
+                ));
+                return;
+            }
+
+            const transferred = ['transfer-in', 'transfer-out'].includes(record.afrtReason);
+            td.title = AFRT_SKIP_REASONS[record.afrtReason] ?? '';
+            td.append(transferred
+                ? pill('перевод')
+                : element('span', 'ag-dim', '—'));
+            return;
+        }
+
+        if (value === '—' || value === '') {
+            td.append(element('span', 'ag-dim', '—'));
+            return;
+        }
+
+        if (field === 'date') {
+            const [day, time] = value.split(', ');
+            td.append(document.createTextNode(`${day} `));
+            if (time) td.append(element('span', 'ag-dim', time));
+        } else if (field === 'csat') {
+            td.append(pill(
+                value,
+                record.csat >= 4 ? 'good' : record.csat === 3 ? 'warn' : 'bad'
+            ));
+        } else if (field === 'sla') {
+            td.append(pill(value, record.sla ? 'good' : 'bad'));
+        } else if (field === 'queue') {
+            td.append(pill(value, 'warn'));
+        } else if (field === 'autoClose') {
+            td.append(pill(value));
+        } else if (field === 'theme' && value.includes(' · ')) {
+            // Сама тематика важнее группы: раньше при обрезке терялась именно она
+            const split = value.lastIndexOf(' · ');
+            td.append(
+                document.createTextNode(value.slice(split + 3)),
+                element('span', 'ag-sub', value.slice(0, split))
+            );
+        } else {
+            td.textContent = value;
+        }
+    }
+
+    function isColumnFiltered(field) {
+        const accepted = state.columnFilters.get(field);
+
+        return Boolean(accepted) && state.records.some(
+            record => !accepted.has(String(cellValue(record, field)))
+        );
+    }
+
     function renderTable() {
         const container = $('table');
-        const records = visibleRecords();
+        const records = sortRecords(visibleRecords());
+        const { scrollLeft } = container;
 
         renderMetrics(records);
         container.replaceChildren();
 
+        action('reset-columns').hidden =
+            !COLUMNS.some(([field]) => isColumnFiltered(field));
+
+        const unknown = unknownThemes();
+        action('unknown-themes').hidden = !unknown.length;
+        action('unknown-themes').textContent = `Неизвестные тематики: ${unknown.length}`;
+
+        $('shown').textContent = state.records.length
+            ? `Показано чатов: ${records.length} из ${state.records.length}. Клик по строке открывает историю.`
+            : '';
+
         if (!records.length) {
-            const empty = document.createElement('div');
-            empty.className = 'ag-empty';
-            empty.textContent = state.records.length
-                ? 'Нет строк для выбранных фильтров столбцов.'
-                : 'Чаты не найдены.';
-            container.appendChild(empty);
+            container.appendChild(element(
+                'div',
+                'ag-empty',
+                state.records.length
+                    ? 'По фильтрам столбцов ничего не подходит. Нажмите «Сбросить фильтры столбцов».'
+                    : 'Чаты не найдены. Измените период или фильтры.'
+            ));
             return;
         }
 
@@ -2406,15 +3201,39 @@
 
         for (const [field, title] of COLUMNS) {
             const th = document.createElement('th');
-            const filter = document.createElement('button');
+            const wrap = element('div', 'ag-th');
+            const sorted = state.sort.field === field;
 
+            const sort = element(
+                'button',
+                '',
+                sorted ? `${title} ${state.sort.dir > 0 ? '↑' : '↓'}` : title
+            );
+            sort.type = 'button';
+            sort.title = `Сортировать по столбцу «${title}»`;
+
+            if (sorted) {
+                th.setAttribute(
+                    'aria-sort',
+                    state.sort.dir > 0 ? 'ascending' : 'descending'
+                );
+            }
+
+            sort.addEventListener('click', () => {
+                state.sort = {
+                    field,
+                    dir: sorted ? -state.sort.dir : field === 'date' ? -1 : 1
+                };
+                popover.hidden = true;
+                renderTable();
+            });
+
+            const filter = element('button', 'ag-filter-btn');
             filter.type = 'button';
-            filter.textContent = `${title} ▾`;
+            filter.innerHTML = FILTER_ICON;
             filter.title = `Фильтр столбца «${title}»`;
-            filter.style.cssText =
-                'min-height:0;padding:0;border:0;' +
-                'background:transparent;color:inherit;' +
-                'font-weight:700';
+            filter.setAttribute('aria-label', filter.title);
+            filter.dataset.active = String(isColumnFiltered(field));
 
             filter.addEventListener('click', event =>
                 openColumnFilter(
@@ -2424,7 +3243,8 @@
                 )
             );
 
-            th.appendChild(filter);
+            wrap.append(sort, filter);
+            th.appendChild(wrap);
             header.appendChild(th);
         }
 
@@ -2432,23 +3252,110 @@
 
         for (const record of records) {
             const row = body.insertRow();
-            row.title = 'Открыть историю чата';
+            row.tabIndex = 0;
 
             for (const [field] of COLUMNS) {
-                const td = row.insertCell();
-                const value = String(cellValue(record, field));
-
-                td.textContent = value;
-                td.title = value;
+                fillCell(row.insertCell(), record, field);
             }
 
-            row.addEventListener(
-                'click',
-                () => openHistory(record.id)
-            );
+            const open = () => {
+                body.querySelector('[data-opened]')
+                    ?.removeAttribute('data-opened');
+                row.dataset.opened = 'true';
+                openHistory(record.id);
+            };
+
+            row.addEventListener('click', open);
+            row.addEventListener('keydown', event => {
+                if (event.key === 'Enter' && event.target === row) open();
+            });
         }
 
         container.appendChild(table);
+        container.scrollLeft = scrollLeft;
+    }
+
+    /** Темы без названия: [{ id, chats }], частые сверху. */
+    function unknownThemes() {
+        const found = new Map();
+
+        for (const record of state.records) {
+            if (!record.topicId || themeNames.has(record.topicId)) continue;
+            if (!found.has(record.topicId)) found.set(record.topicId, []);
+            found.get(record.topicId).push(record.id);
+        }
+
+        return [...found]
+            .map(([id, chats]) => ({ id, chats }))
+            .sort((a, b) => b.chats.length - a.chats.length);
+    }
+
+    /** Список неизвестных тематик с хешами чатов: открыть чат или скопировать всё сразу. */
+    function openUnknownThemes(anchor) {
+        const EXAMPLES = 5; // чтобы узнать тему, нескольких чатов достаточно
+        const themes = unknownThemes();
+
+        const copy = element('button', '', 'Скопировать список');
+        copy.type = 'button';
+        copy.addEventListener('click', async () => {
+            const text = themes.map(({ id, chats }) => [
+                `ID ${id}, чатов: ${chats.length}, название: `,
+                ...chats.slice(0, EXAMPLES)
+            ].join('\n')).join('\n\n');
+
+            try {
+                await navigator.clipboard.writeText(text);
+                copy.textContent = 'Скопировано';
+            } catch {
+                copy.textContent = 'Не удалось скопировать';
+            }
+            setTimeout(() => copy.textContent = 'Скопировать список', 1500);
+        });
+
+        const close = element('button', '', 'Закрыть');
+        close.type = 'button';
+        close.addEventListener('click', () => popover.hidden = true);
+
+        const controls = element('div', 'ag-unknown-controls');
+        controls.append(copy, close);
+
+        popover.replaceChildren(
+            element('strong', '', 'Неизвестные тематики'),
+            element('p', 'ag-unknown-note',
+                'Нажмите на хеш, чтобы открыть чат и посмотреть его тематику.'),
+            controls,
+            ...themes.map(({ id, chats }) => {
+                const block = element('div', 'ag-unknown');
+                block.append(element('b', '', `ID ${id}, чатов: ${chats.length}`));
+
+                for (const chat of chats.slice(0, EXAMPLES)) {
+                    const link = element('button', 'ag-unknown-chat', chat);
+                    link.type = 'button';
+                    link.title = 'Открыть историю чата';
+                    link.addEventListener('click', () => openHistory(chat));
+                    block.append(link);
+                }
+
+                if (chats.length > EXAMPLES) {
+                    block.append(element('span', 'ag-unknown-note',
+                        `и ещё ${chats.length - EXAMPLES}`));
+                }
+                return block;
+            })
+        );
+
+        popover.dataset.wide = 'true';
+        popover.hidden = false;
+
+        const rect = anchor.getBoundingClientRect();
+        popover.style.left = `${Math.max(10, Math.min(
+            rect.right - popover.offsetWidth,
+            window.innerWidth - popover.offsetWidth - 10
+        ))}px`;
+        popover.style.top = `${Math.max(10, Math.min(
+            rect.bottom + 5,
+            window.innerHeight - popover.offsetHeight - 10
+        ))}px`;
     }
 
     function openHistory(id) {
@@ -2480,11 +3387,14 @@
     }
 
     function openColumnFilter(field, title, anchor) {
-        const values = [...new Set(
-            state.records.map(record =>
-                String(cellValue(record, field))
-            )
-        )].sort((a, b) =>
+        const counts = new Map();
+
+        for (const record of state.records) {
+            const value = String(cellValue(record, field));
+            counts.set(value, (counts.get(value) ?? 0) + 1);
+        }
+
+        const values = [...counts.keys()].sort((a, b) =>
             a.localeCompare(b, 'ru', { numeric: true })
         );
 
@@ -2526,7 +3436,13 @@
             input.checked = accepted.has(value);
 
             const text = document.createElement('span');
-            text.textContent = value || '(Пусто)';
+            text.textContent = field === 'afrt' && AFRT_LABELS[value]
+                ? AFRT_LABELS[value]
+                : value || '(Пусто)';
+
+            const count = document.createElement('span');
+            count.className = 'ag-popover-count';
+            count.textContent = String(counts.get(value));
 
             input.addEventListener('change', () => {
                 if (input.checked) accepted.add(value);
@@ -2539,7 +3455,7 @@
                 }
             });
 
-            label.append(input, text);
+            label.append(input, text, count);
             list.appendChild(label);
         }
 
@@ -2573,7 +3489,31 @@
             () => popover.hidden = true
         );
 
-        popover.append(heading, controls, list);
+        popover.append(heading, controls);
+        delete popover.dataset.wide;
+
+        // Длинный список (Chat ID, тематики, даты) без поиска не пролистать
+        if (values.length > 10) {
+            const search = document.createElement('input');
+            search.type = 'search';
+            search.className = 'ag-popover-search';
+            search.placeholder = 'Найти значение';
+            search.setAttribute('aria-label', 'Найти значение');
+
+            search.addEventListener('input', () => {
+                const query = search.value.trim().toLocaleLowerCase('ru');
+
+                for (const label of list.children) {
+                    label.hidden = !label.textContent
+                        .toLocaleLowerCase('ru')
+                        .includes(query);
+                }
+            });
+
+            popover.append(search);
+        }
+
+        popover.append(list);
         popover.hidden = false;
 
         const rect = anchor.getBoundingClientRect();
@@ -2629,6 +3569,10 @@
 
             $('table').innerHTML =
                 '<div class="ag-empty">Загружаем чаты…</div>';
+            $('progress').parentElement.dataset.active = 'true';
+            $('shown').textContent = '';
+            action('reset-columns').hidden = true;
+            action('unknown-themes').hidden = true;
 
             $('metrics').replaceChildren();
             setProgress(0);
@@ -2710,6 +3654,15 @@
                 }
             );
 
+            if (unknownThemes().length) {
+                setStatus('Уточняем названия тематик…');
+                await loadExtraThemes();
+
+                for (const record of state.records) {
+                    record.theme = themeTitle(record.topicId);
+                }
+            }
+
             state.records.sort(
                 (a, b) =>
                     (b.timestamp ?? 0) -
@@ -2748,6 +3701,7 @@
             );
         } finally {
             state.busy = false;
+            $('progress').parentElement.dataset.active = 'false';
             action('search').disabled =
                 !state.operators.length;
         }
@@ -2756,9 +3710,14 @@
     /* ==================== Аналитика ==================== */
 
     function groupName(record) {
-        return state.analytics.group === 'theme'
-            ? record.theme
-            : record.country;
+        const { group } = state.analytics;
+
+        if (group === 'country') return record.country;
+        if (group === 'section') {
+            const split = record.theme.lastIndexOf(' · ');
+            return split < 0 ? record.theme : record.theme.slice(0, split);
+        }
+        return record.theme;
     }
 
     function availableGroups() {
@@ -2766,38 +3725,26 @@
 
         for (const record of visibleRecords()) {
             const name = groupName(record);
-
-            counts.set(
-                name,
-                (counts.get(name) ?? 0) + 1
-            );
+            counts.set(name, (counts.get(name) ?? 0) + 1);
         }
 
         return [...counts]
-            .map(([name, count]) => ({
-                name,
-                count
-            }))
-            .sort(
-                (a, b) =>
-                    b.count - a.count ||
-                    a.name.localeCompare(b.name, 'ru')
+            .map(([name, count]) => ({ name, count }))
+            .sort((a, b) =>
+                b.count - a.count ||
+                a.name.localeCompare(b.name, 'ru')
             );
     }
 
     function synchronizeSelection(groups) {
         const key = state.analytics.group;
-        const available = new Set(
-            groups.map(group => group.name)
-        );
+        const available = new Set(groups.map(group => group.name));
 
         if (state.analytics.initializedFor !== key) {
-            state.analytics.selected =
-                new Set(available);
-
+            state.analytics.selected = new Set(available);
             state.analytics.initializedFor = key;
         } else {
-            for (const name of state.analytics.selected) {
+            for (const name of [...state.analytics.selected]) {
                 if (!available.has(name)) {
                     state.analytics.selected.delete(name);
                 }
@@ -2805,726 +3752,673 @@
         }
     }
 
-    function intervalLabel(slot) {
-        const clock = index =>
-            `${String(
-                Math.floor(index / 2) % 24
-            ).padStart(2, '0')}:` +
-            `${index % 2 ? '30' : '00'}`;
+    /** Показатели набора чатов. n* — сколько чатов стоит за процентом. */
+    function groupStats(records) {
+        const share = (list, test) => list.length
+            ? list.filter(test).length / list.length * 100
+            : null;
+        const rated = records.filter(record => record.csat !== null);
+        const sla = records.filter(record => record.sla !== null);
+        const afrt = records.filter(record => record.afrt !== null);
+        const closed = records.filter(record => record.closed);
 
-        return `${clock(slot)}–${clock(slot + 1)}`;
+        return {
+            count: records.length,
+            csat: rated.length
+                ? rated.reduce((sum, record) => sum + record.csat, 0) / rated.length
+                : null,
+            nCsat: rated.length,
+            sla: share(sla, record => record.sla),
+            nSla: sla.length,
+            afrt: share(afrt, record => record.afrt === 1),
+            nAfrt: afrt.length,
+            auto: share(closed, record => record.autoClose),
+            nAuto: closed.length
+        };
+    }
+
+    const recordDay = record => formatMoscowDate(new Date(record.timestamp));
+
+    /** Деления оси времени: часы, получасы или дни. Пустые края обрезаются. */
+    function timeBuckets(records) {
+        const { mode, step } = state.analytics;
+        const dated = records.filter(record => record.timestamp !== null);
+        if (!dated.length) return { buckets: [], indexOf: () => -1 };
+
+        if (mode === 'days') {
+            const days = dated.map(recordDay).sort();
+            const buckets = [];
+            const last = days[days.length - 1];
+
+            for (let day = days[0]; day <= last; day = shiftDate(day, 1)) {
+                const weekday = new Intl.DateTimeFormat('ru-RU', {
+                    timeZone: 'UTC',
+                    weekday: 'short'
+                }).format(new Date(`${day}T12:00:00Z`));
+
+                buckets.push({
+                    key: day,
+                    label: `${day.slice(8)}.${day.slice(5, 7)}`,
+                    title: `${day.slice(8)}.${day.slice(5, 7)}.${day.slice(0, 4)}, ${weekday}`
+                });
+            }
+
+            const index = new Map(buckets.map((bucket, i) => [bucket.key, i]));
+            return { buckets, indexOf: record => index.get(recordDay(record)) ?? -1 };
+        }
+
+        const size = 48 / step;
+        const slots = dated.map(record => Math.floor(record.slot / step));
+        const minimum = 16 / step;
+        let first = Math.min(...slots);
+        let last = Math.max(...slots);
+
+        // Не меньше восьми часов, чтобы пара чатов не растягивалась на весь график
+        while (last - first + 1 < minimum) {
+            if (last < size - 1) last++;
+            if (last - first + 1 < minimum && first > 0) first--;
+        }
+
+        const clock = slot =>
+            `${String(Math.floor(slot / 2) % 24).padStart(2, '0')}:${slot % 2 ? '30' : '00'}`;
+
+        const buckets = [];
+        for (let i = first; i <= last; i++) {
+            buckets.push({
+                key: i,
+                label: clock(i * step),
+                title: `${clock(i * step)}–${clock((i + 1) * step)}`
+            });
+        }
+
+        return {
+            buckets,
+            indexOf: record => record.slot === null
+                ? -1
+                : Math.floor(record.slot / step) - first
+        };
     }
 
     function analyticsData() {
         const groups = availableGroups();
-
         synchronizeSelection(groups);
 
         const names = groups
             .map(group => group.name)
-            .filter(name =>
-                state.analytics.selected.has(name)
-            );
-
-        const selectedNames = new Set(names);
+            .filter(name => state.analytics.selected.has(name));
+        const chosen = new Set(names);
         const records = visibleRecords().filter(
-            record =>
-                selectedNames.has(groupName(record))
+            record => chosen.has(groupName(record))
         );
 
-        if (state.analytics.mode === 'summary') {
-            const counts = new Map(
-                names.map(name => [name, 0])
-            );
-
-            for (const record of records) {
-                const name = groupName(record);
-
-                counts.set(
-                    name,
-                    counts.get(name) + 1
-                );
-            }
-
-            return {
-                groups,
-                names,
-                rows: [...counts]
-                    .map(([name, count]) => ({
-                        name,
-                        count
-                    }))
-                    .sort(
-                        (a, b) =>
-                            b.count - a.count
-                    )
-            };
-        }
-
-        const series = new Map(
-            names.map(name => [
-                name,
-                Array(48).fill(0)
-            ])
-        );
-
+        const byName = new Map(names.map(name => [name, []]));
         for (const record of records) {
-            if (record.slot !== null &&
-                record.slot >= 0 &&
-                record.slot < 48) {
-                series.get(groupName(record))[
-                    record.slot
-                ]++;
-            }
+            byName.get(groupName(record)).push(record);
         }
 
-        const rows = [];
-
-        for (let slot = 0; slot < 48; slot++) {
-            for (const name of names) {
-                const count = series.get(name)[slot];
-
-                if (count) {
-                    rows.push({
-                        slot,
-                        interval: intervalLabel(slot),
-                        name,
-                        count
-                    });
-                }
-            }
+        const { buckets, indexOf } = timeBuckets(records);
+        const series = new Map(
+            names.map(name => [name, Array(buckets.length).fill(0)])
+        );
+        for (const record of records) {
+            const index = indexOf(record);
+            if (index >= 0) series.get(groupName(record))[index]++;
         }
 
-        return {
-            groups,
-            names,
-            series,
-            rows
-        };
+        const totals = buckets.map((_, index) =>
+            names.reduce((sum, name) => sum + series.get(name)[index], 0)
+        );
+
+        const rows = buckets.flatMap((bucket, index) =>
+            names
+                .filter(name => series.get(name)[index])
+                .map(name => ({
+                    interval: bucket.title,
+                    name,
+                    count: series.get(name)[index]
+                }))
+        );
+
+        const summary = names.map(name => ({
+            name,
+            share: byName.get(name).length / records.length * 100,
+            ...groupStats(byName.get(name))
+        }));
+
+        const days = new Set(
+            records
+                .filter(record => record.timestamp !== null)
+                .map(recordDay)
+        ).size;
+
+        return { groups, names, records, buckets, series, totals, rows, summary, days };
+    }
+
+    /** Короткое имя и раздел: «Контент» + «Проблемы с ДЗ». */
+    function splitName(name) {
+        const split = state.analytics.group === 'theme'
+            ? name.lastIndexOf(' · ')
+            : -1;
+
+        return split < 0
+            ? [name, '']
+            : [name.slice(split + 3), name.slice(0, split)];
+    }
+
+    function nameNode(name) {
+        const [main, section] = splitName(name);
+        const node = element('span', 'ag-name');
+        node.title = name;
+        node.append(document.createTextNode(main));
+        if (section) node.append(element('small', '', section));
+        return node;
+    }
+
+    function swatch(color) {
+        const node = element('i', 'ag-swatch');
+        node.style.background = color;
+        return node;
     }
 
     function renderSeriesControls(groups) {
-        const search = a$('series-search')
-            .value
-            .trim()
-            .toLocaleLowerCase('ru');
-
+        const search = a$('series-search').value.trim().toLocaleLowerCase('ru');
         const filtered = groups.filter(group =>
-            group.name
-                .toLocaleLowerCase('ru')
-                .includes(search)
+            group.name.toLocaleLowerCase('ru').includes(search)
         );
 
-        const container = a$('series');
-        container.replaceChildren();
-
-        for (const group of filtered) {
-            const item = document.createElement('span');
-            item.className = 'ag-series';
-
+        a$('series').replaceChildren(...filtered.map(group => {
+            const item = element('label', 'ag-series');
             const input = document.createElement('input');
             input.type = 'checkbox';
-            input.checked =
-                state.analytics.selected.has(group.name);
-
-            input.title =
-                `Показать «${group.name}»`;
+            input.checked = state.analytics.selected.has(group.name);
 
             input.addEventListener('change', () => {
-                if (input.checked) {
-                    state.analytics.selected.add(
-                        group.name
-                    );
-                } else {
-                    state.analytics.selected.delete(
-                        group.name
-                    );
-                }
-
+                if (input.checked) state.analytics.selected.add(group.name);
+                else state.analytics.selected.delete(group.name);
                 renderAnalytics();
             });
 
-            const label = document.createElement('span');
-            label.className = 'ag-series-name';
-            label.textContent =
-                `${group.name} · ${group.count}`;
-
-            label.title = group.name;
-
-            label.addEventListener('click', () => {
-                state.analytics.selected =
-                    new Set([group.name]);
-
-                renderAnalytics();
-            });
-
-            const only = document.createElement('button');
+            const only = element('button', 'ag-only', 'Только');
             only.type = 'button';
-            only.className = 'ag-only';
-            only.textContent = 'Только';
-            only.title =
-                `Оставить только «${group.name}»`;
-
-            only.addEventListener('click', () => {
-                state.analytics.selected =
-                    new Set([group.name]);
-
+            only.title = `Оставить только «${group.name}»`;
+            only.addEventListener('click', event => {
+                event.preventDefault();
+                state.analytics.selected = new Set([group.name]);
                 renderAnalytics();
             });
 
-            item.append(input, label, only);
-            container.appendChild(item);
-        }
+            item.append(
+                input,
+                nameNode(group.name),
+                element('b', '', String(group.count)),
+                only
+            );
+            return item;
+        }));
 
         a$('selected-count').textContent =
-            `${state.analytics.selected.size} / ${groups.length}`;
+            `${state.analytics.selected.size} из ${groups.length}`;
 
         if (!filtered.length) {
-            container.textContent =
-                'Ничего не найдено.';
+            a$('series').textContent = 'Ничего не найдено.';
         }
     }
 
-    function createSvg(tag, attributes = {}) {
-        const node = document.createElementNS(
-            'http://www.w3.org/2000/svg',
-            tag
-        );
+    function createSvg(tag, attributes = {}, text) {
+        const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
 
-        for (const [key, value] of
-            Object.entries(attributes)) {
-            node.setAttribute(
-                key,
-                String(value)
-            );
+        for (const [key, value] of Object.entries(attributes)) {
+            node.setAttribute(key, String(value));
         }
+        if (text !== undefined) node.textContent = text;
 
         return node;
     }
 
-    function showTooltip(event, text) {
-        tooltip.textContent = text;
+    /** rows: [{ name, value, color? }] */
+    function showTooltip(event, title, rows = []) {
+        tooltip.replaceChildren(
+            element('strong', '', title),
+            ...rows.map(row => {
+                const line = element('div', 'ag-tip-row');
+                if (row.color) line.append(swatch(row.color));
+                line.append(
+                    element('span', '', row.name),
+                    element('b', '', String(row.value))
+                );
+                return line;
+            })
+        );
         tooltip.hidden = false;
 
-        const width = tooltip.offsetWidth;
-        const height = tooltip.offsetHeight;
+        const { offsetWidth: width, offsetHeight: height } = tooltip;
 
-        tooltip.style.left =
-            `${Math.min(
-                event.clientX + 13,
-                window.innerWidth - width - 10
-            )}px`;
-
-        tooltip.style.top =
-            `${Math.max(
-                10,
-                Math.min(
-                    event.clientY + 13,
-                    window.innerHeight -
-                    height -
-                    10
-                )
-            )}px`;
+        tooltip.style.left = `${Math.max(10, Math.min(
+            event.clientX + 14,
+            window.innerWidth - width - 10
+        ))}px`;
+        tooltip.style.top = `${Math.max(10, Math.min(
+            event.clientY + 14,
+            window.innerHeight - height - 10
+        ))}px`;
     }
 
-    function renderTimelineChart(data) {
-        const { names, series } = data;
+    // С меньшим числом чатов процент и средняя оценка случайны
+    const MIN_SAMPLE = 5;
 
-        const scroll =
-            document.createElement('div');
+    function renderInsights(data) {
+        const { mode } = state.analytics;
+        const top = data.summary[0];
+        const cards = [];
 
-        scroll.className = 'ag-graph-scroll';
+        const peak = Math.max(0, ...data.totals);
+        if (peak && mode !== 'summary') {
+            const index = data.totals.indexOf(peak);
+            cards.push([
+                mode === 'days' ? 'Самый загруженный день' : 'Пик обращений',
+                data.buckets[index].title,
+                `чатов: ${peak}, это ${(peak / data.records.length * 100).toFixed(0)}% выборки`
+            ]);
+        }
 
-        const width = 1120;
-        const height = 350;
+        if (top) {
+            cards.push([
+                'Чаще всего обращаются',
+                splitName(top.name)[0],
+                `чатов: ${top.count}, это ${top.share.toFixed(0)}% выборки`,
+                top.name
+            ]);
+        }
 
-        const left = 43;
-        const top = 20;
-        const right = 16;
-        const bottom = 43;
+        const worst = (field, sample) => data.summary
+            .filter(item => item[sample] >= MIN_SAMPLE)
+            .sort((a, b) => a[field] - b[field])[0];
 
-        const chartWidth =
-            width - left - right;
+        const csat = worst('csat', 'nCsat');
+        cards.push(csat
+            ? ['Самый низкий CSAT', splitName(csat.name)[0], `${csat.csat.toFixed(2)}, оценок: ${csat.nCsat}`, csat.name]
+            : ['Самый низкий CSAT', 'Мало оценок', `нужно от ${MIN_SAMPLE} в одной категории`]);
 
-        const chartHeight =
-            height - top - bottom;
+        const afrt = worst('afrt', 'nAfrt');
+        cards.push(afrt
+            ? ['Самый низкий AFRT', splitName(afrt.name)[0], `${afrt.afrt.toFixed(0)}%, чатов: ${afrt.nAfrt}`, afrt.name]
+            : ['Самый низкий AFRT', 'Мало чатов', `нужно от ${MIN_SAMPLE} в одной категории`]);
+
+        a$('insights').replaceChildren(...cards.map(([label, value, note, title]) => {
+            const card = element('div', 'ag-insight');
+            card.title = title ?? value;
+            card.append(
+                element('span', '', label),
+                element('b', '', value),
+                element('small', '', note)
+            );
+            return card;
+        }));
+    }
+
+    function timelineHint(data) {
+        return state.analytics.mode === 'timeline' && data.days > 1
+            ? `Время московское. Чаты за ${data.days} дн. сложены по времени суток.`
+            : 'Время московское.';
+    }
+
+    /** Столбцы с накоплением: высота — все чаты, цвет — категория. */
+    function renderColumns(data) {
+        const { names, series, buckets, totals } = data;
+        const colors = chartColors(data.groups, names);
+        const layers = names
+            .filter(name => colors.get(name) !== CHART_COLOR_REST)
+            .map(name => ({
+                name,
+                color: colors.get(name),
+                values: series.get(name)
+            }));
+        const rest = names.filter(name => colors.get(name) === CHART_COLOR_REST);
+
+        if (rest.length) {
+            layers.push({
+                name: `Остальные (${rest.length})`,
+                color: CHART_COLOR_REST,
+                values: buckets.map((_, index) =>
+                    rest.reduce((sum, name) => sum + series.get(name)[index], 0)
+                )
+            });
+        }
+
+        const width = Math.max(940, buckets.length * 26 + 60);
+        const height = 300;
+        const left = 40;
+        const top = 24;
+        const chartWidth = width - left - 12;
+        const chartHeight = height - top - 30;
+        const base = top + chartHeight;
+        const maximum = Math.ceil(Math.max(1, ...totals) / 4) * 4;
+        const slotWidth = chartWidth / buckets.length;
+        const barWidth = Math.min(46, slotWidth * .74);
 
         const svg = createSvg('svg', {
-            width,
-            height,
             viewBox: `0 0 ${width} ${height}`,
             role: 'img',
-            'aria-label':
-                'Динамика обращений по получасовым интервалам'
+            'aria-label': 'Количество чатов по времени с разбивкой по категориям'
         });
+        svg.style.minWidth = `${Math.min(width, 760)}px`;
+        if (width > 940) svg.style.width = `${width}px`;
 
-        const maximum = Math.max(
-            1,
-            ...names.flatMap(name =>
-                series.get(name)
-            )
-        );
-
-        for (let step = 0; step <= 4; step++) {
-            const y =
-                top +
-                chartHeight * step / 4;
-
-            svg.appendChild(
+        for (let line = 0; line <= 4; line++) {
+            const y = top + chartHeight * line / 4;
+            svg.append(
                 createSvg('line', {
-                    x1: left,
-                    y1: y,
-                    x2: width - right,
-                    y2: y,
-                    stroke: '#344258',
-                    'stroke-width': 1
-                })
+                    x1: left, x2: width - 12, y1: y, y2: y,
+                    stroke: line === 4 ? '#435370' : '#1f2b3f'
+                }),
+                createSvg('text', {
+                    x: left - 9, y: y + 4,
+                    fill: '#a6b4cb', 'text-anchor': 'end', 'font-size': 11
+                }, String(maximum * (4 - line) / 4))
             );
-
-            const label = createSvg('text', {
-                x: left - 7,
-                y: y + 4,
-                fill: '#a6b4cb',
-                'text-anchor': 'end',
-                'font-size': 11
-            });
-
-            label.textContent = String(
-                Math.round(
-                    maximum * (4 - step) / 4
-                )
-            );
-
-            svg.appendChild(label);
         }
 
-        for (let slot = 0; slot < 48; slot += 4) {
-            const label = createSvg('text', {
-                x:
-                    left +
-                    slot / 47 * chartWidth,
-                y: height - 12,
-                fill: '#a6b4cb',
-                'text-anchor': 'middle',
-                'font-size': 11
-            });
+        const labelEvery = Math.ceil(46 / slotWidth);
 
-            label.textContent =
-                `${String(slot / 2)
-                    .padStart(2, '0')}:00`;
+        buckets.forEach((bucket, index) => {
+            const center = left + slotWidth * (index + .5);
+            const column = createSvg('g', { class: 'ag-column' });
+            let bottom = base;
 
-            svg.appendChild(label);
-        }
+            column.append(createSvg('rect', {
+                class: 'ag-column-hit',
+                x: left + slotWidth * index, y: top,
+                width: slotWidth, height: chartHeight
+            }));
 
-        names.forEach((name, index) => {
-            const values = series.get(name);
+            for (const layer of layers) {
+                const value = layer.values[index];
+                if (!value) continue;
 
-            const color =
-                CHART_COLORS[
-                index % CHART_COLORS.length
-                ];
+                const size = value / maximum * chartHeight;
+                bottom -= size;
+                column.append(createSvg('rect', {
+                    x: center - barWidth / 2,
+                    y: bottom + 1,
+                    width: barWidth,
+                    height: Math.max(1, size - 2),
+                    rx: 2,
+                    fill: layer.color
+                }));
+            }
 
-            const points = values.map(
-                (count, slot) => {
-                    const x =
-                        left +
-                        slot / 47 *
-                        chartWidth;
+            if (totals[index] && slotWidth >= 20) {
+                column.append(createSvg('text', {
+                    x: center, y: bottom - 6,
+                    fill: '#edf2fb', 'text-anchor': 'middle',
+                    'font-size': 12, 'font-weight': 600
+                }, String(totals[index])));
+            }
 
-                    const y =
-                        top +
-                        chartHeight -
-                        count /
-                        maximum *
-                        chartHeight;
+            if (index % labelEvery === 0) {
+                column.append(createSvg('text', {
+                    x: center, y: height - 10,
+                    fill: '#a6b4cb', 'text-anchor': 'middle', 'font-size': 11
+                }, bucket.label));
+            }
 
-                    return `${x},${y}`;
-                }
-            ).join(' ');
-
-            const path = createSvg(
-                'polyline',
-                {
-                    points,
-                    fill: 'none',
-                    stroke: color,
-                    'stroke-width': 2.5,
-                    'stroke-linecap':
-                        'round',
-                    'stroke-linejoin':
-                        'round'
-                }
-            );
-
-            svg.appendChild(path);
-        });
-
-        const hoverLine = createSvg('line', {
-            y1: top,
-            y2: top + chartHeight,
-            stroke: '#829fff',
-            'stroke-width': 1,
-            'stroke-dasharray': '4 4',
-            visibility: 'hidden'
-        });
-
-        svg.appendChild(hoverLine);
-
-        const hoverArea = createSvg('rect', {
-            x: left,
-            y: top,
-            width: chartWidth,
-            height: chartHeight,
-            fill: 'transparent'
-        });
-
-        hoverArea.addEventListener(
-            'pointermove',
-            event => {
-                const rect =
-                    svg.getBoundingClientRect();
-
-                const svgX =
-                    (event.clientX -
-                        rect.left) *
-                    width /
-                    rect.width;
-
-                const slot = Math.max(
-                    0,
-                    Math.min(
-                        47,
-                        Math.round(
-                            (svgX - left) /
-                            chartWidth *
-                            47
-                        )
-                    )
-                );
-
-                const x =
-                    left +
-                    slot / 47 *
-                    chartWidth;
-
-                hoverLine.setAttribute(
-                    'x1',
-                    String(x)
-                );
-
-                hoverLine.setAttribute(
-                    'x2',
-                    String(x)
-                );
-
-                hoverLine.setAttribute(
-                    'visibility',
-                    'visible'
-                );
-
-                const values = names
-                    .map(name => ({
-                        name,
-                        value:
-                            series.get(name)[slot]
+            column.addEventListener('pointermove', event => showTooltip(
+                event,
+                `${bucket.title}, чатов: ${totals[index]}`,
+                layers
+                    .map(layer => ({
+                        name: layer.name,
+                        value: layer.values[index],
+                        color: layer.color
                     }))
-                    .filter(item =>
-                        item.value > 0
-                    )
-                    .sort(
-                        (a, b) =>
-                            b.value - a.value
-                    );
+                    .filter(row => row.value)
+                    .sort((a, b) => b.value - a.value)
+            ));
+            column.addEventListener('pointerleave', () => tooltip.hidden = true);
+            svg.append(column);
+        });
 
-                const total = names
-                    .reduce(
-                        (sum, name) =>
-                            sum +
-                            series.get(name)[slot],
-                        0
-                    );
+        const scroll = element('div', 'ag-graph-scroll');
+        scroll.append(svg);
 
-                const lines = [
-                    intervalLabel(slot),
-                    `Всего: ${total}`,
-                    ...values
-                        .slice(0, 12)
-                        .map(item =>
-                            `${item.name}: ${item.value}`
-                        )
-                ];
-
-                if (values.length > 12) {
-                    lines.push(
-                        `И ещё: ${values.length - 12}`
-                    );
-                }
-
-                showTooltip(
-                    event,
-                    lines.join('\n')
-                );
-            }
-        );
-
-        hoverArea.addEventListener(
-            'pointerleave',
-            () => {
-                tooltip.hidden = true;
-                hoverLine.setAttribute(
-                    'visibility',
-                    'hidden'
-                );
-            }
-        );
-
-        svg.appendChild(hoverArea);
-        scroll.appendChild(svg);
-
-        const hint =
-            document.createElement('p');
-
-        hint.className = 'ag-hint';
-        hint.textContent =
-            'Наведите на график для значений. ' +
-            'Тематики можно переключать выше.';
+        const legend = element('div', 'ag-legend');
+        for (const layer of layers) {
+            const item = element('span');
+            item.append(swatch(layer.color), nameNode(layer.name));
+            legend.append(item);
+        }
 
         a$('content').replaceChildren(
             scroll,
-            hint
+            legend,
+            element('p', 'ag-hint', timelineHint(data))
         );
     }
 
-    function renderSummaryChart(data) {
-        const container =
-            document.createElement('div');
+    /** Тепловая карта: строка — категория, столбец — время, чем ярче, тем больше чатов. */
+    function renderHeatmap(data) {
+        const { names, series, buckets, totals } = data;
+        const maximum = Math.max(1, ...names.flatMap(name => series.get(name)));
 
-        container.className = 'ag-bars';
+        const wrap = element('div', 'ag-graph-scroll ag-heat-wrap');
+        const table = element('table', 'ag-heat');
+        const header = table.createTHead().insertRow();
+        header.append(element('th', '', 'Категория'));
+        for (const bucket of buckets) {
+            const th = element('th', '', bucket.label);
+            th.title = bucket.title;
+            header.append(th);
+        }
+        header.append(element('th', '', 'Всего'));
 
-        const rows =
-            data.rows.slice(0, 35);
+        const body = table.createTBody();
+        for (const name of names) {
+            const row = body.insertRow();
+            const values = series.get(name);
+            row.insertCell().append(nameNode(name));
 
-        const maximum =
-            rows[0]?.count || 1;
+            values.forEach((value, index) => {
+                const cell = row.insertCell();
+                const box = element('span', '', value ? String(value) : '');
+                if (value) {
+                    const level = value / maximum;
+                    box.style.background = `rgba(130, 159, 255, ${(.14 + level * .86).toFixed(2)})`;
+                    if (level > .5) box.style.color = '#0b1322';
+                }
+                cell.append(box);
+                cell.addEventListener('pointermove', event =>
+                    showTooltip(event, buckets[index].title, [{ name, value }])
+                );
+                cell.addEventListener('pointerleave', () => tooltip.hidden = true);
+            });
 
-        for (const item of rows) {
-            const row =
-                document.createElement('div');
-
-            row.className = 'ag-bar';
-
-            const name =
-                document.createElement('span');
-
-            name.className =
-                'ag-bar-name';
-
-            name.textContent =
-                item.name;
-
-            name.title =
-                item.name;
-
-            const track =
-                document.createElement('div');
-
-            track.className =
-                'ag-bar-track';
-
-            const fill =
-                document.createElement('div');
-
-            fill.className =
-                'ag-bar-fill';
-
-            fill.style.width =
-                `${item.count /
-                maximum *
-                100}%`;
-
-            track.appendChild(fill);
-
-            const count =
-                document.createElement('b');
-
-            count.textContent =
-                String(item.count);
-
-            row.append(
-                name,
-                track,
-                count
-            );
-
-            container.appendChild(row);
+            row.append(element('td', 'ag-heat-total', String(
+                values.reduce((sum, value) => sum + value, 0)
+            )));
         }
 
-        if (data.rows.length > rows.length) {
-            const note =
-                document.createElement('p');
-
-            note.className = 'ag-hint';
-            note.textContent =
-                'Показаны первые 35 категорий. ' +
-                'Полный список доступен в таблице и CSV.';
-
-            container.appendChild(note);
+        const footer = table.createTFoot().insertRow();
+        for (const value of ['Всего', ...totals, totals.reduce((a, b) => a + b, 0)]) {
+            footer.append(element('td', '', String(value)));
         }
 
+        wrap.append(table);
         a$('content').replaceChildren(
-            container
+            wrap,
+            element('p', 'ag-hint', `Чем ярче ячейка, тем больше чатов. ${timelineHint(data)}`)
+        );
+    }
+
+    const SUMMARY_COLUMNS = [
+        ['name', 'Категория'],
+        ['count', 'Чатов'],
+        ['share', 'Доля'],
+        ['csat', 'CSAT', 'nCsat'],
+        ['sla', 'SLA', 'nSla', SLA_TARGET],
+        ['afrt', 'AFRT', 'nAfrt', AFRT_TARGET],
+        ['auto', 'Автозакрытие', 'nAuto']
+    ];
+
+    function summaryText(item, field) {
+        const value = item[field];
+        if (value === null) return '—';
+        if (field === 'csat') return value.toFixed(2);
+        return ['share', 'sla', 'afrt', 'auto'].includes(field)
+            ? `${value.toFixed(1)}%`
+            : String(value);
+    }
+
+    function sortedSummary(data) {
+        const { field, dir } = state.analytics.sort;
+
+        return [...data.summary].sort((a, b) => {
+            if (a[field] === null || b[field] === null) {
+                return (a[field] === null) - (b[field] === null);
+            }
+            return dir * (field === 'name'
+                ? a.name.localeCompare(b.name, 'ru')
+                : a[field] - b[field]);
+        });
+    }
+
+    /** Сводка: объём и качество каждой категории в одной строке. */
+    function renderSummary(data) {
+        const maximum = Math.max(1, ...data.summary.map(item => item.count));
+        const wrap = element('div', 'ag-analytics-table ag-summary');
+        const table = document.createElement('table');
+        const header = table.createTHead().insertRow();
+        const { sort } = state.analytics;
+
+        for (const [field, title] of SUMMARY_COLUMNS) {
+            const th = document.createElement('th');
+            const active = sort.field === field;
+            const button = element(
+                'button',
+                '',
+                active ? `${title} ${sort.dir > 0 ? '↑' : '↓'}` : title
+            );
+            button.type = 'button';
+            button.title = `Сортировать по столбцу «${title}»`;
+            button.addEventListener('click', event => {
+                event.stopPropagation();
+                // У качества первым интереснее худшее, у объёма — наибольшее
+                state.analytics.sort = {
+                    field,
+                    dir: active
+                        ? -sort.dir
+                        : ['count', 'share', 'auto'].includes(field) ? -1 : 1
+                };
+                renderAnalytics();
+            });
+            if (active) {
+                th.setAttribute('aria-sort', sort.dir > 0 ? 'ascending' : 'descending');
+            }
+            th.append(button);
+            header.append(th);
+        }
+
+        const body = table.createTBody();
+        for (const item of sortedSummary(data)) {
+            const row = body.insertRow();
+
+            for (const [field, , sample, target] of SUMMARY_COLUMNS) {
+                const cell = row.insertCell();
+
+                if (field === 'name') {
+                    cell.append(nameNode(item.name));
+                    continue;
+                }
+
+                if (field === 'count') {
+                    const bar = element('span', 'ag-count-bar');
+                    const fill = element('i');
+                    fill.style.width = `${item.count / maximum * 100}%`;
+                    bar.append(fill);
+                    cell.append(element('b', '', String(item.count)), bar);
+                    continue;
+                }
+
+                cell.textContent = summaryText(item, field);
+                if (!sample) continue;
+
+                cell.title = `Чатов в расчёте: ${item[sample]}`;
+                if (item[sample] < MIN_SAMPLE) {
+                    cell.dataset.tone = 'dim';
+                } else if (target) {
+                    cell.dataset.tone = item[field] >= target ? 'good' : 'bad';
+                }
+            }
+        }
+
+        wrap.append(table);
+        a$('content').replaceChildren(
+            wrap,
+            element('p', 'ag-hint',
+                `Цвет SLA и AFRT — относительно таргета (${SLA_TARGET}% и ${AFRT_TARGET}%). ` +
+                `Приглушены значения, посчитанные меньше чем по ${MIN_SAMPLE} чатам.`)
         );
     }
 
     function renderAnalyticsTable(data) {
-        const wrap =
-            document.createElement('div');
+        const wrap = element('div', 'ag-analytics-table');
+        const table = document.createElement('table');
+        const header = table.createTHead().insertRow();
 
-        wrap.className =
-            'ag-analytics-table';
-
-        const table =
-            document.createElement('table');
-
-        const header =
-            table.createTHead().insertRow();
-
-        const timeline =
-            state.analytics.mode ===
-            'timeline';
-
-        const headings = timeline
-            ? [
-                'Интервал',
-                'Категория',
-                'Чатов'
-            ]
-            : [
-                'Категория',
-                'Чатов'
-            ];
-
-        for (const heading of headings) {
-            const th =
-                document.createElement('th');
-
-            th.textContent = heading;
-            header.appendChild(th);
+        for (const heading of ['Интервал', 'Категория', 'Чатов']) {
+            header.append(element('th', '', heading));
         }
 
-        const body =
-            table.createTBody();
-
+        const body = table.createTBody();
         for (const item of data.rows) {
-            const row =
-                body.insertRow();
-
-            const values = timeline
-                ? [
-                    item.interval,
-                    item.name,
-                    item.count
-                ]
-                : [
-                    item.name,
-                    item.count
-                ];
-
-            for (const value of values) {
-                row.insertCell()
-                    .textContent =
-                    String(value);
+            const row = body.insertRow();
+            for (const value of [item.interval, item.name, item.count]) {
+                row.insertCell().textContent = String(value);
             }
         }
 
-        wrap.appendChild(table);
-
-        a$('content').replaceChildren(
-            wrap
-        );
+        wrap.append(table);
+        a$('content').replaceChildren(wrap);
     }
 
     function renderAnalytics() {
-        const current =
-            state.analytics;
+        const current = state.analytics;
+        tooltip.hidden = true;
 
-        for (const button of
-            analytics.querySelectorAll(
-                '[data-group]'
-            )) {
-            button.setAttribute(
-                'aria-pressed',
-                String(
-                    button.dataset.group ===
-                    current.group
-                )
-            );
+        for (const key of ['group', 'mode', 'view', 'step']) {
+            for (const button of analytics.querySelectorAll(`[data-${key}]`)) {
+                button.setAttribute(
+                    'aria-pressed',
+                    String(button.dataset[key] === String(current[key]))
+                );
+            }
         }
 
-        for (const button of
-            analytics.querySelectorAll(
-                '[data-mode]'
-            )) {
-            button.setAttribute(
-                'aria-pressed',
-                String(
-                    button.dataset.mode ===
-                    current.mode
-                )
-            );
-        }
+        // Вид и шаг не относятся к сводке, шаг — только к часам
+        a$('views').hidden = current.mode === 'summary';
+        a$('steps').hidden = current.mode !== 'timeline';
 
-        for (const button of
-            analytics.querySelectorAll(
-                '[data-view]'
-            )) {
-            button.setAttribute(
-                'aria-pressed',
-                String(
-                    button.dataset.view ===
-                    current.view
-                )
-            );
-        }
-
-        const data =
-            analyticsData();
-
-        renderSeriesControls(
-            data.groups
-        );
+        const data = analyticsData();
+        renderSeriesControls(data.groups);
+        renderInsights(data);
 
         if (!data.names.length) {
-            const empty =
-                document.createElement('div');
-
-            empty.className =
-                'ag-empty';
-
-            empty.textContent =
-                'Выберите хотя бы одну категорию для отображения.';
-
-            a$('content')
-                .replaceChildren(empty);
-
+            a$('insights').replaceChildren();
+            a$('content').replaceChildren(element(
+                'div',
+                'ag-empty',
+                'Выберите хотя бы одну категорию для отображения.'
+            ));
             return;
         }
 
-        if (current.view === 'table') {
-            renderAnalyticsTable(
-                data
+        if (current.mode === 'summary') renderSummary(data);
+        else if (!data.buckets.length) {
+            a$('content').replaceChildren(
+                element('div', 'ag-empty', 'У выбранных чатов нет времени создания.')
             );
-        } else if (
-            current.mode === 'timeline'
-        ) {
-            renderTimelineChart(
-                data
-            );
-        } else {
-            renderSummaryChart(
-                data
-            );
-        }
+        } else if (current.view === 'table') renderAnalyticsTable(data);
+        else if (current.view === 'heat') renderHeatmap(data);
+        else renderColumns(data);
     }
 
     // Excel в русской локали делит столбцы по «;» — с «,» всё открывалось одной колонкой
@@ -3605,7 +4499,7 @@
 
     function exportVisible() {
         const records =
-            visibleRecords();
+            sortRecords(visibleRecords());
 
         downloadCsv(
             'autofaq_chats.csv',
@@ -3633,47 +4527,40 @@
     }
 
     function exportAnalytics() {
-        const data =
-            analyticsData();
+        const data = analyticsData();
+        const { group, mode } = state.analytics;
 
-        if (
-            state.analytics.mode ===
-            'timeline'
-        ) {
+        if (mode === 'summary') {
+            // Рядом с каждым показателем — сколько чатов за ним стоит
+            const number = value => value === null
+                ? '—'
+                : value.toFixed(2).replace('.', ',');
+
             downloadCsv(
-                `autofaq_${state.analytics.group}_timeline.csv`,
-
+                `autofaq_${group}_summary.csv`,
                 [
-                    'Интервал',
-                    'Категория',
-                    'Чатов'
+                    'Категория', 'Чатов', 'Доля, %',
+                    'CSAT', 'Оценок',
+                    'SLA, %', 'Чатов в SLA',
+                    'AFRT, %', 'Чатов в AFRT',
+                    'Автозакрытие, %', 'Закрыто операторами'
                 ],
-
-                data.rows.map(
-                    item => [
-                        item.interval,
-                        item.name,
-                        item.count
-                    ]
-                )
+                sortedSummary(data).map(item => [
+                    item.name, item.count, number(item.share),
+                    number(item.csat), item.nCsat,
+                    number(item.sla), item.nSla,
+                    number(item.afrt), item.nAfrt,
+                    number(item.auto), item.nAuto
+                ])
             );
-        } else {
-            downloadCsv(
-                `autofaq_${state.analytics.group}_summary.csv`,
-
-                [
-                    'Категория',
-                    'Чатов'
-                ],
-
-                data.rows.map(
-                    item => [
-                        item.name,
-                        item.count
-                    ]
-                )
-            );
+            return;
         }
+
+        downloadCsv(
+            `autofaq_${group}_${mode}.csv`,
+            ['Интервал', 'Категория', 'Чатов'],
+            data.rows.map(item => [item.interval, item.name, item.count])
+        );
     }
 
     /* ==================== События ==================== */
@@ -3726,6 +4613,86 @@
         }
     );
 
+    // Сколько выбрано в свёрнутых фильтрах — видно, не раскрывая их
+    function updateBadges() {
+        const show = (id, text) => {
+            $(id).textContent = text;
+            $(id).hidden = !text;
+        };
+        const count = id => selected($(id)).length;
+        const total = id => $(id).querySelectorAll('input').length;
+
+        show('badge-operators', total('operators')
+            ? `${count('operators')} из ${total('operators')}`
+            : '');
+
+        show('badge-marks', [
+            count('marks') < total('marks')
+                ? `оценки: ${count('marks')} из ${total('marks')}`
+                : '',
+            count('tags') ? `теги: ${count('tags')}` : ''
+        ].filter(Boolean).join(' · '));
+
+        const extra = ['priorities', 'departments', 'user-types']
+            .filter(id => !selectedOrAny($(id)).includes('Any')).length +
+            ['comment', 'message'].filter(id => $(id).value.trim()).length;
+
+        show('badge-extra', extra ? String(extra) : '');
+    }
+
+    app.addEventListener('change', updateBadges);
+    app.addEventListener('input', updateBadges);
+
+    function presetRange(name) {
+        const today = formatMoscowDate();
+
+        if (name === 'yesterday') {
+            const day = shiftDate(today, -1);
+            return [day, day];
+        }
+        if (name === 'week') return [shiftDate(today, -6), today];
+        if (name === 'month') return [`${today.slice(0, 8)}01`, today];
+        return [today, today];
+    }
+
+    /** Подсвечивает быстрый период, если даты ему соответствуют. */
+    function syncPresets() {
+        let found = false;
+
+        for (const button of $('presets').children) {
+            const [from, to] = presetRange(button.dataset.preset);
+            const active = !found &&
+                $('from').value === from &&
+                $('to').value === to;
+
+            found ||= active;
+            button.setAttribute('aria-pressed', String(active));
+        }
+    }
+
+    $('presets').addEventListener('click', event => {
+        const name = event.target.closest('button')?.dataset.preset;
+        if (!name) return;
+
+        [$('from').value, $('to').value] = presetRange(name);
+        syncPresets();
+    });
+
+    $('from').addEventListener('change', syncPresets);
+    $('to').addEventListener('change', syncPresets);
+
+    action('unknown-themes').addEventListener('click', event =>
+        openUnknownThemes(event.currentTarget)
+    );
+
+    action('reset-columns').addEventListener('click', () => {
+        state.columnFilters.clear();
+        popover.hidden = true;
+        renderTable();
+
+        if (!analytics.hidden) renderAnalytics();
+    });
+
     action('close').addEventListener(
         'click',
         () => {
@@ -3750,6 +4717,8 @@
                 $('to').value,
                 -1
             );
+
+            syncPresets();
         }
     );
 
@@ -3765,6 +4734,8 @@
                 $('to').value,
                 1
             );
+
+            syncPresets();
         }
     );
 
@@ -3790,6 +4761,8 @@
                         input.checked =
                         choose
                 );
+
+                updateBadges();
             }
         );
 
@@ -3858,6 +4831,18 @@
                 return;
             }
 
+            if (special === 'top') {
+                state.analytics.selected =
+                    new Set(
+                        availableGroups()
+                            .slice(0, CHART_COLORS.length)
+                            .map(group => group.name)
+                    );
+
+                renderAnalytics();
+                return;
+            }
+
             if (special === 'clear') {
                 state.analytics.selected
                     .clear();
@@ -3888,6 +4873,10 @@
             ) {
                 state.analytics.view =
                     control.dataset.view;
+            }
+
+            if (control.dataset.step) {
+                state.analytics.step = Number(control.dataset.step);
             }
 
             renderAnalytics();
@@ -4027,6 +5016,8 @@
     );
 
     initialize();
+    syncPresets();
+    updateBadges();
 
     function selectedThemes() {
         return [
@@ -4161,6 +5152,15 @@
                 popover.hidden = true;
                 tooltip.hidden = true;
                 return;
+            }
+
+            // Окно стало шире: сохранённое раньше место могло оказаться за краем экрана
+            const rect = windowElement.getBoundingClientRect();
+            const overflow = rect.right - (window.innerWidth - 12);
+
+            if (overflow > 0) {
+                windowElement.style.left =
+                    `${Math.max(12, rect.left - overflow)}px`;
             }
 
             // Список берётся из текущего состояния (кто сейчас в смене).

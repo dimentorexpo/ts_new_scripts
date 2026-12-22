@@ -204,35 +204,97 @@ const injectGlassStyles = () => {
             box-shadow: 0 4px 12px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255, 255, 255, 0.05);
         }
 
-        .af-gl-info-main { display: flex; align-items: center; gap: 12px; }
+        /* Цвет карточки — по типу пользователя: ученик зелёный, преподаватель голубой */
+        .af-gl-info-compact { --kind: 148, 163, 184; }
+        .af-gl-info-compact[data-kind="student"] { --kind: 74, 222, 128; }
+        .af-gl-info-compact[data-kind="teacher"] { --kind: 125, 211, 252; }
+        .af-gl-info-compact[data-kind] {
+            background:
+                radial-gradient(420px 170px at 0% 0%, rgba(var(--kind), 0.17), transparent 70%),
+                radial-gradient(320px 180px at 100% 0%, rgba(130, 159, 255, 0.13), transparent 70%),
+                #162133;
+            border-color: rgba(var(--kind), 0.28);
+        }
+
+        .af-gl-info-main { display: flex; align-items: center; gap: 14px; }
         .af-gl-avatar-wrapper-compact, .af-gl-wrapper, .af-gl-panel, .af-gl-info-compact, .af-gl-info-main { overflow: visible !important; }
 
-        .af-gl-avatar-compact {
-            width: 44px;
-            height: 44px;
-            border-radius: 10px;
-            border: 2px solid rgba(var(--af-gold), 0.5);
-            object-fit: cover;
-            transition: all 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
-            cursor: zoom-in;
+        /* Фото или инициалы; рамка показывает статус учётной записи */
+        .af-gl-avatar-wrapper-compact {
+            --status: 148, 163, 184;
             position: relative;
+            width: 62px;
+            height: 62px;
+            flex: 0 0 62px;
+        }
+        [data-status="active"] .af-gl-avatar-wrapper-compact { --status: 34, 197, 94; }
+        [data-status="blocked"] .af-gl-avatar-wrapper-compact { --status: 239, 68, 68; }
+
+        .af-gl-avatar-initials, .af-gl-avatar-compact {
+            position: absolute;
+            inset: 0;
+            width: 62px;
+            height: 62px;
+            box-sizing: border-box;
+            border: 2px solid rgba(var(--status), 0.85);
+            border-radius: 17px;
+        }
+        .af-gl-avatar-initials {
+            display: grid;
+            place-items: center;
+            background: linear-gradient(145deg, rgba(var(--kind), 0.4), rgba(var(--kind), 0.12));
+            color: #fff;
+            font-size: 21px;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+        }
+        .af-gl-avatar-compact {
+            object-fit: cover;
+            transform-origin: 0 0;
+            transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 0.3s, box-shadow 0.3s;
+            cursor: zoom-in;
             z-index: 1;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.4), 0 0 12px rgba(var(--af-gold), 0.1);
+            background: #162133;
         }
         .af-gl-avatar-compact:hover {
             transform: scale(3.2);
             z-index: 999999;
-            border-radius: 12px;
-            border-color: rgba(var(--af-gold), 1);
-            box-shadow: 0 16px 48px rgba(0,0,0,0.8), 0 0 0 3px rgba(var(--af-gold), 0.2);
-            margin-right: -60px;
-            margin-left: 15px;
+            border-width: 1px;
+            border-radius: 7px;
+            box-shadow: 0 6px 18px rgba(0,0,0,0.8);
         }
 
-        .af-gl-info-core { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
-        .af-gl-user-type { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: rgba(255,255,255,0.6); }
-        .af-gl-user-name-row { display: flex; align-items: center; gap: 8px; }
-        .af-gl-user-name { font-weight: 700; font-size: 17px; color: #fefefe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .af-gl-info-core { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
+        .af-gl-user-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+        .af-gl-user-type { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: rgba(255,255,255,0.6); }
+        .af-gl-user-name-row { display: flex; align-items: center; gap: 10px; }
+        .af-gl-user-name { font-weight: 800; font-size: 20px; line-height: 1.25; letter-spacing: -0.01em; color: #fff; overflow-wrap: anywhere; }
+
+        .af-gl-age-badge { gap: 4px; font-size: 12px; font-weight: 600; color: #a6b4cb; }
+        .af-gl-age-badge:empty { display: none; }
+        .af-gl-age-badge[data-age="adult"] { color: #bbf7d0; }
+        .af-gl-age-badge[data-age="minor"] {
+            padding: 1px 8px;
+            border-radius: 6px;
+            background: rgba(239, 68, 68, 0.16);
+            color: #fecaca;
+        }
+
+        /* Страна, язык, время — одна полоса из четырёх частей */
+        .af-gl-facts {
+            display: grid;
+            grid-template-columns: 1.35fr 0.75fr 1fr 1.35fr;
+            background: rgba(0, 0, 0, 0.25);
+            border: 1px solid rgba(var(--af-gold), 0.14);
+            border-radius: 10px;
+        }
+        .af-gl-fact { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 9px 12px; }
+        .af-gl-fact + .af-gl-fact { border-left: 1px solid rgba(148, 163, 184, 0.13); }
+        .af-gl-fact-label { display: flex; align-items: center; gap: 5px; min-height: 17px; color: #94a3b8; font-size: 11px; font-weight: 600; white-space: nowrap; }
+        .af-gl-fact-value { color: #f1f5f9; font-size: 15px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+        .af-gl-fact-num { color: #c3d2ff; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .af-gl-fact-num small { margin-left: 8px; color: #94a3b8; font-size: 11px; font-weight: 600; }
+        .af-gl-day-icon { display: inline-flex; }
 
         .af-gl-contacts-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
         .af-gl-contact-cell {
@@ -249,21 +311,11 @@ const injectGlassStyles = () => {
         .af-gl-contact-label { font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; display: flex; align-items: center; gap: 4px; }
 
         .af-gl-contact-value-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-        .af-gl-contact-value { font-size: 15px; color: #f1f5f9; font-weight: 600; word-break: break-all; flex: 1; }
+        .af-gl-contact-value { font-size: 14px; color: #f1f5f9; font-weight: 600; overflow-wrap: anywhere; min-width: 0; flex: 1; }
         .af-gl-identity-status { font-size: 16px; flex-shrink: 0; line-height: 1; }
 
         .af-gl-icon-btn { cursor: pointer; opacity: 0.6; transition: all 0.25s ease; font-size: 14px; line-height: 1; flex-shrink: 0; }
         .af-gl-icon-btn:hover { opacity: 1; transform: scale(1.15); filter: drop-shadow(0 0 4px rgba(var(--af-gold), 0.6)); }
-
-        .af-gl-info-single-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-        .af-gl-info-item { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: rgba(0, 0, 0, 0.2); border-radius: 8px; border: 1px solid rgba(var(--af-gold), 0.1); }
-        .af-gl-info-item-label { color: #94a3b8; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; }
-        .af-gl-info-item-value { color: #f1f5f9; font-weight: 600; font-size: 14px; }
-
-        .af-gl-time-group { display: flex; gap: 6px; align-items: center; }
-        .af-gl-time-chip { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: rgba(0, 0, 0, 0.3); border-radius: 8px; border: 1px solid rgba(var(--af-gold), 0.15); }
-        .af-gl-time-label { color: #94a3b8; font-size: 9px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; }
-        .af-gl-time-value { color: #a9c0ff; font-weight: 700; font-family: 'JetBrains Mono', monospace; font-size: 13px; }
 
         .af-gl-section-title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 12px; color: #fefefe; margin-top: 4px; letter-spacing: 0.06em; text-transform: uppercase; }
         .af-gl-section-line { flex: 1; height: 1px; background: linear-gradient(90deg, rgba(var(--af-gold), 0.4), transparent); }
@@ -283,6 +335,7 @@ const injectGlassStyles = () => {
             gap: 10px;
         }
         .af-gl-service-card::before { content: none; }
+        .af-gl-service-card { background: linear-gradient(160deg, #1f2c42, #172234); }
         .af-gl-service-card:hover { transform: none; box-shadow: none; background: #23334b; border-color: #6685be; border-left-color: #92afff; }
 
         .af-gl-service-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
@@ -292,7 +345,37 @@ const injectGlassStyles = () => {
         .af-gl-status-lost { background: rgba(138, 28, 129, 0.25); border: 1px solid rgba(138, 28, 129, 0.5); color: #d8b4fe; }
 
         .af-gl-service-id { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #cbd5e1; background: rgba(0,0,0,0.4); padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(var(--af-gold), 0.15); display: inline-flex; align-items: center; gap: 6px; }
-        .af-gl-service-balance { display: flex; align-items: center; gap: 4px; font-size: 15px; font-weight: 800; color: #a9c0ff; font-family: 'JetBrains Mono', monospace; }
+        /* Баланс — плашка той же формы, что и строка преподавателя */
+        .af-gl-service-balance {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            box-sizing: border-box;
+            width: 100%;
+            max-width: 240px; /* на широкой карточке цифра не должна уезжать от подписи */
+            padding: 6px 12px 6px 10px;
+            border: 1px solid rgba(250, 204, 21, 0.3);
+            border-radius: 8px;
+            background: linear-gradient(90deg, rgba(250, 204, 21, 0.16), rgba(250, 204, 21, 0.04));
+            color: #fde68a;
+        }
+        .af-gl-service-balance .gli { width: 20px; height: 20px; }
+        .af-gl-service-balance span { font-size: 13px; font-weight: 600; }
+        .af-gl-service-balance b { margin-left: auto; color: #fff7d6; font-size: 18px; font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; }
+        .af-gl-service-balance.is-empty {
+            border-color: rgba(248, 113, 113, 0.32);
+            background: linear-gradient(90deg, rgba(248, 113, 113, 0.16), rgba(248, 113, 113, 0.04));
+            color: #fca5a5;
+        }
+        .af-gl-service-balance.is-empty .gli { --ic: #f87171; }
+        .af-gl-service-balance.is-empty b { color: #fecaca; }
+        /* Одна услуга занимает всю ширину, а не половину с пустотой рядом */
+        .af-gl-services-grid > .af-gl-service-card:first-child:last-child,
+        .af-gl-services-grid > .af-gl-service-card:first-child:has(+ .af-gl-lost-group) { grid-column: 1 / -1; }
+        .af-gl-count { padding: 0 8px; border-radius: 7px; background: rgba(var(--af-gold), 0.35); color: #dbe5ff; font-size: 11px; line-height: 18px; letter-spacing: 0; }
+        .af-gl-count[hidden] { display: none; }
+        .af-gl-empty-state.af-gl-empty-line { padding: 9px 12px; font-size: 13px; }
+
         .af-gl-service-type { font-size: 14px; color: #7dd3fc; font-weight: 600; line-height: 1.3; word-break: break-word; }
         .af-gl-service-teacher { font-size: 12px; color: #86efac; display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: rgba(69, 199, 52, 0.08); border-radius: 8px; border: 1px solid rgba(69, 199, 52, 0.2); word-wrap: break-word; }
         .af-gl-service-teacher > span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -381,8 +464,7 @@ const injectGlassStyles = () => {
         @media (max-width: 540px) {
             .af-gl-wrapper { width: 100%; max-width: 420px; }
             .af-gl-services-grid { grid-template-columns: 1fr; }
-            .af-gl-info-single-row { flex-direction: column; align-items: stretch; }
-            .af-gl-time-group { justify-content: space-between; }
+            .af-gl-facts { grid-template-columns: 1fr 1fr; }
         }
     `;
     document.head.appendChild(style);
@@ -432,6 +514,9 @@ const GLI_PATHS = {
     hourglass:'<path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/>',
     question:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 015 .8c0 1.7-2.5 2-2.5 3.7M12 17v.5"/>',
     adult:   '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M8 15l2.2-6 2.2 6M8.8 13h3M16 9v6"/>',
+    sun:     '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8"/>',
+    moon:    '<path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 1010.5 10.5z"/>',
+    clock:   '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
     minor:   '<circle cx="12" cy="12" r="9"/><path d="M8 8l8 8M8 16l8-8"/>'
 };
 const GLI = Object.fromEntries(Object.entries(GLI_PATHS).map(([n, b]) =>
@@ -448,7 +533,7 @@ const GLI = Object.fromEntries(Object.entries(GLI_PATHS).map(([n, b]) =>
         key: '#fbbf24', mail: '#60a5fa', sparkles: '#fde047', check: '#4ade80', loader: '#94a3b8', student: '#86efac',
         alien: '#7dd3fc', books: '#a5b4fc', bulb: '#fde047', skull: '#cbd5e1', bolt: '#fbbf24', alert: '#fb923c',
         inbox: '#94a3b8', wrench: '#fbbf24', burst: '#f87171', hourglass: '#fbbf24', question: '#94a3b8',
-        adult: '#4ade80', minor: '#f87171'
+        adult: '#4ade80', minor: '#f87171', sun: '#fcd34d', moon: '#a5b4fc', clock: '#a9c0ff'
     };
     const fills = ['calendar','cube','eraser','edit','archive','mask','coin','phone','mail','clipboard','copy','student','books','bulb','skull','alien','alert','inbox','banknote','coins','circle','globe','pin','sparkles','burst','adult'];
     st.textContent =
@@ -512,7 +597,7 @@ const win_serviceinfo = `
             <button title="Все задачи" id="crmactivetasks" class="af-gl-btn af-gl-btn-icon" style="min-width: 34px;">${GLI.clipboard}</button>
             <button title="TRM 2.0" id="newTrm" class="af-gl-btn af-gl-btn-icon" style="display:none; min-width: 34px;">${GLI.cube}</button>
             <button title="Стран. учителя" id="personalteacherpage" class="af-gl-btn af-gl-btn-icon" style="display:none; min-width: 34px;">${GLI.mask}</button>
-            <button title="Язык: RU" id="changeLocaleLng" class="af-gl-btn af-gl-btn-icon" style="min-width: 34px;">${GLI.globe}</button>
+            <button title="Сменить язык на русский" id="changeLocaleLng" class="af-gl-btn af-gl-btn-icon" style="min-width: 34px;">${GLI.globe}</button>
             <button title="Баланс" id="checkBalance" class="af-gl-btn af-gl-btn-icon" style="min-width: 34px;">${GLI.coin}</button>
             <button title="Уроки" id="getPastAndFutureLessons" class="af-gl-btn af-gl-btn-icon" style="min-width: 34px;">${GLI.calendar}</button>
             <button title="Очистить" id="clearservinfo" class="af-gl-btn af-gl-btn-icon" style="min-width: 34px;">${GLI.eraser}</button>
@@ -543,12 +628,15 @@ const win_serviceinfo = `
         <div id="basicInfo" class="af-gl-info-container af-gl-info-compact">
             <div class="af-gl-info-main">
                 <div id="avatarWrapper" class="af-gl-avatar-wrapper-compact" style="display:none;">
-                    <img id="useravatar" class="af-gl-avatar-compact" src="" alt="Avatar">
+                    <span id="userInitials" class="af-gl-avatar-initials" aria-hidden="true"></span>
+                    <img id="useravatar" class="af-gl-avatar-compact" alt="Фото пользователя" style="display:none;">
                 </div>
                 <div class="af-gl-info-core">
-                    <div id="usrType" class="af-gl-user-type"></div>
-                    <div class="af-gl-user-name-row">
+                    <div class="af-gl-user-tags">
+                        <div id="usrType" class="af-gl-user-type"></div>
                         <span id="usrAge" class="af-gl-age-badge"></span>
+                    </div>
+                    <div class="af-gl-user-name-row">
                         <span id="usrName" class="af-gl-user-name"></span>
                         <span id="getloginer" class="af-gl-key-btn" title="Ссылка-логинер">${GLI.key}</span>
                     </div>
@@ -560,7 +648,7 @@ const win_serviceinfo = `
                 <div class="af-gl-contact-cell">
                     <span class="af-gl-contact-label">${GLI.mail} Почта</span>
                     <div class="af-gl-contact-value-row">
-                        <span id="mailunhidden" class="af-gl-contact-value">hidden</span>
+                        <span id="mailunhidden" class="af-gl-contact-value">скрыто</span>
                         <span id="mailIdentityStatus" class="af-gl-identity-status"></span>
                         <span class="af-gl-icon-btn" id="getusremail" title="Скопировать">${GLI.copy}</span>
                     </div>
@@ -568,42 +656,36 @@ const win_serviceinfo = `
                 <div class="af-gl-contact-cell">
                     <span class="af-gl-contact-label">${GLI.call} Телефон</span>
                     <div class="af-gl-contact-value-row">
-                        <span id="phoneunhidden" class="af-gl-contact-value">hidden</span>
+                        <span id="phoneunhidden" class="af-gl-contact-value">скрыто</span>
                         <span id="phoneIdentityStatus" class="af-gl-identity-status"></span>
                         <span class="af-gl-icon-btn" id="getusrphone" title="Скопировать">${GLI.copy}</span>
                     </div>
                 </div>
             </div>
 
-            <!-- Страна | Язык | Время (без Identity, так как он теперь в контактах) -->
-            <div class="af-gl-info-single-row">
-                <div class="af-gl-info-item">
-                    <span class="af-gl-info-item-label">${GLI.pin}</span>
-                    <span id="usrCountry" class="af-gl-info-item-value">—</span>
+            <!-- Страна, язык, местное время, разница с Москвой -->
+            <div class="af-gl-facts">
+                <div class="af-gl-fact">
+                    <span class="af-gl-fact-label">${GLI.pin} Страна</span>
+                    <span id="usrCountry" class="af-gl-fact-value">—</span>
                 </div>
-                <div class="af-gl-info-item">
-                    <span class="af-gl-info-item-label">${GLI.globe} Язык</span>
-                    <span id="usrServLang" class="af-gl-info-item-value">—</span>
+                <div class="af-gl-fact">
+                    <span class="af-gl-fact-label">${GLI.globe} Язык</span>
+                    <span id="usrServLang" class="af-gl-fact-value">—</span>
                 </div>
-                <div class="af-gl-time-group">
-                    <div class="af-gl-time-chip">
-                        <span class="af-gl-time-label">UTC</span>
-                        <span id="utcOffset" class="af-gl-time-value">—</span>
-                    </div>
-                    <div class="af-gl-time-chip">
-                        <span class="af-gl-time-label">MSK</span>
-                        <span id="UTCtoMSK" class="af-gl-time-value">—</span>
-                    </div>
-                    <div class="af-gl-time-chip">
-                        <span class="af-gl-time-label">Местное</span>
-                        <span id="localTime" class="af-gl-time-value">—</span>
-                    </div>
+                <div class="af-gl-fact">
+                    <span class="af-gl-fact-label"><span id="dayIcon" class="af-gl-day-icon">${GLI.clock}</span> Местное</span>
+                    <span id="localTime" class="af-gl-fact-value af-gl-fact-num">—</span>
+                </div>
+                <div class="af-gl-fact">
+                    <span class="af-gl-fact-label">К Москве</span>
+                    <span class="af-gl-fact-value af-gl-fact-num"><span id="UTCtoMSK">—</span><small>UTC <span id="utcOffset">—</span></small></span>
                 </div>
             </div>
         </div>
 
         <div id="serviceSectionTitle" class="af-gl-section-title">
-            <span>${GLI.sparkles} Услуги</span>
+            <span>${GLI.sparkles} Услуги</span><span id="serviceCount" class="af-gl-count" hidden></span>
             <div class="af-gl-section-line"></div>
         </div>
         <div id="serviceList" class="af-gl-scrollable">
@@ -656,14 +738,101 @@ const wintTimetable = typeof createWindow === 'function' ? createWindow('AF_Time
 const wintComplectations = typeof createWindow === 'function' ? createWindow('AF_Complectations', 'winTopComplectations', 'winLeftComplectations', win_Complectations) : null;
 
 // --- УТИЛИТЫ И ХЕЛПЕРЫ ---
-const getStudentId = () => {
-    const userId = document.getElementById('idstudent')?.value.trim();
-    if (!userId) {
-        if (typeof createAndShowButton === 'function') createAndShowButton('Пожалуйста, введите ID студента.', 'warning');
-        return null;
-    }
-    return userId;
+const userinfoNotify = (text, type = 'message') => {
+    if (typeof createAndShowButton === 'function') createAndShowButton(text, type);
 };
+
+const getStudentId = () => {
+    const userId = document.getElementById('idstudent')?.value.trim() || '';
+    if (/^\d+$/.test(userId)) return userId;
+    userinfoNotify(userId ? 'ID должен состоять из цифр' : 'Введите ID ученика или преподавателя', 'warning');
+    return null;
+};
+
+/**
+ * Чей профиль сейчас в карточке. Кнопки внутри карточки (контакты, логинер) работают
+ * с ним, а не с полем ввода: там уже может быть набран следующий ID.
+ */
+const getCardUserId = () => stid || getStudentId();
+
+/**
+ * Номер текущей загрузки. Новый поиск и «Очистить» его увеличивают, и ответы
+ * по прошлому пользователю отбрасываются, а не попадают в чужую карточку.
+ */
+let userLoadSeq = 0;
+const isCurrentLoad = (seq) => seq === userLoadSeq;
+
+const CONTACT_HIDDEN = 'скрыто';
+function setContact(elementId, text, value = '') {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    // Длинная почта переносится после «@», а не посреди слова
+    const at = text.indexOf('@') + 1;
+    el.replaceChildren(...(at ? [text.slice(0, at), document.createElement('wbr'), text.slice(at)] : [text]));
+    el.dataset.value = value; // копируем только настоящее значение, а не «скрыто» или «Не заполнен»
+}
+
+// Местное время пересчитывается, пока карточка открыта
+let userUtcOffset = null;
+function renderUserTime() {
+    const signed = (n) => `${n > 0 ? '+' : ''}${String(n).replace('.', ',')}`;
+    const known = Number.isFinite(userUtcOffset);
+    document.getElementById('utcOffset').textContent = known ? signed(userUtcOffset) : '—';
+    document.getElementById('UTCtoMSK').textContent = known ? signed(userUtcOffset - 3) : '—';
+    document.getElementById('localTime').textContent = known
+        ? new Date(Date.now() + userUtcOffset * 3600000).toISOString().slice(11, 16)
+        : '—';
+
+    // Ночью звонить не стоит: показываем это луной вместо солнца
+    const hour = known ? Number(document.getElementById('localTime').textContent.slice(0, 2)) : null;
+    const isDay = hour >= 9 && hour < 21;
+    const icon = document.getElementById('dayIcon');
+    icon.innerHTML = !known ? GLI.clock : isDay ? GLI.sun : GLI.moon;
+    icon.title = !known ? '' : isDay ? 'У пользователя день' : 'У пользователя ночь или раннее утро';
+}
+setInterval(() => { if (userUtcOffset !== null) renderUserTime(); }, 10_000);
+
+/** Убирает одноразовый код: он относится к прошлому пользователю. */
+let otpSeq = 0;
+function resetOtp() {
+    otpSeq++;
+    clearInterval(otpTimerInterval);
+    otpTimerInterval = null;
+    document.getElementById('onetimepassout').value = '';
+    document.getElementById('otpTimer').style.display = 'none';
+}
+
+/** Полностью очищает карточку, чтобы от прошлого пользователя ничего не осталось. */
+function resetUserCard() {
+    userLoadSeq++;
+    stid = null;
+    window.flagusertype = '';
+    ['usrType', 'usrAge', 'usrName', 'getcurrentstatus', 'mailIdentityStatus', 'phoneIdentityStatus',
+        'servicetable', 'complekttable', 'cmplData'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = '';
+        });
+    ['usrCountry', 'usrServLang'].forEach(id => {
+        const el = document.getElementById(id);
+        el.textContent = '—';
+        el.title = '';
+    });
+    const card = document.getElementById('basicInfo');
+    delete card.dataset.kind;
+    delete card.dataset.status;
+    document.getElementById('serviceCount').hidden = true;
+    ['CrmStatus', 'getcurrentstatus', 'avatarWrapper', 'AF_Timetable', 'AF_Complectations'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+    });
+    setContact('mailunhidden', CONTACT_HIDDEN);
+    setContact('phoneunhidden', CONTACT_HIDDEN);
+    lessonsSeq++;
+    document.getElementById('timetabledata').innerHTML = '';
+    userUtcOffset = null;
+    renderUserTime();
+    resetOtp();
+}
 
 const openLinkInNewTab = (userId, url) => {
     if (!userId) return;
@@ -675,21 +844,23 @@ const sendMessageAsync = (message) => chmafBgOk(message, 20_000);
 
 // --- ИНИЦИАЛИЗАЦИЯ ОБРАБОТЧИКОВ КНОПОК КОПИРОВАНИЯ (ОДИН РАЗ!) ---
 const initCopyButtons = () => {
-    document.getElementById('getusremail')?.addEventListener('click', () => {
-        const email = document.getElementById('mailunhidden')?.textContent;
-        if (email && email !== 'hidden' && typeof copyToClipboard === 'function') {
-            copyToClipboard(email);
-            if (typeof createAndShowButton === 'function') createAndShowButton('Почта скопирована', 'message');
-        }
-    });
-
-    document.getElementById('getusrphone')?.addEventListener('click', () => {
-        const phone = document.getElementById('phoneunhidden')?.textContent;
-        if (phone && phone !== 'hidden' && typeof copyToClipboard === 'function') {
-            copyToClipboard(phone);
-            if (typeof createAndShowButton === 'function') createAndShowButton('Телефон скопирован', 'message');
-        }
-    });
+    const bind = (buttonId, valueId, doneText) => {
+        document.getElementById(buttonId)?.addEventListener('click', async () => {
+            const value = document.getElementById(valueId)?.dataset.value;
+            if (!value) {
+                userinfoNotify('Копировать нечего. Чтобы показать контакты, нажмите кнопку с глазом', 'warning');
+                return;
+            }
+            try {
+                await copyToClipboard(value);
+                userinfoNotify(doneText);
+            } catch (e) {
+                userinfoNotify('Не удалось скопировать', 'error');
+            }
+        });
+    };
+    bind('getusremail', 'mailunhidden', 'Почта скопирована');
+    bind('getusrphone', 'phoneunhidden', 'Телефон скопирован');
 };
 setTimeout(initCopyButtons, 100);
 
@@ -710,14 +881,11 @@ document.getElementById('dounhidemailandphone')?.addEventListener('click', async
     const originalHtml = this.innerHTML;
     this.innerHTML = GLI.loader;
     try {
-        await Promise.all([typeof getUnhideEmail === 'function' && getUnhideEmail(), typeof getUnhidePhone === 'function' && getUnhidePhone()]);
-        if (typeof checkEmailAndPhoneIdentity === 'function') await checkEmailAndPhoneIdentity();
-    } catch (error) {
-        console.error('Ошибка:', error);
-        document.getElementById('mailunhidden').textContent = '';
-        document.getElementById('phoneunhidden').textContent = '';
-        document.getElementById('mailIdentityStatus').textContent = '';
-        document.getElementById('phoneIdentityStatus').textContent = '';
+        const userId = getCardUserId();
+        if (!userId) return;
+        const seq = userLoadSeq;
+        await Promise.all([getUnhideEmail(userId, seq), getUnhidePhone(userId, seq)]);
+        await checkEmailAndPhoneIdentity(userId, seq);
     } finally {
         this.disabled = false;
         this.innerHTML = originalHtml;
@@ -742,10 +910,8 @@ document.getElementById('getonetimepass')?.addEventListener('click', async funct
     const timerText = document.getElementById('otpTimerText');
     const timerCircle = document.getElementById('otpTimerCircle');
 
-    if (otpTimerInterval) {
-        clearInterval(otpTimerInterval);
-        otpTimerInterval = null;
-    }
+    resetOtp();
+    const seq = otpSeq;
 
     this.disabled = true;
     this.innerHTML = GLI.loader;
@@ -761,6 +927,7 @@ document.getElementById('getonetimepass')?.addEventListener('click', async funct
             fetchURL: 'https://id.skyeng.ru/admin/auth/one-time-password',
             requestOptions: reqOpts
         });
+        if (seq !== otpSeq) return; // пока ждали код, открыли другого пользователя
         const otpMatch = response.fetchansver.match(/Одноразовый пароль: (\d+)\./);
         const otpCode = otpMatch ? otpMatch[1] : 'Не найден';
         outputField.value = otpCode;
@@ -769,8 +936,7 @@ document.getElementById('getonetimepass')?.addEventListener('click', async funct
             startOtpTimer(15, timerContainer, timerText, timerCircle, outputField);
         }
     } catch (e) {
-        if (typeof createAndShowButton === 'function') createAndShowButton(`Ошибка: ${e.message}`, 'error');
-        timerContainer.style.display = 'none';
+        userinfoNotify(`Код не получен: ${e.message}`, 'error');
     } finally {
         this.disabled = false;
         this.innerHTML = GLI.phone;
@@ -822,15 +988,13 @@ document.getElementById('hideComplecations')?.addEventListener('click', () => {
 });
 
 // --- ЛОГИКА ДАННЫХ ПОЛЬЗОВАТЕЛЯ ---
-function getUserStatus() {
+function getUserStatus(sid, seq) {
     return new Promise((resolve, reject) => {
-        const sid = idstudentField?.value.trim();
-        if (!sid) return reject(new Error("Пустой userId"));
-
         const fetchURL = `https://id.skyeng.ru/admin/users/${encodeURIComponent(sid)}`;
         const requestOptions = { method: 'GET', headers: { "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" }, credentials: 'include' };
 
         chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL, requestOptions }, (response) => {
+            if (!isCurrentLoad(seq)) return resolve(null);
             if (!response || response.success !== true) {
                 return reject(new Error(response?.error || "Неизвестная ошибка"));
             }
@@ -858,10 +1022,8 @@ function getUserStatus() {
                 else lnkForStatus.style.backgroundColor = '#64748b';
 
                 lnkForStatus.textContent = status;
-                setTimeout(() => {
-                    const container = document.getElementById('usrType');
-                    if (!document.getElementById('userStatusBadge') && container) container.appendChild(lnkForStatus);
-                }, 500);
+                document.getElementById('basicInfo').dataset.status =
+                    status === 'активный' ? 'active' : status === 'временно отключен' ? 'blocked' : 'other';
                 resolve(status);
             } else {
                 reject(new Error('Статус не найден в ответе'));
@@ -870,12 +1032,14 @@ function getUserStatus() {
     });
 }
 
-async function checkEmailAndPhoneIdentity() {
-    const userId = idstudentField?.value.trim();
-    if (!userId || window.flagusertype !== "student") return;
+async function checkEmailAndPhoneIdentity(userId, seq) {
+    if (!userId || !isCurrentLoad(seq) || window.flagusertype !== "student") return;
     try {
         const response = await sendMessageAsync({ action: 'getFetchRequest', fetchURL: `https://id.skyeng.ru/admin/users/${userId}/update-contacts`, requestOptions: { method: 'GET' } });
         const html = response.fetchansver;
+        // Вместо формы могла прийти страница входа: раньше тогда обе галочки были зелёными
+        if (!html.includes('identityEmail')) throw new Error('форма контактов не найдена в ответе');
+        if (!isCurrentLoad(seq)) return;
         const hasEmail = !html.includes('"identityEmail" disabled data-value=""');
         const hasPhone = !html.includes('"identityPhone" disabled data-value=""');
 
@@ -890,21 +1054,19 @@ async function checkEmailAndPhoneIdentity() {
     }
 }
 
-async function _fetchAndDisplayPersonalData(pdType, targetElementId) {
-    const userId = getStudentId();
-    const targetEl = document.getElementById(targetElementId);
-    if (!userId || !targetEl) return;
+async function _fetchAndDisplayPersonalData(pdType, targetElementId, userId, seq) {
     try {
         const response = await sendMessageAsync({ action: 'getFetchRequest', fetchURL: `${API_BASE_URL}/${userId}/personal-data/?pdType=${pdType}&source=persons.profile`, requestOptions: { method: 'GET' } });
-        const data = JSON.parse(response.fetchansver);
-        targetEl.textContent = data?.data?.value || 'Не заполнен';
+        const value = JSON.parse(response.fetchansver)?.data?.value || '';
+        if (isCurrentLoad(seq)) setContact(targetElementId, value || 'Не заполнен', value);
     } catch (e) {
-        targetEl.textContent = '';
+        console.error(`Контакт ${pdType} не загрузился:`, e);
+        if (isCurrentLoad(seq)) setContact(targetElementId, 'Не загрузилось');
     }
 }
 
-const getUnhideEmail = () => _fetchAndDisplayPersonalData('email', 'mailunhidden');
-const getUnhidePhone = () => _fetchAndDisplayPersonalData('phone', 'phoneunhidden');
+const getUnhideEmail = (userId, seq) => _fetchAndDisplayPersonalData('email', 'mailunhidden', userId, seq);
+const getUnhidePhone = (userId, seq) => _fetchAndDisplayPersonalData('phone', 'phoneunhidden', userId, seq);
 
 async function fetchServiceConfiguration() {
     try {
@@ -958,24 +1120,27 @@ function createFutureLessonHTML(lesson, type) {
         </div>`;
 }
 
+let lessonsSeq = 0; // показываем только последний запрос: «Прошедшие» и «Предстоящие» могли прийти наоборот
 async function fetchAndDisplayLessons(type) {
     const btn = document.getElementById(type === 'future' ? 'getlessonfuture' : 'getlessonpast');
     const out = document.getElementById('timetabledata');
     const userId = getStudentId();
     if (!userId || !btn || !out) return;
+    const seq = ++lessonsSeq;
 
     btn.disabled = true;
     out.innerHTML = '<div style="padding:20px; color:#94a3b8;">Загрузка...</div>';
     try {
         const response = await sendMessageAsync({ action: 'getFetchRequest', fetchURL: LESSONS_CONFIG.apiUrls[type](userId), requestOptions: { method: 'GET' } });
         const data = JSON.parse(response.fetchansver);
+        if (seq !== lessonsSeq) return;
         if (!data?.data?.length) {
             out.innerHTML = `<div class="af-gl-empty-state">${type === 'future' ? 'Уроки не запланированы' : 'Уроков еще не было'}</div>`;
             return;
         }
         out.innerHTML = data.data.map(l => createFutureLessonHTML(l, type)).join('');
     } catch (e) {
-        out.innerHTML = `<div class="af-gl-empty-state" style="color:#fca5a5;">Ошибка загрузки</div>`;
+        if (seq === lessonsSeq) out.innerHTML = `<div class="af-gl-empty-state" style="color:#fca5a5;">Ошибка загрузки</div>`;
     } finally {
         btn.disabled = false;
     }
@@ -994,20 +1159,39 @@ document.getElementById('changeLocaleLng')?.addEventListener('click', async func
             fetchURL: `https://backend.skyeng.ru/api/persons/general/${userId}`,
             requestOptions: { method: 'PUT', body: JSON.stringify({ serviceLocale: 'ru' }), headers: { 'Content-Type': 'application/json' } }
         });
-        if (typeof createAndShowButton === 'function') createAndShowButton('Язык обновлен', 'message');
+        userinfoNotify('Язык изменён на русский');
         this.innerHTML = GLI.check;
+        if (stid === userId) document.getElementById('usrServLang').textContent = 'ru';
     } catch (e) {
         this.innerHTML = GLI.close;
+        userinfoNotify(`Язык не изменён: ${e.message}`, 'error');
     } finally {
-        setTimeout(() => { this.innerHTML = GLI.globe; this.disabled = false; }, 2000);
+        setTimeout(() => {
+            this.innerHTML = GLI.globe;
+            this.disabled = false;
+            // Язык уже русский — кнопка не нужна, как и при открытии карточки
+            if (document.getElementById('usrServLang').textContent === 'ru') this.style.display = 'none';
+        }, 2000);
     }
 });
 
-async function getusernamecrm() {
-    const sid = idstudentField?.value.trim();
-    if (!sid) throw new Error("Пустой userId");
-    window.flagusertype = '';
+/** «RU» → «Россия». Незнакомый код показываем как есть. */
+function countryName(code) {
+    if (!code) return '—';
+    try {
+        return new Intl.DisplayNames(['ru'], { type: 'region' }).of(String(code).toUpperCase()) || code;
+    } catch (_) {
+        return code;
+    }
+}
 
+const yearsWord = (n) => {
+    const m10 = n % 10, m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return 'год';
+    return m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'года' : 'лет';
+};
+
+async function getusernamecrm(sid, seq) {
     const res = await sendMessageAsync({
         action: 'getFetchRequest',
         fetchURL: `https://backend.skyeng.ru/api/persons/${sid}?crm2=true&debugParam=person-page`,
@@ -1015,16 +1199,22 @@ async function getusernamecrm() {
     });
 
     const data = JSON.parse(res.fetchansver).data;
+    if (!isCurrentLoad(seq)) return null;
+    if (!data) throw new Error('Пользователь не найден');
     window.flagusertype = data.type;
     const isStudent = data.type === "student";
 
-    document.getElementById('usrName').textContent = `${data.name} ${data.surname || ''}`.trim();
+    document.getElementById('usrName').textContent = [data.name, data.surname].filter(Boolean).join(' ');
     const typeEl = document.getElementById('usrType');
     typeEl.innerHTML = isStudent
         ? `<span style="color:#86efac;"><span class="af-gl-type-emoji">${GLI.student}</span> Ученик</span>`
         : `<span style="color:#7dd3fc;"><span class="af-gl-type-emoji">${GLI.alien}</span> Преподаватель</span>`;
 
-    document.getElementById('usrCountry').textContent = data.country || '—';
+    document.getElementById('basicInfo').dataset.kind = isStudent ? 'student' : 'teacher';
+
+    const countryEl = document.getElementById('usrCountry');
+    countryEl.textContent = countryName(data.country);
+    countryEl.title = data.country || '';
 
     const avatarWrapper = document.getElementById('avatarWrapper');
     const avatarEl = document.getElementById('useravatar');
@@ -1032,7 +1222,11 @@ async function getusernamecrm() {
     // стоило CDN добавить расширение (.jpg/.webp), параметры (?v=…) или поменять
     // формат имени — аватар молча пропадал. Теперь принимаем любой https-адрес
     // на домене skyeng, а если картинка не загрузилась — просто прячем блок.
-    avatarWrapper.style.display = 'none';
+    // Пока фото не загрузилось (или его нет) — инициалы
+    avatarWrapper.style.display = 'flex';
+    avatarEl.style.display = 'none';
+    document.getElementById('userInitials').textContent =
+        [data.name, data.surname].map(part => [...String(part || '').trim()][0] || '').join('').toUpperCase() || '?';
     avatarEl.onload = null;
     avatarEl.onerror = null;
 
@@ -1043,9 +1237,9 @@ async function getusernamecrm() {
     } catch (_) { /* пустой или кривой URL — аватара нет */ }
 
     if (avatarSrc) {
-        avatarEl.onload = () => { avatarWrapper.style.display = 'flex'; };
+        avatarEl.onload = () => { avatarEl.style.display = ''; };
         avatarEl.onerror = () => {
-            avatarWrapper.style.display = 'none';
+            avatarEl.style.display = 'none';
             console.warn('[Userinfo] Аватар не загрузился:', avatarSrc);
         };
         avatarEl.src = avatarSrc;
@@ -1053,7 +1247,8 @@ async function getusernamecrm() {
         console.warn('[Userinfo] Неожиданный адрес аватара:', data.avatarUrl);
     }
 
-    let ageIco = GLI.question;
+    let ageText = 'возраст не указан';
+    let ageKind = 'unknown';
     if (data.birthday) {
         // Полный возраст с учётом месяца и дня: раньше считалась только разница
         // годов, и 17-летний ученик с ДР в конце года показывался совершеннолетним.
@@ -1061,9 +1256,15 @@ async function getusernamecrm() {
         const now = new Date();
         let age = now.getFullYear() - by;
         if (now.getMonth() + 1 < bm || (now.getMonth() + 1 === bm && now.getDate() < bd)) age--;
-        ageIco = Number.isFinite(age) ? (age < 18 ? GLI.minor : age < 99 ? GLI.adult : GLI.question) : GLI.question;
+        if (age >= 0 && age < 99) {
+            ageText = `${age} ${yearsWord(age)}`;
+            ageKind = age < 18 ? 'minor' : 'adult';
+        }
     }
-    document.getElementById('usrAge').innerHTML = ageIco;
+    const ageEl = document.getElementById('usrAge');
+    ageEl.textContent = ageText;
+    ageEl.dataset.age = ageKind;
+    ageEl.title = ageKind === 'minor' ? 'Несовершеннолетний' : '';
 
     const elsToHide = ['checkBalance', 'partialPaymentinfo', 'subscriptioninfo', 'getPastAndFutureLessons', 'complekttable', 'newTrm', 'butTeacherNabor', 'personalteacherpage', 'serviceList', 'complektList', 'serviceSectionTitle', 'complektSectionTitle'];
     elsToHide.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
@@ -1087,16 +1288,17 @@ async function getusernamecrm() {
     document.getElementById('usrServLang').textContent = locale || "—";
     document.getElementById('changeLocaleLng').style.display = locale === "ru" ? "none" : "";
 
-    document.getElementById('utcOffset').textContent = data.utcOffset;
-    document.getElementById('UTCtoMSK').textContent = data.utcOffset - 3;
-    document.getElementById('localTime').textContent = new Date(Date.now() + data.utcOffset * 3600000).toISOString().substr(11, 5);
+    // Без часового пояса раньше падала вся загрузка: услуги не открывались из-за одного поля
+    const offset = data.utcOffset;
+    userUtcOffset = offset === null || offset === undefined || offset === '' || !Number.isFinite(Number(offset))
+        ? null
+        : Number(offset);
+    renderUserTime();
 
     return data;
 }
 
-async function crmstatus() {
-    const userId = idstudentField?.value.trim();
-    if (!userId) return;
+async function crmstatus(userId, seq) {
     const statusEl = document.getElementById('getcurrentstatus');
     const crmEl = document.getElementById('CrmStatus');
     statusEl.style.display = 'none';
@@ -1110,6 +1312,7 @@ async function crmstatus() {
             requestOptions: { method: 'GET' }
         });
         const tasks = JSON.parse(res.fetchansver).data;
+        if (!isCurrentLoad(seq)) return;
         let flags = { tpOut: false, tp: false, notTp: false, wait: false, processing: false, operator: '' };
 
         (Array.isArray(tasks) ? tasks : []).forEach(task => {
@@ -1135,12 +1338,13 @@ async function crmstatus() {
             statusEl.title = flags.operator;
         }
 
+        // Раньше задача исходящей линии терялась, если рядом была задача другого отдела
         let icon = GLI.phoneoff;
-        if (flags.tpOut && !flags.tp && !flags.notTp) icon = GLI.burst;
-        else if (!flags.tpOut && flags.tp && !flags.notTp) icon = GLI.wrench;
-        else if (flags.tpOut && flags.tp) icon = GLI.burst;
-        else if (flags.tp && flags.notTp && !flags.tpOut) icon = GLI.wrench;
+        let title = 'Задач техподдержки нет';
+        if (flags.tpOut) { icon = GLI.burst; title = 'Есть задача на исходящей линии ТП'; }
+        else if (flags.tp) { icon = GLI.wrench; title = 'Есть задача на первой линии ТП'; }
 
+        crmEl.title = title;
         crmEl.style.display = '';
         crmEl.innerHTML = icon;
     } catch (e) {
@@ -1148,7 +1352,7 @@ async function crmstatus() {
     }
 }
 
-async function getservices(stidNew) {
+async function getservices(stidNew, seq) {
     const servTable = document.getElementById('servicetable');
     const compTable = document.getElementById('cmplData');
     const linkTable = document.getElementById('complekttable');
@@ -1158,12 +1362,20 @@ async function getservices(stidNew) {
     linkTable.innerHTML = "";
 
     try {
-        const [complectRes, servicesRes] = await Promise.all([
+        // Названия услуг могли не загрузиться при старте — пробуем ещё раз
+        if (!servicecontainer) await fetchServiceConfiguration();
+
+        // allSettled: ошибка комплектаций не должна прятать услуги, и наоборот
+        const [complectResult, servicesResult] = await Promise.allSettled([
             sendMessageAsync({ action: 'getFetchRequest', fetchURL: `https://backend.skyeng.ru/api/v1/students/${stidNew}/education-service-kits/`, requestOptions: { method: 'GET' } }),
             sendMessageAsync({ action: 'getFetchRequest', fetchURL: `https://backend.skyeng.ru/api/persons/${stidNew}/education-services/`, requestOptions: { method: 'GET' } })
         ]);
 
-        const complectData = JSON.parse(complectRes.fetchansver);
+        if (!isCurrentLoad(seq)) return;
+
+        try {
+        if (complectResult.status === 'rejected') throw complectResult.reason;
+        const complectData = JSON.parse(complectResult.value.fetchansver);
         if (complectData.data.length > 0) {
             linkTable.innerHTML += `<div id="openOneComplectation" class="af-gl-card cursor-pointer af-gl-bg-success" style="text-align:center; margin-bottom: 8px; padding: 10px; border-radius:10px;">${GLI.check} Есть комплектации <span style="font-size: 11px; opacity: 0.8;">(кликни)</span></div>`;
             document.getElementById('openOneComplectation')?.addEventListener('click', () => {
@@ -1228,10 +1440,16 @@ async function getservices(stidNew) {
                 };
             });
         } else {
-            linkTable.innerHTML += `<div class="af-gl-empty-state" style="border-color: rgba(220, 20, 60, 0.3); color: #fca5a5;">${GLI.close} Нет комплектаций</div>`;
+            linkTable.innerHTML += `<div class="af-gl-empty-state af-gl-empty-line" style="border-color: rgba(220, 20, 60, 0.3); color: #fca5a5;">${GLI.close} Нет комплектаций</div>`;
         }
 
-        const data = JSON.parse(servicesRes.fetchansver);
+        } catch (e) {
+            console.error('Комплектации не загрузились:', e);
+            linkTable.innerHTML = `<div class="af-gl-empty-state" style="color: #fca5a5;">${GLI.close} Комплектации не загрузились</div>`;
+        }
+
+        if (servicesResult.status === 'rejected') throw servicesResult.reason;
+        const data = JSON.parse(servicesResult.value.fetchansver);
         if (data.data.length > 0) {
             let htmlStr = '';
             let lostHtml = '';
@@ -1247,7 +1465,7 @@ async function getservices(stidNew) {
                 if (ignoreTypes.includes(sType)) return;
 
                 let statusClass, statusText, statusIcon;
-                const balanceHtml = `<div class="af-gl-service-balance">${GLI.coin} ${service.balance}</div>`;
+                const balanceHtml = `<div class="af-gl-service-balance${Number(service.balance) > 0 ? '' : ' is-empty'}">${GLI.coin}<span>Баланс</span><b>${escapeUserinfoHtml(service.balance)}</b></div>`;
 
                 if (service.stage === "after_trial" || service.stage === "before_call") {
                     statusClass = 'af-gl-status-vu'; statusText = 'Этап ВУ'; statusIcon = GLI.bolt;
@@ -1256,8 +1474,8 @@ async function getservices(stidNew) {
                             <span class="af-gl-service-status ${statusClass}">${statusIcon} ${statusText}</span>
                             <span class="af-gl-service-id">#${service.id} <span class="af-gl-icon-btn af-gl-copy-sid" data-sid="${service.id}" title="Копировать ID">${GLI.copy}</span></span>
                         </div>
+                        <div class="af-gl-service-type">${GLI.bulb} ${escapeUserinfoHtml(sType)}</div>
                         ${balanceHtml}
-                        <div class="af-gl-service-type">${GLI.bulb} ${sType}</div>
                     </div>`;
                 } else if (service.stage === "regular_lessons") {
                     statusClass = 'af-gl-status-regular'; statusText = 'Регулярные'; statusIcon = '';
@@ -1274,8 +1492,8 @@ async function getservices(stidNew) {
                             <span class="af-gl-service-status ${statusClass}">${statusIcon} ${statusText}</span>
                             <span class="af-gl-service-id">#${service.id} <span class="af-gl-icon-btn af-gl-copy-sid" data-sid="${service.id}" title="Копировать ID">${GLI.copy}</span></span>
                         </div>
+                        <div class="af-gl-service-type">${GLI.bulb} ${escapeUserinfoHtml(sType)}</div>
                         ${balanceHtml}
-                        <div class="af-gl-service-type">${GLI.bulb} ${sType}</div>
                         ${t}${tmp}
                     </div>`;
                 } else if (service.stage === "lost") {
@@ -1287,7 +1505,7 @@ async function getservices(stidNew) {
                             <span class="af-gl-service-status ${statusClass}">${statusIcon} ${statusText}</span>
                             <span class="af-gl-service-id">#${service.id} <span class="af-gl-icon-btn af-gl-copy-sid" data-sid="${service.id}" title="Копировать ID">${GLI.copy}</span></span>
                         </div>
-                        <div class="af-gl-service-type">${GLI.bulb} ${sType}</div>
+                        <div class="af-gl-service-type">${GLI.bulb} ${escapeUserinfoHtml(sType)}</div>
                     </div>`;
                 }
             });
@@ -1301,6 +1519,11 @@ async function getservices(stidNew) {
                     <div class="af-gl-services-grid af-gl-lost-grid">${lostHtml}</div>
                 </details>`;
             }
+
+            const activeCount = (htmlStr.match(/class="af-gl-service-card"/g) || []).length;
+            const countEl = document.getElementById('serviceCount');
+            countEl.textContent = String(activeCount);
+            countEl.hidden = !activeCount;
 
             servTable.innerHTML = htmlStr || '<div class="af-gl-empty-state">Нет отображаемых услуг</div>';
 
@@ -1319,80 +1542,101 @@ async function getservices(stidNew) {
         }
     } catch (e) {
         console.error('getservices error:', e);
+        if (!isCurrentLoad(seq)) return;
         servTable.innerHTML = `<div class="af-gl-empty-state" style="color: #fca5a5;">${GLI.close} Ошибка загрузки услуг</div>`;
     }
 }
 
 async function getuserinfo() {
-    ['mailunhidden', 'phoneunhidden', 'usrType', 'usrAge', 'usrName', 'usrCountry', 'getcurrentstatus', 'mailIdentityStatus', 'phoneIdentityStatus']
-        .forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.textContent = id.includes('hidden') ? 'hidden' : '';
-        });
-    document.getElementById('servicetable').innerHTML = '<div class="af-gl-empty-state">Загрузка...</div>';
+    const userId = getStudentId();
+    if (!userId) return;
 
-    const avaWrapper = document.getElementById('avatarWrapper');
-    if (avaWrapper) avaWrapper.style.display = "none";
-
-    const oldBadge = document.getElementById('userStatusBadge');
-    if (oldBadge) oldBadge.remove();
-
-    stid = idstudentField?.value.trim();
-    if (!stid) return;
+    resetUserCard();
+    stid = userId;
+    const seq = userLoadSeq;
+    const servTable = document.getElementById('servicetable');
+    servTable.innerHTML = '<div class="af-gl-empty-state">Загрузка...</div>';
 
     try {
-        await getusernamecrm();
+        const user = await getusernamecrm(userId, seq);
+        if (!user) return; // уже открыли другого пользователя
 
-        // allSettled: если статус в id.skyeng не распарсился, услуги всё равно
-        // загружаются. Раньше одна ошибка статуса прятала услуги за сообщением об ошибке.
-        const [statusResult] = await Promise.allSettled([getUserStatus(), crmstatus()]);
+        if (window.flagusertype === "teacher") servTable.innerHTML = '';
+
+        // Всё сразу, а не по очереди: услуги больше не ждут ответа id.skyeng и CRM.
+        // allSettled: ошибка статуса не мешает показать остальное.
+        const [statusResult] = await Promise.allSettled([
+            getUserStatus(userId, seq),
+            crmstatus(userId, seq),
+            window.flagusertype === "teacher" ? null : getservices(userId, seq)
+        ]);
         if (statusResult.status === 'rejected') {
             console.warn('Статус пользователя не получен:', statusResult.reason);
         }
-
-        if (window.flagusertype === "teacher") {
-            document.getElementById('servicetable').innerHTML = '';
-        } else {
-            await getservices(stid);
-        }
     } catch (err) {
         console.error('Ошибка загрузки данных пользователя:', err);
-        document.getElementById('servicetable').innerHTML = `<div class="af-gl-empty-state" style="color: #fca5a5;">${GLI.close} ${escapeUserinfoHtml(err.message)}</div>`;
+        if (!isCurrentLoad(seq)) return;
+        servTable.innerHTML = `<div class="af-gl-empty-state" style="color: #fca5a5;">${GLI.close} ${escapeUserinfoHtml(err.message)}</div>`;
+        // После преподавателя блок услуг скрыт — без этого ошибку не было видно
+        document.getElementById('serviceList').style.display = '';
     }
 }
 
 document.getElementById('getidstudent')?.addEventListener('click', () => getuserinfo());
 
-idstudentField?.addEventListener('paste', (e) => {
-    idstudentField.value = '';
-    const pastedValue = (e.clipboardData || e.dataTransfer).getData('text').trim();
-    setTimeout(() => {
-        if (/^\d+$/.test(pastedValue)) {
-            idstudentField.value = pastedValue;
-            document.getElementById('getidstudent')?.click();
-        }
-    }, 0);
+idstudentField?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    getuserinfo();
 });
-idstudentField?.addEventListener('input', () => { if (typeof onlyNumber === 'function') onlyNumber(idstudentField); });
+
+idstudentField?.addEventListener('paste', (e) => {
+    const text = e.clipboardData?.getData('text')?.trim() || '';
+    // Как в окне «ID У/П»: достаём ID из «ID: 123456» или ссылки, если число там одно
+    const numbers = text.match(/\d{4,}/g) || [];
+    const id = /^\d+$/.test(text) ? text : (numbers.length === 1 ? numbers[0] : null);
+
+    e.preventDefault();
+    if (!id) {
+        userinfoNotify('В буфере обмена нет ID', 'warning');
+        return;
+    }
+    idstudentField.value = id;
+    getuserinfo();
+});
+idstudentField?.addEventListener('input', () => {
+    const digits = idstudentField.value.replace(/\D/g, '');
+    if (digits !== idstudentField.value) idstudentField.value = digits;
+});
 
 document.getElementById('clearservinfo')?.addEventListener('click', () => {
-    ['idstudent', 'timetabledata'].forEach(id => { const el = document.getElementById(id); if (el) el.value = el.innerText = ""; });
-    ['servicetable', 'usrType', 'usrAge', 'usrName', 'usrCountry', 'mailunhidden', 'phoneunhidden', 'mailIdentityStatus', 'phoneIdentityStatus'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ""; });
-    ['CrmStatus', 'getcurrentstatus', 'AF_Timetable'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = "none"; });
-    const avaWrapper = document.getElementById('avatarWrapper');
-    if (avaWrapper) avaWrapper.style.display = "none";
+    if (idstudentField) idstudentField.value = '';
+    resetUserCard();
 });
 
 document.getElementById('catchathistory')?.addEventListener('click', () => {
-    document.getElementById('opennewcat')?.click();
+    const userId = getStudentId();
+    if (!userId) return;
+
+    // Кнопка истории работает как переключатель: открытое окно она закрывала
+    const history = document.getElementById('AF_ChatHis');
+    if (!history || getComputedStyle(history).display === 'none') {
+        if (typeof getopennewcatButtonPress === 'function') getopennewcatButtonPress();
+        else document.getElementById('opennewcat')?.click();
+    }
     const cInput = document.getElementById('chatuserhis');
-    if (cInput) cInput.value = idstudentField?.value.trim() || '';
+    if (cInput) cInput.value = userId;
     document.getElementById('btn_search_history')?.click();
 });
 
-document.getElementById('crmactivetasks')?.addEventListener('click', () => window.open(`https://crm2.skyeng.ru/persons/${idstudentField?.value.trim()}/customer-support/list`));
-document.getElementById('newTrm')?.addEventListener('click', () => window.open(`https://trm.skyeng.ru/teacher/${idstudentField?.value.trim()}`));
-document.getElementById('personalteacherpage')?.addEventListener('click', () => window.open(`https://skyeng.ru/teachers/id/${idstudentField?.value.trim()}`));
+// Без ID раньше открывалась битая страница
+const openForUser = (buttonId, makeUrl) => document.getElementById(buttonId)?.addEventListener('click', () => {
+    const userId = getStudentId();
+    if (userId) openLinkInNewTab(userId, makeUrl(userId));
+});
+openForUser('crmactivetasks', (id) => `https://crm2.skyeng.ru/persons/${id}/customer-support/list`);
+openForUser('newTrm', (id) => `https://trm.skyeng.ru/teacher/${id}`);
+openForUser('personalteacherpage', (id) => `https://skyeng.ru/teachers/id/${id}`);
 
 document.getElementById('getPastAndFutureLessons')?.addEventListener('click', () => {
     const tt = document.getElementById('AF_Timetable');
@@ -1446,7 +1690,7 @@ async function runLoginerButton(btn, id) {
 }
 
 document.getElementById('getloginer')?.addEventListener('click', function () {
-    runLoginerButton(this, idstudentField?.value.trim());
+    runLoginerButton(this, getCardUserId());
 });
 
 // Ключики преподавателей в карточках услуг. Делегирование: карточки

@@ -32,7 +32,7 @@ async function init_settings() {
         newIconsLinks: 1,
         chmafUnifiedUi: 1, // Единый вид окон (CSS/unified.css); 0 — прежний вид
         // Новогоднее оформление (NewYear.js): главный переключатель, «только 1 дек – 15 янв» и отдельные блоки
-        nyMaster: 1, nyAuto: 1, nyGarland: 1, nyOps: 1, nyWin: 1, nyMenu: 1, nyPanel: 1, nySet: 1, nySnow: 1, nyCount: 1, nySanta: 1, nyTab: 1,
+        nyMaster: 1, nyAuto: 1, nyGarland: 1, nyOps: 1, nyWin: 1, nyMenu: 1, nyPanel: 1, nySet: 1, nySnow: 1, nyCount: 1, nySanta: 1, nyFight: 1, nyTab: 1,
         // Тестовые ID (блок «Тестовые ID»): без ключей в DEFAULTS поля
         // показывали строку "undefined" (Settings.get возвращал undefined)
         test_stud: '',
@@ -3211,8 +3211,15 @@ async function init_settings() {
                         <label class="set-toggle" title="Снежинки у заголовков и праздничная рамка в окне настроек"><input type="checkbox" id="nySet"> Окно настроек</label>
                         <label class="set-toggle" title="Лёгкие снежинки тянутся за курсором"><input type="checkbox" id="nySnow"> Снег за курсором</label>
                         <label class="set-toggle" title="Чип «До Нового года» в шапке; клик — конфетти, в полночь 31 декабря — салют"><input type="checkbox" id="nyCount"> Отсчёт до Нового года</label>
-                        <label class="set-toggle" title="Раз в 10–15 минут пролетают сани Деда Мороза, иногда по экрану бежит снеговик с ёлкой или подарком; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз и снеговик</label>
+                        <label class="set-toggle" title="Раз в 10–15 минут пролетают сани Деда Мороза, иногда по экрану бежит снеговик с ёлкой, подарком или санками; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз и снеговик</label>
+                        <label class="set-toggle" title="Раз в 20–30 минут снеговики сбегаются, кидаются снежками, а потом и в экран. Кликать и печатать не мешают, Esc — прекратить"><input type="checkbox" id="nyFight"> Битва снежками</label>
                         <label class="set-toggle" title="🎄 перед названием вкладки и ёлочка вместо значка"><input type="checkbox" id="nyTab"> Заголовок и значок вкладки</label>
+                    </div>
+                    <div class="set-row">
+                        <span class="set-label" title="Запустить сейчас, не дожидаясь своего времени">Посмотреть</span>
+                        <button class="set-btn" id="nyShowSanta" type="button">Дед Мороз</button>
+                        <button class="set-btn" id="nyShowSnowman" type="button">Снеговик</button>
+                        <button class="set-btn" id="nyShowFight" type="button">Битва снежками</button>
                     </div>
                 </div>
 
@@ -3488,7 +3495,16 @@ async function init_settings() {
             document.querySelectorAll('#nyParts input, #nyAuto').forEach((el) => { el.disabled = off; });
             window.dispatchEvent(new CustomEvent('chmaf:ny-mode'));
         };
-        ['nyMaster', 'nyAuto', 'nyGarland', 'nyOps', 'nyWin', 'nyMenu', 'nyPanel', 'nySet', 'nySnow', 'nyCount', 'nySanta', 'nyTab'].forEach((k) => bindToggle(k, k, nyChanged));
+        ['nyMaster', 'nyAuto', 'nyGarland', 'nyOps', 'nyWin', 'nyMenu', 'nyPanel', 'nySet', 'nySnow', 'nyCount', 'nySanta', 'nyFight', 'nyTab'].forEach((k) => bindToggle(k, k, nyChanged));
+
+        // Просмотр сразу: ждать битву по расписанию — до получаса
+        document.getElementById('nyShowSanta')?.addEventListener('click', () => window.chmafNY?.santa());
+        document.getElementById('nyShowSnowman')?.addEventListener('click', () => window.chmafNY?.snowman());
+        document.getElementById('nyShowFight')?.addEventListener('click', () => {
+            if (window.chmafNY?.snowballFight() === false && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                window.showCustomAlert?.('В системе включено «уменьшить движение», поэтому анимации отключены', 'info');
+            }
+        });
 
         bindToggle('hidelpmwindow', 'disablelpmwindow', (v) => {
             const lpm = document.getElementById('TestUsers');

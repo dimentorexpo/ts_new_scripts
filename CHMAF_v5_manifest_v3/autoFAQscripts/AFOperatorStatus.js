@@ -109,15 +109,12 @@
                 showEmergencyQueueAlert(tpQueue);
             }
 
-            let opstats = [];
-            if (key === 'ТП ОС') {
-                const map = new Map();
-                filterOperatorsLocal(result, OP_GROUP_CONFIG['ТП']).forEach(o => map.set(o.operator.id, o));
-                filterOperatorsLocal(result, OP_GROUP_CONFIG['ТП ОС']).forEach(o => map.set(o.operator.id, o));
-                opstats = Array.from(map.values());
-            } else {
-                opstats = filterOperatorsLocal(result, cfg);
-            }
+            // В «ТП ОС» показываем обе линии. Один и тот же оператор может прийти
+            // из API несколько раз (по группам): считаем его одним человеком.
+            const lines = key === 'ТП ОС' ? [OP_GROUP_CONFIG['ТП'], cfg] : [cfg];
+            const opstats = mergeOperators(new Set(
+                lines.flatMap(line => filterOperatorsLocal(result, line))
+            ));
 
             const activeIds = new Set(opstats.map(o => o.operator.id));
             for (const id of badgeCache.keys()) {
@@ -176,13 +173,14 @@
                    </div>`}
             </div>
             <div class="op-st-list">${renderOperatorRows(opstats)}</div>
-            <div class="op-st-toggle" id="op-st-toggle-btn">
-                ${hidesummary ? '🔽 Сводка' : '🔼 Скрыть'}
-            </div>
+            <button type="button" class="op-st-toggle" id="op-st-toggle-btn" aria-expanded="${!hidesummary}">
+                ${hidesummary ? 'Показать сводку' : 'Скрыть сводку'}
+                <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg>
+            </button>
             <div id="op-st-stats-panel" class="op-st-summary" style="display: ${hidesummary ? 'none' : 'flex'}">
                 <div class="sum-head">
                     <span><b class="sum-total">${totalOps}</b> на линии</span>
-                    <span><b class="sum-total">${totalChats}</b> ${chatsWord(totalChats)} в работе</span>
+                    <span><b class="sum-total">${totalChats}</b> ${chatsWord(totalChats)}</span>
                 </div>
                 <div class="sum-bar" role="img" aria-label="Онлайн ${stats.online}, занят ${stats.busy}, перерыв ${stats.pause}">
                     ${['online', 'busy', 'pause'].map(k => `
@@ -203,6 +201,7 @@
             try { localStorage.setItem('opStLastHtml', JSON.stringify({ key, html: statusContainer.innerHTML })); } catch (e) { }
             animateRowMoves(prevTops);
             animateSummaryBar(stats);
+            animateRings();
             attachOpHandlers();
         } catch (e) {
             console.error('OpStatus Error:', e);
@@ -221,6 +220,16 @@
         if (reducedMotion?.matches) apply();
         else requestAnimationFrame(() => requestAnimationFrame(apply));
         lastSummaryGrow = { online: stats.online, busy: stats.busy, pause: stats.pause };
+    }
+
+    // Рамки бейджей рисуются с прошлой нагрузкой и плавно доходят до новой
+    function animateRings() {
+        const fills = statusContainer.querySelectorAll('.op-st-ring-fill');
+        const apply = () => fills.forEach(fill => {
+            fill.style.strokeDasharray = `${fill.dataset.load} ${LOAD_MAX * 2}`;
+        });
+        if (reducedMotion?.matches) apply();
+        else requestAnimationFrame(() => requestAnimationFrame(apply));
     }
 
     // Плавно перемещает строки на новые места после перерисовки innerHTML
@@ -284,6 +293,25 @@
         });
     }
 
+    /** Складывает чаты записей с одинаковым оператором. */
+    function mergeOperators(items) {
+        const merged = new Map();
+        for (const item of items) {
+            const existing = merged.get(item.operator.id);
+            if (existing) {
+                existing.aCnt = (existing.aCnt || 0) + (item.aCnt || 0);
+                existing.cCnt = (existing.cCnt || 0) + (item.cCnt || 0);
+            } else {
+                merged.set(item.operator.id, { ...item });
+            }
+        }
+        return [...merged.values()];
+    }
+
+    // При стольких чатах рамка бейджа заполнена целиком
+    const LOAD_MAX = 5;
+    const RING_PATH = 'M14 1H20A7 7 0 0 1 27 8V20A7 7 0 0 1 20 27H8A7 7 0 0 1 1 20V8A7 7 0 0 1 8 1Z';
+
     const cleanOperatorName = (fullName) => {
         if (!fullName) return '';
         let name = fullName;
@@ -294,27 +322,7 @@
         return name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     };
 
-    const renderOperatorRows = (opstats) => {
-        const merged = new Map();
-        opstats.forEach(item => {
-            const id = item.operator.id;
-            if (merged.has(id)) {
-                const existing = merged.get(id);
-                existing.aCnt = (existing.aCnt || 0) + (item.aCnt || 0);
-                existing.cCnt = (existing.cCnt || 0) + (item.cCnt || 0);
-            } else {
-                merged.set(id, { ...item });
-            }
-        });
-        const uniqueOps = Array.from(merged.values());
-
-        const LOAD_THEMES = {
-            idle: { c: '#94a3b8', bg: 'rgba(148, 163, 184, 0.08)', b: 'rgba(148, 163, 184, 0.25)', g: 'none' },
-            low:  { c: '#34d399', bg: 'rgba(16, 185, 129, 0.14)', b: 'rgba(16, 185, 129, 0.45)', g: '0 0 8px rgba(16, 185, 129, 0.5)' },
-            mid:  { c: '#fbbf24', bg: 'rgba(245, 158, 11, 0.14)', b: 'rgba(245, 158, 11, 0.45)', g: '0 0 8px rgba(245, 158, 11, 0.5)' },
-            high: { c: '#f87171', bg: 'rgba(239, 68, 68, 0.18)', b: 'rgba(239, 68, 68, 0.6)', g: '0 0 10px rgba(239, 68, 68, 0.7)' }
-        };
-
+    const renderOperatorRows = (uniqueOps) => {
         const statusMap = {
             Online: {
                 bg: 'rgba(16, 185, 129, 0.12)',
@@ -344,7 +352,14 @@
         const isTpOsOp = (op) => !!op.fullName?.toUpperCase().includes('ТП ОС');
         const STATUS_TEXT = { Online: 'онлайн', Busy: 'занят', Pause: 'перерыв' };
 
-        uniqueOps.sort((a, b) => a.operator.status.localeCompare(b.operator.status));
+        // Сверху те, кто сейчас берёт чаты, и среди них самые свободные.
+        // По алфавиту статусов «занят» (Busy) оказывался выше «онлайн» (Online).
+        const STATUS_ORDER = { Online: 0, Busy: 1, Pause: 2 };
+        const orderOf = (op) => STATUS_ORDER[op.status] ?? 3;
+        uniqueOps.sort((a, b) =>
+            orderOf(a.operator) - orderOf(b.operator) ||
+            countOf(a) - countOf(b) ||
+            (a.operator.fullName || '').localeCompare(b.operator.fullName || '', 'ru'));
 
         // Следующий чат получит онлайн-оператор с минимумом чатов (отдельно для ТП и ТП ОС)
         const minByGroup = new Map();
@@ -371,6 +386,7 @@
                 const isOnline = op.status === 'Online';
                 const isNext = isOnline && minByGroup.get(isTpOs ? 'os' : 'main') === currentCount;
 
+                const prevLoad = Math.min(badgeCache.get(op.id) ?? 0, LOAD_MAX); // отсюда рамка доедет до нового значения
                 let pulseClass = '';
                 if (badgeCache.has(op.id)) {
                     const prevCount = badgeCache.get(op.id);
@@ -384,15 +400,10 @@
                 prevStatus = op.status;
 
                 const displayName = cleanOperatorName(op.fullName);
-                // Цвет бейджа — по нагрузке (норма до 5 чатов), статус — точкой у имени
-                const LOAD_MAX = 5;
-                const load = currentCount === 0 ? LOAD_THEMES.idle
-                    : currentCount <= 2 ? LOAD_THEMES.low
-                    : currentCount < LOAD_MAX ? LOAD_THEMES.mid
-                    : LOAD_THEMES.high;
-                const tip = `${STATUS_TEXT[op.status] || op.status}, ${currentCount} ${chatsWord(currentCount)}`
-                    + (currentCount >= LOAD_MAX ? ' — перегруз' : '')
-                    + (isNext ? ' — следующий чат придёт сюда' : '');
+                const load = Math.min(currentCount, LOAD_MAX);
+                const tip = `${displayName.replace(/"/g, '&quot;')}: ${STATUS_TEXT[op.status] || op.status}, ${currentCount} ${chatsWord(currentCount)}`
+                    + (isNext ? '. Свободнее остальных, следующий чат скорее всего придёт сюда' : '')
+                    + '. Нажмите, чтобы открыть его чаты';
 
                 const rowClasses = [
                     'op-st-row',
@@ -406,7 +417,12 @@
                 return `${sep}<div class="${rowClasses}" name="operrow" data-id="${op.id}" title="${tip}">
                         <span class="op-st-badge ${pulseClass}" data-count="${currentCount}"
                             style="--badge-bg: ${theme.bg}; --badge-color: ${theme.glow}; --badge-border: ${theme.b}; --badge-glow: ${theme.textGlow};">
-                            ${currentCount}
+                            <svg class="op-st-ring" viewBox="0 0 28 28" aria-hidden="true">
+                                <path d="${RING_PATH}"/>
+                                <path class="op-st-ring-fill" d="${RING_PATH}" pathLength="${LOAD_MAX}"
+                                      data-load="${load}" style="stroke-dasharray: ${prevLoad} ${LOAD_MAX * 2}"/>
+                            </svg>
+                            <span class="op-st-num">${currentCount}</span>
                         </span>
                         <span class="op-st-name">${displayName}</span>
                         ${isNext ? '<span class="op-st-next" aria-hidden="true"></span>' : ''}
@@ -611,10 +627,9 @@
         .lvl-alert .queue-dot::after { animation: dotRipple 0.9s ease-out infinite; }
 
         .queue-title {
-            font-size: 10.5px;
+            font-size: 11px;
             font-weight: 600;
-            letter-spacing: 0.2px;
-            color: #94a3b8;
+            color: #b6c3d8;
             white-space: nowrap;
             font-variant-numeric: tabular-nums;
         }
@@ -694,10 +709,8 @@
         }
 
         .queue-label {
-            font-size: 9px;
-            font-weight: 800;
-            letter-spacing: 1.5px;
-            text-transform: uppercase;
+            font-size: 11px;
+            font-weight: 700;
             z-index: 1;
             position: relative;
         }
@@ -800,13 +813,13 @@
             position: relative;
             display: flex;
             align-items: center;
-            gap: 10px;
-            padding: 6px 10px;
-            margin: 3px 0;
+            gap: 6px;
+            padding: 4px 8px;
+            margin: 2px 0;
             border-radius: 10px;
             cursor: pointer;
             transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-            font-size: 11.5px;
+            font-size: 12px;
             background: rgba(255, 255, 255, 0.02);
             border: 1px solid rgba(255, 255, 255, 0.04);
             border-left: 3px solid transparent;
@@ -870,7 +883,7 @@
             text-overflow: ellipsis;
             color: #e2e8f0;
             font-weight: 500;
-            letter-spacing: 0.3px;
+            letter-spacing: 0;
             position: relative;
             z-index: 1;
         }
@@ -899,17 +912,34 @@
             filter: drop-shadow(0 0 4px rgba(34, 211, 238, 0.6));
         }
 
+        /* Рамка бейджа — шкала нагрузки: заполняется по часовой стрелке от середины верха */
+        .op-st-ring {
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            width: 100%;
+            height: 100%;
+            fill: none;
+            stroke-width: 2;
+            pointer-events: none;
+        }
+        .op-st-ring path:first-child { stroke: rgba(var(--st-rgb), 0.24); }
+        .op-st-ring .op-st-ring-fill {
+            stroke: var(--num, #cbd5e1);
+            transition: stroke-dasharray 0.7s cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
+
         .op-st-sep {
             height: 1px;
-            margin: 7px 10px;
+            margin: 4px 10px;
             background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.09), transparent);
         }
 
         .op-st-empty {
             padding: 14px 8px;
             text-align: center;
-            font-size: 11px;
-            color: #64748b;
+            font-size: 12px;
+            color: #94a3b8;
         }
 
         .op-st-row.op-st-enter { animation: opRowEnter 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -972,8 +1002,8 @@
 
         /* === BADGES === */
         .op-st-badge {
-            min-width: 26px;
-            height: 26px;
+            min-width: 28px;
+            height: 28px;
             display: grid;
             place-items: center;
             align-items: center;
@@ -1004,12 +1034,25 @@
          font-feature-settings: "tnum";  /* табличные цифры, равномерные метрики */
         }
 
-        .op-st-badge span {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -52%);  /* -52% вместо -50% — поднять на 2% */
-}
+        /* Объёмная цифра: свет сверху, цвет статуса снизу, тёмная грань и мягкое свечение */
+        .op-st-num {
+            position: relative;
+            z-index: 1;
+            font-size: 16px;
+            font-weight: 900;
+            line-height: 1;
+            letter-spacing: -0.5px;
+            font-variant-numeric: tabular-nums;
+            text-shadow: none;
+            background: linear-gradient(180deg, #fff 22%, var(--num, #cbd5e1) 82%);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            filter:
+                drop-shadow(0 1px 0 rgba(0, 0, 0, 0.65))
+                drop-shadow(0 2px 2px rgba(0, 0, 0, 0.45))
+                drop-shadow(0 0 5px rgba(var(--st-rgb), 0.55));
+        }
 
         .op-st-badge::before {
             content: '';
@@ -1064,34 +1107,36 @@
 
         /* === TOGGLE === */
         .op-st-toggle {
-            text-align: center;
-            font-size: 10px;
-            padding: 12px;
-            cursor: pointer;
-            color: #64748b;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            width: 100%;
+            margin-top: 6px;
+            padding: 9px;
+            border: 0;
             border-top: 1px solid rgba(255, 255, 255, 0.06);
-            margin-top: 12px;
-            text-transform: uppercase;
-            letter-spacing: 2px;
-            font-weight: 700;
-            transition: all 0.3s ease;
+            background: transparent;
+            color: #94a3b8;
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
             position: relative;
-            border-radius: 0 0 16px 16px;
             z-index: 1;
+            transition: color 0.2s ease, background 0.2s ease;
         }
-
-        .op-st-toggle:hover {
-            color: #a78bfa;
-            text-shadow: 0 0 15px rgba(167, 139, 250, 0.5);
-            background: rgba(167, 139, 250, 0.03);
-        }
+        .op-st-toggle svg { width: 9px; height: 6px; }
+        .op-st-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+        .op-st-toggle:hover { color: #e2e8f0; background: rgba(255, 255, 255, 0.04); }
+        .op-st-toggle:focus-visible { outline: 2px solid #9ab5ff; outline-offset: -3px; }
 
         /* === SUMMARY === */
         .op-st-summary {
             flex-direction: column;
             gap: 10px;
             margin: 4px 6px 10px;
-            padding: 12px 12px 10px;
+            padding: 10px 8px;
             border-radius: 14px;
             background: rgba(255, 255, 255, 0.025);
             border: 1px solid rgba(255, 255, 255, 0.05);
@@ -1104,9 +1149,10 @@
             display: flex;
             justify-content: space-between;
             align-items: baseline;
-            font-size: 10px;
-            color: #64748b;
-            letter-spacing: 0.2px;
+            font-size: 11px;
+            color: #94a3b8;
+            white-space: nowrap;
+            gap: 6px;
         }
         .sum-total {
             font-size: 12px;
@@ -1168,7 +1214,7 @@
             display: flex;
             align-items: center;
             gap: 4px;
-            font-size: 9.5px;
+            font-size: 10.5px;
             color: #94a3b8;
         }
         .sum-dot {
@@ -1179,9 +1225,9 @@
             box-shadow: 0 0 6px var(--sum-glow);
         }
 
-        .sum-item.is-zero .sum-num { color: #475569; text-shadow: none; }
+        .sum-item.is-zero .sum-num { color: #7d8ca8; text-shadow: none; }
         .sum-item.is-zero .sum-dot { background: #475569; box-shadow: none; }
-        .sum-item.is-zero .sum-label { color: #64748b; }
+        .sum-item.is-zero .sum-label { color: #7d8ca8; }
 
         /* === ALERT MODAL === */
         .op-st-alert-overlay {
@@ -1383,9 +1429,9 @@
             box-shadow: none;
         }
         .op-st-row,
-        .op-st-row.is-away { --st-rgb: 16, 185, 129; }
-        .op-st-row.st-busy, .op-st-row.st-busy.is-away   { --st-rgb: 245, 158, 11; }
-        .op-st-row.st-pause, .op-st-row.st-pause.is-away { --st-rgb: 239, 68, 68; }
+        .op-st-row.is-away { --st-rgb: 16, 185, 129; --num: #34d399; }
+        .op-st-row.st-busy, .op-st-row.st-busy.is-away   { --st-rgb: 245, 158, 11; --num: #fbbf24; }
+        .op-st-row.st-pause, .op-st-row.st-pause.is-away { --st-rgb: 239, 68, 68; --num: #f87171; }
         .op-st-row:hover,
         .op-st-row.st-busy:hover,
         .op-st-row.st-pause:hover {
@@ -1400,6 +1446,7 @@
         .op-st-row, .op-st-row.tp-os-row, .op-st-row.st-busy, .op-st-row.st-pause, .op-st-row.is-away,
         .op-st-row:hover, .op-st-row.tp-os-row:hover {
             border-left: 1px solid transparent !important;
+            background-origin: border-box !important; /* иначе градиент повторялся полоской у правого края */
         }
         .op-st-row:hover { border-left-color: rgba(var(--st-rgb), 0.25) !important; }
 
@@ -1408,7 +1455,7 @@
             background:
                 linear-gradient(160deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.03) 45%, rgba(255,255,255,0) 60%),
                 linear-gradient(180deg, rgba(var(--st-rgb), 0.22), rgba(var(--st-rgb), 0.06));
-            border: 1px solid rgba(var(--st-rgb), 0.45);
+            border: 0;
             -webkit-backdrop-filter: blur(6px) saturate(140%);
             backdrop-filter: blur(6px) saturate(140%);
             box-shadow:
@@ -1426,7 +1473,8 @@
         .op-st-row .op-st-next { border-right-color: rgb(var(--st-rgb)); filter: none; }
 
         @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after {
+            .op-st-main-container, .op-st-main-container *, .op-st-main-container *::before, .op-st-main-container *::after,
+            .op-st-alert-overlay, .op-st-alert-overlay *, .op-st-alert-overlay *::before, .op-st-alert-overlay *::after {
                 animation-duration: 0.01ms !important;
                 animation-iteration-count: 1 !important;
                 transition-duration: 0.01ms !important;
