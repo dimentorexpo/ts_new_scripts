@@ -16,7 +16,11 @@
     const CACHE_KEY = 'kbCache_v1';
     const FAV_KEY = 'kbFavorites';
     const RECENT_KEY = 'kbRecent';
+    const SEEN_KEY = 'kbSeen';
+    const SIZE_KEY = 'kbSize';
+    const CACHE_V = 2;
     const RECHECK_MS = 10 * 60 * 1000;
+    const FRESH_MS = 14 * 24 * 60 * 60 * 1000; // сколько кейс считается недавно обновлённым
 
     const state = {
         sections: [],            // [{id,title,version,cases:[...] }]
@@ -30,6 +34,9 @@
         favs: readList(FAV_KEY),
         recent: readList(RECENT_KEY),
         imgCache: new Map(),
+        seen: new Map(readList(SEEN_KEY)), // caseId → когда открыли обновлённый кейс
+        hits: [],                // что подсвечивать: основы слов последнего поиска
+        back: [],                // откуда пришли по внутренней ссылке
     };
 
     function readList(key) {
@@ -55,6 +62,21 @@
     }
 
     // ───────── Разбор страницы Confluence на кейсы ─────────
+    /**
+     * id кейса — страница и заголовок. Раньше был порядковый номер: стоило вставить в раздел
+     * новый кейс, и избранное с недавними начинали указывать на соседние.
+     */
+    function caseId(pageId, group, title, taken) {
+        const slug = norm(`${group} ${title}`).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 120);
+        let id = `${pageId}:${slug || 'kejs'}~`;
+        for (let n = 2; taken.some((c) => c.id === id); n++) id = `${pageId}:${slug}~${n}`;
+        return id;
+    }
+    /** Шаги чеклиста: пункты списков верхнего уровня, вложенные не считаем — как в читалке. */
+    function countSteps(root) {
+        return [...root.querySelectorAll('ol > li')].filter((li) => !li.parentElement.parentElement?.closest('ol')).length;
+    }
+
     // Кейс = заголовок (h1 или h2) + всё до следующего заголовка того же или старшего уровня.
     // Range.cloneContents() корректно режет содержимое, даже если заголовок лежит внутри панели.
     function kbParsePage(html, base, pageId) {
@@ -108,7 +130,11 @@
             }
             img.setAttribute('src', abs(src));
         });
-        body.querySelectorAll('a[href]').forEach((a) => a.setAttribute('href', abs(a.getAttribute('href'))));
+        body.querySelectorAll('a[href]').forEach((a) => {
+            // Ссылка «#раздел» ведёт на эту же страницу, а не на главную Confluence
+            const href = a.getAttribute('href');
+            a.setAttribute('href', href.startsWith('#') ? `${base}/pages/viewpage.action?pageId=${pageId}${href}` : abs(href));
+        });
 
         const cnt = (t) => body.getElementsByTagName(t).length;
         const h1 = cnt('h1'), h2 = cnt('h2');
@@ -142,17 +168,20 @@
             if (from) r.setStartAfter(from); else r.setStart(body, 0);
             if (to) r.setEndBefore(to); else r.setEnd(body, body.childNodes.length);
             const box = clean(r.cloneContents());
-            const text = textOf(box);
+            // Между блоками нужен пробел: иначе «Причина» и «Ученик» слипались в одно слово
+            const spaced = box.cloneNode(true);
+            spaced.querySelectorAll('p,div,li,td,th,h3,h4,aside,details,summary,pre,br,.kb-callout-title').forEach((n) => n.after(' '));
+            const text = textOf(spaced);
             if (!text && !box.querySelector('img,table')) return;
             if (!from && text.length < 40 && !box.querySelector('img,table')) return;
             cases.push({
-                id: `${pageId}:${cases.length}`,
+                id: caseId(pageId, group, title || 'Общее', cases),
                 title: title || 'Общее',
                 group,
                 anchor: anchor || '',
                 html: box.innerHTML,
                 text: text.slice(0, 20000),
-                steps: box.querySelectorAll('ol > li').length,
+                steps: countSteps(box),
             });
         };
 
@@ -184,7 +213,10 @@
         try { chrome.storage.local.set({ [CACHE_KEY]: val }); } catch { /* контекст расширения потерян */ }
     }
 
+    let vocabulary = null; // все слова базы, для исправления опечаток
+
     function indexSections() {
+        vocabulary = null;
         state.byId.clear();
         for (const s of state.sections) {
             for (const c of s.cases || []) {
@@ -200,6 +232,7 @@
         const cache = await storageGet();
         if (cache?.sections?.length) {
             state.sections = cache.sections;
+            if (cache.v !== CACHE_V) migrate();
             state.lastCheck = 0; // проверить свежесть при открытии
             indexSections();
             return true;
@@ -207,12 +240,48 @@
         return false;
     }
 
+    /** Старый кэш: переводим номера кейсов в постоянные id вместе с избранным и недавними. */
+    function migrate() {
+        const map = new Map();
+        for (const s of state.sections) {
+            const taken = [];
+            for (const c of s.cases || []) {
+                const old = c.id;
+                c.id = caseId(s.id, c.group, c.title, taken);
+                map.set(old, c.id);
+                taken.push(c);
+            }
+            s.version = 0; // перечитать: исправились ссылки внутри страниц и счёт шагов
+        }
+        const convert = (list) => [...new Set(list.map((id) => map.get(id) || id))];
+        state.favs = convert(state.favs);
+        state.recent = convert(state.recent);
+        writeList(FAV_KEY, state.favs);
+        writeList(RECENT_KEY, state.recent);
+        saveCache();
+    }
+
+    /** Отмечает кейсы, текст которых изменился с прошлой загрузки. */
+    function markChanges(before, cases) {
+        if (!before?.length) return;
+        const old = new Map(before.map((c) => [c.id, c]));
+        for (const c of cases) {
+            const was = old.get(c.id);
+            c.changedAt = was && was.text === c.text ? was.changedAt || 0 : Date.now();
+            c.isNew = was ? Boolean(was.isNew && c.changedAt === was.changedAt) : true;
+        }
+    }
+    const isFresh = (c) => Boolean(c.changedAt) && Date.now() - c.changedAt < FRESH_MS;
+    const isUnseen = (c) => isFresh(c) && (state.seen.get(c.id) || 0) < c.changedAt;
+    const freshCases = () => [...state.byId.values()].filter(isFresh).sort((a, b) => b.changedAt - a.changedAt);
+
     function saveCache() {
         storageSet({
+            v: CACHE_V,
             ts: Date.now(),
             sections: state.sections.map((s) => ({
-                id: s.id, title: s.title, version: s.version,
-                cases: (s.cases || []).map(({ id, title, group, anchor, html, text, steps }) => ({ id, title, group, anchor, html, text, steps })),
+                id: s.id, title: s.title, version: s.version, when: s.when || '',
+                cases: (s.cases || []).map(({ id, title, group, anchor, html, text, steps, changedAt, isNew }) => ({ id, title, group, anchor, html, text, steps, changedAt, isNew })),
             })),
         });
     }
@@ -224,11 +293,16 @@
         setStatus('loading', state.sections.length ? 'Проверяю обновления…' : 'Загружаю базу знаний…');
         try {
             const list = await api(`/rest/api/content/${ROOT_ID}/child/page?limit=100&expand=version`);
-            const fresh = (list.results || []).map((p) => ({ id: String(p.id), title: p.title, version: p.version?.number || 0 }));
+            const fresh = (list.results || []).map((p) => ({ id: String(p.id), title: p.title, version: p.version?.number || 0, when: p.version?.when || '' }));
             const old = new Map(state.sections.map((s) => [s.id, s]));
             const toLoad = fresh.filter((f) => force || !old.get(f.id) || old.get(f.id).version !== f.version || !old.get(f.id).cases);
             let done = 0;
-            const next = fresh.map((f) => old.get(f.id) && !toLoad.includes(f) ? old.get(f.id) : { ...f, cases: old.get(f.id)?.cases || null });
+            let failed = 0;
+            // Новую версию записываем только после успешной загрузки: иначе раздел с ошибкой
+            // считался бы свежим и больше не обновлялся
+            const next = fresh.map((f) => old.get(f.id) && !toLoad.includes(f)
+                ? Object.assign(old.get(f.id), { title: f.title, when: f.when })
+                : { ...f, version: old.get(f.id)?.version || 0, cases: old.get(f.id)?.cases || null });
             state.sections = next;
             const queue = [...toLoad];
             const worker = async () => {
@@ -237,11 +311,15 @@
                     const sec = state.sections.find((s) => s.id === f.id);
                     try {
                         const page = await api(`/rest/api/content/${f.id}?expand=body.view,version`);
-                        sec.cases = kbParsePage(page.body?.view?.value || '', BASE, f.id);
+                        const cases = kbParsePage(page.body?.view?.value || '', BASE, f.id);
+                        if (sec.version) markChanges(sec.cases, cases); // 0 — кэш прежнего формата, сравнивать не с чем
+                        sec.cases = cases;
+                        sec.failed = false;
                         sec.version = page.version?.number || f.version;
                     } catch (e) {
                         console.warn('[KB] раздел не загрузился:', f.title, e.message);
-                        if (!sec.cases) sec.cases = [];
+                        failed++;
+                        sec.failed = true;
                     }
                     done++;
                     setStatus('loading', `Загружаю разделы: ${done}/${toLoad.length}`);
@@ -251,10 +329,11 @@
             };
             await Promise.all([worker(), worker(), worker()]);
             indexSections();
-            state.lastCheck = Date.now();
-            if (toLoad.length) saveCache();
+            state.lastCheck = failed ? 0 : Date.now(); // с ошибкой — попробуем снова при следующем открытии
+            if (toLoad.length > failed) saveCache();
             const total = state.byId.size;
-            setStatus('ok', toLoad.length ? `Обновлено разделов: ${toLoad.length} · кейсов: ${total}` : `Актуально · кейсов: ${total}`);
+            if (failed) setStatus('error', `Не загрузилось разделов: ${failed}. Нажмите «Обновить», чтобы повторить`);
+            else setStatus('ok', toLoad.length ? `Обновлено разделов: ${toLoad.length} · кейсов: ${total}` : `Актуально · кейсов: ${total}`);
         } catch (e) {
             console.warn('[KB] синхронизация:', e);
             setStatus('error', state.sections.length
@@ -431,6 +510,56 @@
 .kb-toast.on{opacity:1;transform:translate(-50%,0)}
 .kb-lb{position:fixed;inset:0;z-index:2147483000;background:rgba(3,7,15,.86);display:grid;place-items:center;cursor:zoom-out;backdrop-filter:blur(4px)}
 .kb-lb img{max-width:94vw;max-height:92vh;border-radius:12px;box-shadow:0 20px 70px #000}
+/* ===== Палитра и размеры, общие с остальными окнами ===== */
+.kb-win{--kb-bg:#111827;--kb-pane:#182335;--kb-pane2:#1a2536;--kb-line:#2f3d54;--kb-text:#edf2fb;--kb-dim:#a6b4cb;--kb-acc:#829fff;--kb-acc2:#7293ed;
+  position:relative;font-family:Inter,"Segoe UI",Roboto,Arial,sans-serif;resize:both;min-width:min(700px,calc(100vw - 24px));min-height:420px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);container-type:inline-size;
+  background:radial-gradient(circle at 95% 0%,rgba(105,137,238,.13),transparent 40%),var(--kb-bg);border-color:#344258}
+.kb-win svg.k{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.kb-logo{font-weight:700;letter-spacing:0}.kb-logo i{background:linear-gradient(135deg,#547ce1,#3a5bb5);box-shadow:none;color:#fff}
+.kb-search input{background:#0d1625;border-color:#3a4961}
+.kb-body{grid-template-columns:236px 336px minmax(0,1fr)}
+.kb-nav h6{font-size:12px;letter-spacing:0;text-transform:none;color:var(--kb-dim);font-weight:600}
+.kb-nb{gap:10px;padding:7px 9px}.kb-nb .c,.kb-lh span,.kb-it .mt,.kb-bc,.kb-foot,.kb-grp,.kb-card span,.kb-copy{font-size:12px}
+.kb-nb .c.new{color:#fff;background:#4268c9}
+.kb-nb.on{background:rgba(66,104,201,.38);box-shadow:none}
+.kb-ico{--c:#a9c0ff;display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;color:var(--c);background:color-mix(in srgb,var(--c) 15%,transparent);font-size:15px}
+.kb-nb .kb-ico svg.k{width:17px;height:17px}
+.kb-it{padding:10px 36px 10px 12px}.kb-it .tt{font-size:14px}.kb-it .sn{font-size:13px;color:#b4c1d6}
+.kb-it.on{background:rgba(66,104,201,.32);border-color:#7293ed}
+.kb-it .mt em{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;background:rgba(148,163,184,.13)}
+.kb-it .mt .ck{color:#a7f3c9;background:rgba(34,197,94,.13)}.kb-it .mt .up{color:#cfdcff;background:rgba(66,104,201,.45)}
+.kb-it .kb-star{color:#7485a0}.kb-star svg.k{width:15px;height:15px;display:block;margin:auto}.kb-star.on svg.k{fill:currentColor}
+.kb-note{margin:0 14px 8px;padding:8px 11px;color:#fde08a;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.3);border-radius:9px;font-size:13px;line-height:1.45}
+.kb-empty b{font-size:0;color:#7485a0}.kb-empty b svg.k{width:34px;height:34px}
+.kb-empty button,.kb-find button,.kb-toc button{font:inherit;cursor:pointer}
+.kb-empty button{margin-top:12px;padding:7px 14px;color:#fff;background:#4268c9;border:1px solid #7293ed;border-radius:9px;font-weight:600}
+.kb-rh{padding:14px 24px 10px;background:var(--kb-bg);border-bottom:1px solid var(--kb-line)}
+.kb-rt h2{font-size:20px;font-weight:700;text-wrap:balance}
+.kb-acts .kb-ibtn.on{color:#facc15}.kb-acts .kb-ibtn[data-act=focus].on{color:#fff;background:#4268c9;border-color:#7293ed}
+.kb-toc{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.kb-toc button{max-width:220px;padding:3px 10px;overflow:hidden;color:#d5e0f3;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.22);border-radius:8px;font-size:12.5px;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+.kb-toc button::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--c,#94a3b8)}
+.kb-toc button:hover{color:#fff;border-color:#7799e2}
+.kb-find{display:flex;align-items:center;gap:6px;margin-top:10px;color:#fde68a;font-size:12.5px}
+.kb-find button{display:grid;place-items:center;width:26px;height:26px;color:#fde68a;background:rgba(250,204,21,.1);border:1px solid rgba(250,204,21,.28);border-radius:7px}
+.kb-find button:hover{background:rgba(250,204,21,.22)}.kb-find svg.k{width:14px;height:14px}
+.kb-art{padding:18px 24px 40px;font-size:14.5px;color:#dbe3ef}
+.kb-art mark.kb-hl.now{background:#facc15;color:#1b1300}
+.kb-art summary .kb-tpl{margin-left:auto;padding:3px 10px;color:#fff;background:#4268c9;border:1px solid #7293ed;border-radius:7px;font:600 12px Inter,"Segoe UI",sans-serif;cursor:pointer}
+.kb-art summary .kb-tpl:hover{background:#547ce1}
+.kb-art .kb-flash{animation:kbFlash 1.4s ease-out}@keyframes kbFlash{0%{box-shadow:0 0 0 3px #829fff}100%{box-shadow:0 0 0 3px transparent}}
+.kb-card{display:flex;align-items:center;gap:12px;padding:13px;background:var(--kb-pane2)}.kb-card:hover{box-shadow:none;background:#20304a}
+.kb-card .kb-ico{width:40px;height:40px;border-radius:11px;font-size:20px}.kb-card .kb-ico svg.k{width:22px;height:22px}
+.kb-card b{margin:0 0 2px;font-size:14px;line-height:1.3}
+.kb-cards{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.kb-welcome p{color:#b4c1d6;font-size:14px}.kb-tips{color:var(--kb-dim)}
+.kb-foot{padding-right:26px}
+.kb-focus .kb-body{grid-template-columns:minmax(0,1fr)}.kb-focus :is(.kb-nav,.kb-list){display:none}.kb-focus .kb-art{margin:0 auto}
+.kb-it .kb-star.on{color:#facc15}.kb-card .kb-ico{color:var(--c)}.kb-search input{font-family:inherit}.kb-it .mt em{max-width:100%}
+@container (max-width:980px){.kb-body{grid-template-columns:62px 290px minmax(0,1fr)}.kb-nb{justify-content:center}.kb-nb :is(.t,.c:not(.new)),.kb-nav h6{display:none}.kb-nb .c.new{position:absolute;right:2px;top:0}.kb-nb{position:relative}.kb-art,.kb-rh{padding-left:16px;padding-right:16px}}
+@container (max-width:760px){.kb-logo{font-size:0;gap:0}.kb-body{grid-template-columns:62px 230px minmax(0,1fr)}}
+.kb-lb button{position:absolute;top:50%;display:grid;place-items:center;width:44px;height:44px;color:#fff;background:rgba(27,40,60,.85);border:1px solid #3c4d68;border-radius:50%;cursor:pointer}
+.kb-lb svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 @media (prefers-reduced-motion:reduce){.kb-win *{animation:none!important;transition:none!important}}
 `;
 
@@ -440,15 +569,60 @@
         ext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
         close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
         link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+        back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+        wide: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg>',
         star: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>',
     };
+
+    const kIcon = (body) => `<svg class="k" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+    const K = {
+        book: '<path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5zM4 20.5A2.5 2.5 0 006.5 21H20v-3M8.5 7.5h7M8.5 11h5"/>',
+        home: '<path d="M4 11l8-7 8 7v8a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 014 19zM10 20.5V14h4v6.5"/>',
+        star: '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9-4.3-4.1 5.9-.8z"/>',
+        clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>',
+        fresh: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M12 9l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/>',
+        find: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
+        box: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/>',
+        check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+        up: '<path d="M6 15l6-6 6 6"/>',
+        down: '<path d="M6 9l6 6 6-6"/>',
+    };
+    // Раздел узнаём по названию; незнакомый останется с эмодзи из Confluence
+    const SECTION_ICONS = [
+        [/подключени/i, '#fbbf24', '<path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/>', 'Подключение к уроку'],
+        [/личн\S* кабинет/i, '#7dd3fc', K.home, 'Личный кабинет'],
+        [/оплат/i, '#4ade80', '<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10.5h18M7 15h3"/>', 'Оплата'],
+        [/(^|\s)дз(\s|$)|домашн/i, '#fdba74', '<path d="M6 3.5h9l4 4v13H6zM15 3.5v4h4M9 12h6M9 16h4"/>', 'Домашние задания'],
+        [/мобильн|приложени/i, '#c4b5fd', '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>', 'Мобильное приложение'],
+        [/авториз/i, '#facc15', '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 018 0v2.5M12 14.5v2"/>', 'Авторизация'],
+        [/связ/i, '#fb7185', '<rect x="3" y="7" width="12" height="10" rx="2.5"/><path d="M15 11l6-3v8l-6-3z"/>', 'Связь на уроке'],
+        [/функционал/i, '#5eead4', '<path d="M10 4.5a2 2 0 014 0V7h4.5v4.5H16a2 2 0 000 4h2.5V20H14v-2.500a2 2 0 00-4 0V20H5.500V7H10z"/>', 'Функции на уроке'],
+        [/отзыв|пожелани/i, '#f9a8d4', '<path d="M4 5h16v11H11l-4.500 4V16H4zM8 9h8M8 12h5"/>'],
+        [/обучени/i, '#93c5fd', '<path d="M2.500 9.500L12 5l9.500 4.500L12 14zM6.500 11.500V16c3 2.500 8 2.500 11 0v-4.500M21.500 9.500V15"/>', 'Страница «Обучение»'],
+        [/прочее/i, '#cbd5e1', '<path d="M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z"/>'],
+    ];
+    /** Короткое название: «Проблемы с…» в узкой колонке обрезалось на самом важном. */
+    function shortTitle(title) {
+        const text = splitEmoji(title)[1];
+        const rule = SECTION_ICONS.find(([re]) => re.test(text));
+        // Под одно правило попали два раздела — короткие названия совпали бы, оставляем полные
+        const same = rule ? state.sections.filter((s) => rule[0].test(splitEmoji(s.title)[1])).length : 0;
+        return rule?.[3] && same === 1 ? rule[3] : text;
+    }
+    function sectionIcon(title) {
+        const [emoji, text] = splitEmoji(title);
+        const known = SECTION_ICONS.find(([re]) => re.test(text));
+        return known
+            ? `<span class="kb-ico" style="--c:${known[1]}">${kIcon(known[2])}</span>`
+            : `<span class="kb-ico">${esc(emoji)}</span>`;
+    }
 
     const markup = `
 <div class="kb-win">
   <div class="kb-head chmaf-drag-handle" id="knw_drag_handle">
-    <div class="kb-logo"><i>📚</i>База знаний</div>
+    <div class="kb-logo"><i>${kIcon(K.book)}</i>База знаний</div>
     <label class="kb-search" id="kb-searchwrap">${ICON.search}
-      <input id="kb-search" type="search" autocomplete="off" spellcheck="false" placeholder="Поиск по всем кейсам: «кнопка входа», «403», «автоплатёж»…">
+      <input id="kb-search" type="search" autocomplete="off" spellcheck="false" placeholder="Поиск по всем кейсам: кнопка входа, 403, автоплатёж">
       <button class="kb-x" id="kb-clear" type="button" title="Очистить">✕</button><kbd>/</kbd>
     </label>
     <button class="kb-ibtn" id="kb-refresh" type="button" title="Обновить из Confluence">${ICON.refresh}</button>
@@ -474,7 +648,7 @@
 
     const $ = (id) => document.getElementById(id);
     const dom = {
-        win: $('AF_Knowledge'), nav: $('kb-nav'), list: $('kb-list'), reader: $('kb-reader'),
+        win: $('AF_Knowledge'), root: $('AF_Knowledge')?.querySelector('.kb-win'), nav: $('kb-nav'), list: $('kb-list'), reader: $('kb-reader'),
         search: $('kb-search'), searchWrap: $('kb-searchwrap'), foot: $('kb-foot'), status: $('kb-status'),
         refresh: $('kb-refresh'), toast: $('kb-toast'),
     };
@@ -503,53 +677,138 @@
     }
     const sectionOf = (c) => state.sections.find((s) => s.id === c.sectionId);
     const caseUrl = (c) => `${BASE}/pages/viewpage.action?pageId=${c.sectionId}${c.anchor ? '#' + encodeURIComponent(c.anchor) : ''}`;
-    const terms = () => norm(state.query).split(/\s+/).filter((t) => t.length > 1);
+    const words = (query) => norm(query).split(/[^\p{L}\p{N}_.-]+/u).filter((t) => t.length > 1);
+    const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    function snippet(c, ts) {
-        const text = c.text;
-        const low = norm(text);
-        let pos = -1;
-        for (const t of ts) { pos = low.indexOf(t); if (pos >= 0) break; }
-        if (pos < 0) return esc(text.slice(0, 140));
-        const from = Math.max(0, pos - 50);
-        let s = esc((from ? '…' : '') + text.slice(from, from + 170));
-        for (const t of ts) {
-            const re = new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]')})`, 'giu');
-            s = s.replace(re, '<mark>$1</mark>');
+    /** Основа слова, чтобы «оплата» находила и «оплаты», и «оплатой». */
+    function stem(word) {
+        if (!/^[а-я]{5,}$/.test(word)) return word;
+        const cut = word.replace(/(?:иями|ями|ами|ого|его|ому|ему|ыми|ими|ется|ются|ится|ться|ать|ять|ить|еть|ой|ей|ий|ый|ая|яя|ое|ее|ые|ие|ия|ию|ии|ов|ев|ам|ям|ах|ях|ом|ем|ую|юю|[ыиаяоеуюьй])$/, '');
+        return cut.length >= 4 ? cut : word;
+    }
+    const EN = '`qwertyuiop[]asdfghjkl;\'zxcvbnm,.';
+    const RU = 'ёйцукенгшщзхъфывапролджэячсмитьбю';
+    const swapLayout = (text) => [...text.toLowerCase()].map((ch) => {
+        const en = EN.indexOf(ch);
+        const ru = RU.indexOf(ch);
+        return en >= 0 ? RU[en] : ru >= 0 ? EN[ru] : ch;
+    }).join('');
+
+    /** Отличаются ли слова не больше чем на max правок (перестановка соседних букв — одна правка). */
+    function near(a, b, max) {
+        if (Math.abs(a.length - b.length) > max) return Infinity;
+        let prev2 = [], prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+        for (let i = 1; i <= a.length; i++) {
+            const row = [i];
+            for (let j = 1; j <= b.length; j++) {
+                row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+                if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j], prev2[j - 2] + 1);
+            }
+            if (Math.min(...row) > max) return Infinity;
+            [prev2, prev] = [prev, row];
         }
-        return s;
+        return prev[b.length] <= max ? prev[b.length] : Infinity;
+    }
+    function fixTypo(word) {
+        if (word.length < 4) return word;
+        if (!vocabulary) {
+            vocabulary = new Map();
+            for (const c of state.byId.values()) {
+                for (const w of c._n.match(/[а-яa-z]{4,}/g) || []) vocabulary.set(w, (vocabulary.get(w) || 0) + 1);
+            }
+        }
+        // Сравниваем основы: окончание не должно считаться опечаткой
+        const root = stem(word);
+        const max = root.length > 6 ? 2 : 1;
+        let best = word, bestD = Infinity, bestN = 0;
+        for (const [w, n] of vocabulary) {
+            const d = near(root, stem(w), max);
+            if (d < bestD || (d === bestD && d !== Infinity && n > bestN)) { best = w; bestD = d; bestN = n; }
+        }
+        return best;
     }
 
-    function search() {
-        const ts = terms();
-        if (!ts.length) return [];
+    /** Кейсы, где есть все слова (или хотя бы часть, если partial). */
+    function match(list, partial = false) {
+        const ts = list.map((t) => ({ t, s: stem(t) }));
         const res = [];
         for (const c of state.byId.values()) {
-            if (!ts.every((t) => c._n.includes(t))) continue;
-            let score = 0;
-            for (const t of ts) {
-                if (c._t.includes(t)) score += 10;
-                if (norm(c.group).includes(t)) score += 3;
-                score += Math.min(5, c._n.split(t).length - 1);
+            const found = ts.filter(({ s }) => c._n.includes(s));
+            if (!found.length || (!partial && found.length < ts.length)) continue;
+            let score = found.length * 20;
+            const group = norm(c.group);
+            for (const { t, s } of found) {
+                if (c._t.includes(s)) score += 10;
+                if (group.includes(s)) score += 3;
+                if (c._n.includes(t)) score += 2;
+                score += Math.min(5, c._n.split(s).length - 1);
             }
+            if (c._n.includes(list.join(' '))) score += 12; // фраза целиком
             if (state.favs.includes(c.id)) score += 2;
             res.push([score, c]);
         }
-        return res.sort((a, b) => b[0] - a[0]).slice(0, 80).map((x) => x[1]);
+        return res.sort((x, y) => y[0] - x[0]).slice(0, 80).map((x) => x[1]);
+    }
+
+    /** Поиск: точный → другая раскладка → опечатки → часть слов. note объясняет, что подставили. */
+    function search() {
+        const list = words(state.query);
+        state.hits = list.map(stem);
+        if (!list.length) return { items: [], note: '' };
+
+        let items = match(list);
+        if (items.length) return { items, note: '' };
+
+        const attempts = [words(swapLayout(state.query)), list.map((t) => ([...state.byId.values()].some((c) => c._n.includes(stem(t))) ? t : fixTypo(t)))];
+        for (const attempt of attempts) {
+            if (!attempt.length || attempt.join() === list.join()) continue;
+            items = match(attempt);
+            if (items.length) {
+                state.hits = attempt.map(stem);
+                return { items, note: `Показаны результаты для «${attempt.join(' ')}»` };
+            }
+        }
+        if (list.length > 1) {
+            items = match(list, true);
+            if (items.length) return { items, note: 'Всех слов сразу нигде нет. Показаны кейсы, где есть часть из них' };
+        }
+        return { items: [], note: '' };
+    }
+
+    /** Одно выражение на все слова: по очереди подсветка портила собственные теги <mark>. */
+    function hitRegExp(ts) {
+        if (!ts.length) return null;
+        const parts = [...ts].sort((a, b) => b.length - a.length)
+            .map((t) => reEsc(t).replace(/е/g, '[её]') + (/^[а-я]{4,}$/.test(t) ? '[а-яё]*' : ''));
+        return new RegExp(`(${parts.join('|')})`, 'giu');
+    }
+    function marked(text, ts) {
+        const re = hitRegExp(ts);
+        if (!re) return esc(text);
+        return String(text).split(re).map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join('');
+    }
+    function snippet(c, ts) {
+        const low = norm(c.text);
+        const found = ts.map((t) => low.indexOf(t)).filter((p) => p >= 0);
+        const from = found.length ? Math.max(0, Math.min(...found) - 50) : 0;
+        return marked((from ? '…' : '') + c.text.slice(from, from + 170), ts);
     }
 
     // ───────── Навигация ─────────
     function renderNav() {
-        const navBtn = (key, emoji, title, count) =>
-            `<button class="kb-nb${state.section === key ? ' on' : ''}" data-sec="${esc(key)}"><span class="e">${emoji}</span><span class="t">${esc(title)}</span>${count != null ? `<span class="c">${count}</span>` : ''}</button>`;
-        let h = navBtn('home', '🧭', 'Главная', null);
-        h += navBtn('fav', '⭐', 'Избранное', state.favs.filter((id) => state.byId.has(id)).length);
-        h += navBtn('recent', '🕘', 'Недавние', state.recent.filter((id) => state.byId.has(id)).length);
+        const navBtn = (key, icon, title, count, isNew = false) =>
+            `<button class="kb-nb${state.section === key ? ' on' : ''}" data-sec="${esc(key)}" title="${esc(title)}">${icon}<span class="t">${esc(title)}</span>${count != null ? `<span class="c${isNew ? ' new' : ''}">${count}</span>` : ''}</button>`;
+        const ico = (name, color) => `<span class="kb-ico" style="--c:${color}">${kIcon(K[name])}</span>`;
+        const fresh = freshCases();
+        const unseen = fresh.filter(isUnseen).length;
+        let h = navBtn('home', ico('home', '#a9c0ff'), 'Главная', null);
+        h += navBtn('fav', ico('star', '#facc15'), 'Избранное', state.favs.filter((id) => state.byId.has(id)).length);
+        h += navBtn('recent', ico('clock', '#7dd3fc'), 'Недавние', state.recent.filter((id) => state.byId.has(id)).length);
+        if (fresh.length) h += navBtn('fresh', ico('fresh', '#86efac'), 'Обновлённые', unseen || fresh.length, unseen > 0);
         h += '<h6>Разделы</h6>';
         if (!state.sections.length) h += '<div class="kb-skel"></div><div class="kb-skel"></div><div class="kb-skel"></div>';
         for (const s of state.sections) {
-            const [e, t] = splitEmoji(s.title);
-            h += navBtn(s.id, e, t, s.cases ? s.cases.length : '…');
+            h += navBtn(s.id, sectionIcon(s.title), shortTitle(s.title), s.cases ? s.cases.length : s.failed ? '!' : '…');
         }
         dom.nav.innerHTML = h;
     }
@@ -560,105 +819,139 @@
     function itemHtml(c, ts, withSection) {
         const sec = sectionOf(c);
         const meta = [];
-        if (withSection && sec) meta.push(`<em>${esc(splitEmoji(sec.title).join(' ').trim())}</em>`);
+        if (withSection && sec) meta.push(`<em>${esc(shortTitle(sec.title))}</em>`);
         if (c.group && !withSection) { /* группа уже в заголовке группы */ } else if (c.group) meta.push(`<em>${esc(c.group)}</em>`);
-        if (c.steps) meta.push(`<em class="ck">☑ ${c.steps} шаг.</em>`);
+        if (isFresh(c)) meta.push(`<em class="up">${c.isNew ? 'новый' : 'обновлён'} ${shortDate(c.changedAt)}</em>`);
+        if (c.steps) meta.push(`<em class="ck">${plural(c.steps, 'шаг', 'шага', 'шагов')}</em>`);
         const fav = state.favs.includes(c.id);
         return `<button class="kb-it${state.caseId === c.id ? ' on' : ''}" data-case="${esc(c.id)}">
-<span class="tt">${ts && ts.length ? snippetTitle(c.title, ts) : esc(c.title)}</span>
+<span class="tt">${marked(c.title, ts || [])}</span>
 ${meta.length ? `<span class="mt">${meta.join('')}</span>` : ''}
 ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
-<span class="kb-star${fav ? ' on' : ''}" data-star="${esc(c.id)}" title="${fav ? 'Убрать из избранного' : 'В избранное'}">★</span></button>`;
+<span class="kb-star${fav ? ' on' : ''}" data-star="${esc(c.id)}" title="${fav ? 'Убрать из избранного' : 'В избранное'}">${kIcon(K.star)}</span></button>`;
     }
-    function snippetTitle(title, ts) {
-        let s = esc(title);
-        for (const t of ts) s = s.replace(new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]')})`, 'giu'), '<mark>$1</mark>');
-        return s;
+    const shortDate = (value) => new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' }).format(new Date(value)).replace('.', '');
+    function plural(n, one, few, many) {
+        const d = n % 10, h = n % 100;
+        return `${n} ${d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many}`;
     }
 
+    const emptyHtml = (icon, text) => `<div class="kb-empty"><b>${kIcon(K[icon])}</b>${text}</div>`;
+
     function renderList() {
-        const ts = terms();
+        const top = dom.list.scrollTop;
+        const focusId = dom.list.querySelector('.kb-kbd')?.dataset.case;
         let title = '', sub = '', html = '';
         listItems = [];
-        if (ts.length) {
-            listItems = search();
+        state.hits = [];
+        if (words(state.query).length) {
+            const { items, note } = search();
+            listItems = items;
             title = 'Результаты поиска';
-            sub = listItems.length ? `${listItems.length}` : '';
-            html = listItems.length
-                ? listItems.map((c) => itemHtml(c, ts, true)).join('')
-                : `<div class="kb-empty"><b>🔍</b>Ничего не нашлось.<br>Попробуйте другое слово или короче: «оплат», «звук», «вход».</div>`;
-        } else if (state.section === 'fav' || state.section === 'recent' || state.section === 'home') {
-            const ids = state.section === 'recent' ? state.recent : state.favs;
-            listItems = ids.map((id) => state.byId.get(id)).filter(Boolean);
-            title = state.section === 'recent' ? 'Недавние' : (state.section === 'fav' ? 'Избранное' : 'Избранное');
-            sub = listItems.length ? String(listItems.length) : '';
+            html = (note ? `<div class="kb-note">${esc(note)}</div>` : '') + (items.length
+                ? items.map((c) => itemHtml(c, state.hits, true)).join('')
+                : emptyHtml('find', 'Ничего не нашлось.<br>Попробуйте другое слово или короче: «оплат», «звук», «вход».'));
+        } else if (['fav', 'recent', 'home', 'fresh'].includes(state.section)) {
+            const kind = state.section === 'home' ? 'fav' : state.section;
+            listItems = kind === 'fresh'
+                ? freshCases()
+                : (kind === 'recent' ? state.recent : state.favs).map((id) => state.byId.get(id)).filter(Boolean);
+            title = { fav: 'Избранное', recent: 'Недавние', fresh: 'Обновлённые за 2 недели' }[kind];
             html = listItems.length
                 ? listItems.map((c) => itemHtml(c, null, true)).join('')
-                : `<div class="kb-empty"><b>${state.section === 'recent' ? '🕘' : '⭐'}</b>${state.section === 'recent'
-                    ? 'Здесь появятся кейсы, которые вы открывали.'
-                    : 'Нажмите ★ у кейса, чтобы закрепить его здесь.'}</div>`;
+                : {
+                    fav: emptyHtml('star', 'Нажмите на звезду у кейса, чтобы закрепить его здесь.'),
+                    recent: emptyHtml('clock', 'Здесь появятся кейсы, которые вы открывали.'),
+                    fresh: emptyHtml('fresh', 'За две недели изменений не было.'),
+                }[kind];
         } else {
             const sec = state.sections.find((s) => s.id === state.section);
             title = sec ? splitEmoji(sec.title)[1] : '';
-            if (!sec || !sec.cases) {
+            if (sec?.failed && !sec.cases) {
+                html = emptyHtml('box', 'Раздел не загрузился. Проверьте VPN и вход в Confluence.<br><button type="button" data-retry>Повторить</button>');
+            } else if (!sec || !sec.cases) {
                 html = '<div class="kb-skel"></div>'.repeat(6);
             } else {
                 listItems = sec.cases;
-                sub = String(sec.cases.length);
                 let g = null;
                 for (const c of sec.cases) {
                     if (c.group !== g) { g = c.group; if (g) html += `<div class="kb-grp">${esc(g)}</div>`; }
                     html += itemHtml(c, null, false);
                 }
-                if (!sec.cases.length) html = '<div class="kb-empty"><b>📭</b>Раздел пуст или не загрузился.</div>';
+                if (!sec.cases.length) html = emptyHtml('box', 'В разделе пока нет кейсов.');
             }
         }
-        kbdIndex = -1;
+        sub = listItems.length ? String(listItems.length) : '';
+        kbdIndex = listItems.findIndex((c) => c.id === focusId);
         dom.list.innerHTML = `<div class="kb-lh"><b>${esc(title)}</b><span>${esc(sub)}</span></div>${html}`;
+        dom.list.querySelectorAll('.kb-it')[kbdIndex]?.classList.add('kb-kbd');
+        dom.list.scrollTop = top;
     }
 
     // ───────── Читалка ─────────
     function renderWelcome() {
         const cards = state.sections.map((s) => {
-            const [e, t] = splitEmoji(s.title);
-            return `<button class="kb-card" data-sec="${esc(s.id)}"><span class="e">${e}</span><b>${esc(t)}</b><span>${s.cases ? s.cases.length + ' кейс.' : 'загрузка…'}</span></button>`;
+            const count = s.cases ? plural(s.cases.length, 'кейс', 'кейса', 'кейсов') : s.failed ? 'не загрузился' : 'загрузка…';
+            return `<button class="kb-card" data-sec="${esc(s.id)}">${sectionIcon(s.title)}<div><b>${esc(shortTitle(s.title))}</b><span>${count}</span></div></button>`;
         }).join('');
         dom.reader.innerHTML = `<div class="kb-welcome">
 <h2>Чем помочь?</h2>
-<p>Все кейсы из раздела «Кейсы и их обработка» — прямо здесь, без переходов в Confluence. Ищите по любому слову из текста, отмечайте шаги диагностики и закрепляйте частые кейсы.</p>
+<p>Ищите по любому слову из кейса: опечатки, формы слов и забытую раскладку поиск поймёт сам.</p>
 <div class="kb-cards">${cards || '<div class="kb-skel" style="height:90px"></div>'.repeat(4)}</div>
 <div class="kb-tips"><span><kbd>/</kbd> поиск</span><span><kbd>↑</kbd><kbd>↓</kbd> по списку</span><span><kbd>Enter</kbd> открыть</span><span><kbd>Esc</kbd> назад / закрыть</span><span>клик по <code style="font-size:11px">коду</code> — копирует</span></div></div>`;
     }
 
-    function highlight(root, ts) {
-        if (!ts.length) return;
-        const re = new RegExp(`(${ts.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]')).join('|')})`, 'giu');
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        const nodes = [];
-        while (walker.nextNode()) if (re.test(walker.currentNode.textContent)) nodes.push(walker.currentNode);
-        let first = null;
-        for (const n of nodes) {
-            re.lastIndex = 0;
-            const frag = document.createDocumentFragment();
-            let last = 0;
-            const s = n.textContent;
-            s.replace(re, (m, _g, off) => {
-                frag.appendChild(document.createTextNode(s.slice(last, off)));
-                const mk = document.createElement('mark');
-                mk.className = 'kb-hl';
-                mk.textContent = m;
-                frag.appendChild(mk);
-                first = first || mk;
-                last = off + m.length;
-                return m;
-            });
-            frag.appendChild(document.createTextNode(s.slice(last)));
-            n.replaceWith(frag);
+    /** Подсвечивает найденное. jump — перейти к первому совпадению (при открытии, но не при наборе). */
+    function highlight(root, ts, jump) {
+        root.querySelectorAll('mark.kb-hl').forEach((m) => m.replaceWith(m.textContent));
+        root.normalize();
+        const re = hitRegExp(ts);
+        if (re) {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, (n) =>
+                (n.parentElement.closest('.kb-copy,.kb-tpl') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+            const nodes = [];
+            while (walker.nextNode()) nodes.push(walker.currentNode);
+            for (const n of nodes) {
+                const parts = n.textContent.split(re);
+                if (parts.length < 2) continue;
+                n.replaceWith(...parts.map((part, i) => {
+                    if (!(i % 2)) return part;
+                    const mk = document.createElement('mark');
+                    mk.className = 'kb-hl';
+                    mk.textContent = part;
+                    return mk;
+                }));
+            }
         }
-        if (first) {
-            first.closest('details')?.setAttribute('open', '');
-            requestAnimationFrame(() => first.scrollIntoView({ block: 'center' }));
+        const total = root.querySelectorAll('mark.kb-hl').length;
+        const bar = dom.reader.querySelector('.kb-find');
+        bar.hidden = !total;
+        bar.style.display = total ? '' : 'none';
+        bar.dataset.i = '-1';
+        bar.querySelector('span').textContent = `Совпадений: ${total}`;
+        if (total && jump) stepHit(1);
+    }
+
+    /** Прокрутка читалки с учётом закреплённой шапки. */
+    function scrollToNode(node, flash = false) {
+        for (let d = node.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+        const head = dom.reader.querySelector('.kb-rh').offsetHeight;
+        dom.reader.scrollTop += node.getBoundingClientRect().top - dom.reader.getBoundingClientRect().top - head - 24;
+        if (flash) {
+            node.classList.remove('kb-flash');
+            void node.offsetWidth;
+            node.classList.add('kb-flash');
         }
+    }
+    function stepHit(d) {
+        const bar = dom.reader.querySelector('.kb-find');
+        const all = [...dom.reader.querySelectorAll('mark.kb-hl')];
+        if (!all.length) return;
+        const i = (+bar.dataset.i + d + all.length) % all.length;
+        all.forEach((m, n) => m.classList.toggle('now', n === i));
+        bar.dataset.i = String(i);
+        bar.querySelector('span').textContent = `${i + 1} из ${all.length}`;
+        scrollToNode(all[i]);
     }
 
     let imgObserver = null;
@@ -684,18 +977,59 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
         box.classList.toggle('done', n === total);
     }
 
-    function renderReader() {
+    /** id страницы из любого вида ссылки Confluence: ?pageId=, /pages/ID/…, /display/TSUP/Название. */
+    function pageIdOf(url) {
+        const id = url.searchParams.get('pageId') || url.pathname.match(/\/pages\/(\d+)(?:\/|$)/)?.[1];
+        if (id) return id;
+        const name = url.pathname.match(/^\/display\/[^/]+\/(.+)$/)?.[1];
+        if (!name) return '';
+        const title = norm(decodeURIComponent(name.replace(/\+/g, ' '))).trim();
+        return state.sections.find((s) => norm(s.title).trim() === title)?.id || '';
+    }
+
+    /** Текст блока с переносами строк — для копирования шаблонов. */
+    function plainText(root) {
+        const box = root.cloneNode(true);
+        box.querySelectorAll('summary,button').forEach((n) => n.remove());
+        box.querySelectorAll('br').forEach((n) => n.replaceWith('\n'));
+        box.querySelectorAll('li').forEach((n) => n.prepend('• '));
+        box.querySelectorAll('p,h3,h4').forEach((n) => n.append(n.closest('li') ? '\n' : '\n\n'));
+        box.querySelectorAll('div,li,tr').forEach((n) => n.append('\n'));
+        return box.textContent.replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    }
+
+    function renderToc(art) {
+        const color = { warning: '#f87171', note: '#fbbf24', tip: '#4ade80', info: '#38bdf8' };
+        const heads = [...art.querySelectorAll('h3,h4,.kb-callout-title')].filter((n) => n.textContent.trim() && !n.closest('details,table'));
+        if (heads.length < 3) return;
+        dom.reader.querySelector('.kb-toc').replaceChildren(...heads.slice(0, 12).map((head) => {
+            const b = document.createElement('button');
+            const box = head.closest('aside');
+            b.type = 'button';
+            b.textContent = b.title = head.textContent.trim();
+            if (box) b.style.setProperty('--c', color[box.dataset.callout] || color.info);
+            b.addEventListener('click', () => scrollToNode(box && head.classList.contains('kb-callout-title') ? box : head, true));
+            return b;
+        }));
+    }
+
+    function renderReader({ keepScroll = false } = {}) {
         const c = state.byId.get(state.caseId);
         if (!c) { renderWelcome(); return; }
+        const top = dom.reader.scrollTop;
+        state.shownHtml = c.html;
         const sec = sectionOf(c);
         const fav = state.favs.includes(c.id);
         dom.reader.innerHTML = `<div class="kb-rh">
-<div class="kb-bc"><span>${esc(sec ? splitEmoji(sec.title).join(' ') : '')}</span>${c.group ? `<span>${esc(c.group)}</span>` : ''}</div>
-<div class="kb-rt"><h2>${esc(c.title)}</h2><div class="kb-acts">
+<div class="kb-bc"><span>${esc(sec ? splitEmoji(sec.title)[1] : '')}</span>${c.group ? `<span>${esc(c.group)}</span>` : ''}${isFresh(c) ? `<span>${c.isNew ? 'новый кейс' : 'обновлён'} ${shortDate(c.changedAt)}</span>` : sec?.when ? `<span>раздел правили ${shortDate(sec.when)}</span>` : ''}</div>
+<div class="kb-rt">${state.back.length ? `<button class="kb-ibtn" data-act="back" title="Назад к предыдущему кейсу (Alt+←)">${ICON.back}</button>` : ''}<h2>${esc(c.title)}</h2><div class="kb-acts">
 <button class="kb-ibtn${fav ? ' on' : ''}" data-act="fav" title="${fav ? 'Убрать из избранного' : 'В избранное'}">${ICON.star}</button>
+<button class="kb-ibtn${dom.root.classList.contains('kb-focus') ? ' on' : ''}" data-act="focus" title="Только текст: скрыть разделы и список">${ICON.wide}</button>
 <button class="kb-ibtn" data-act="link" title="Скопировать ссылку на кейс">${ICON.link}</button>
 <a class="kb-ibtn" href="${esc(caseUrl(c))}" target="_blank" rel="noopener noreferrer" title="Открыть в Confluence">${ICON.ext}</a></div></div>
 ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><i></i></span><button data-act="reset" type="button">Сбросить</button></div>` : ''}
+<div class="kb-toc"></div>
+<div class="kb-find" hidden><span></span><button type="button" data-act="hitprev" title="Предыдущее совпадение">${kIcon(K.up)}</button><button type="button" data-act="hitnext" title="Следующее совпадение">${kIcon(K.down)}</button></div>
 </div><article class="kb-art" id="kb-art"></article>`;
         const art = dom.reader.querySelector('#kb-art');
         art.appendChild(sanitize(c.html));
@@ -713,7 +1047,6 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
                 idx++;
             }
         });
-        c.steps = idx;
         if (!idx) dom.reader.querySelector('.kb-prog')?.remove();
         else progress(c);
 
@@ -725,13 +1058,23 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
             b.dataset.act = 'copypre';
             pre.appendChild(b);
         });
+        // готовый текст для клиента под спойлером — копируется одной кнопкой
+        art.querySelectorAll('details > summary').forEach((sum) => {
+            if (!/шаблон|текст (?:ответа|сообщения|письма)|скрипт|что ответить/i.test(sum.textContent)) return;
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'kb-tpl';
+            b.dataset.act = 'copytpl';
+            b.textContent = 'Копировать текст';
+            sum.append(b);
+        });
         // ссылки на разделы базы — открываем внутри окна
         const secIds = new Set(state.sections.map((s) => s.id));
         art.querySelectorAll('a[href]').forEach((a) => {
             try {
                 const u = new URL(a.href);
-                const pid = u.searchParams.get('pageId');
-                if (u.origin === BASE && pid && secIds.has(pid)) { a.classList.add('kb-int'); a.dataset.page = pid; a.dataset.anchor = decodeURIComponent(u.hash.slice(1)); }
+                const pid = u.origin === BASE ? pageIdOf(u) : '';
+                if (pid && secIds.has(pid)) { a.classList.add('kb-int'); a.dataset.page = pid; a.dataset.anchor = decodeURIComponent(u.hash.slice(1)); }
             } catch { /* пропуск */ }
         });
 
@@ -739,14 +1082,20 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         imgObserver = new IntersectionObserver((ents) => ents.forEach((e) => { if (e.isIntersecting) { loadImg(e.target); imgObserver.unobserve(e.target); } }), { root: dom.reader, rootMargin: '400px' });
         art.querySelectorAll('img[data-kbsrc]').forEach((img) => imgObserver.observe(img));
 
-        dom.reader.scrollTop = 0;
-        highlight(art, terms());
+        renderToc(art);
+        dom.reader.scrollTop = keepScroll ? top : 0;
+        highlight(art, state.hits, !keepScroll);
     }
 
-    function openCase(id) {
+    function openCase(id, { keepBack = false } = {}) {
         const c = state.byId.get(id);
         if (!c) return;
+        if (!keepBack) state.back = [];
         state.caseId = id;
+        if (isUnseen(c)) {
+            state.seen.set(id, Date.now());
+            writeList(SEEN_KEY, [...state.seen].filter(([key]) => !state.byId.has(key) || isFresh(state.byId.get(key))));
+        }
         state.recent = [id, ...state.recent.filter((x) => x !== id)].slice(0, 20);
         writeList(RECENT_KEY, state.recent);
         dom.list.querySelectorAll('.kb-it.on').forEach((b) => b.classList.remove('on'));
@@ -768,17 +1117,32 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         }
     }
 
-    function selectSection(id, anchor) {
+    function selectSection(id) {
         state.section = id;
         state.query = '';
         dom.search.value = '';
         dom.searchWrap.classList.remove('has');
-        if (anchor) {
-            const c = state.sections.find((s) => s.id === id)?.cases?.find((x) => x.anchor === anchor);
-            if (c) state.caseId = c.id;
-        }
+        dom.list.scrollTop = 0;
         renderAll();
-        if (anchor && state.caseId) renderReader();
+    }
+
+    /** Переход по ссылке внутри базы: открываем сам кейс и запоминаем, откуда пришли. */
+    function followLink(pageId, anchor) {
+        const cases = state.sections.find((s) => s.id === pageId)?.cases || [];
+        const target = (anchor && cases.find((c) => c.anchor === anchor)) || cases[0];
+        if (state.caseId) state.back.push({ id: state.caseId, section: state.section, query: state.query, top: dom.reader.scrollTop });
+        selectSection(pageId);
+        if (target) openCase(target.id, { keepBack: true });
+    }
+    function goBack() {
+        const from = state.back.pop();
+        if (!from) return;
+        selectSection(from.section);
+        state.query = dom.search.value = from.query;
+        dom.searchWrap.classList.toggle('has', !!from.query);
+        renderList();
+        openCase(from.id, { keepBack: true });
+        dom.reader.scrollTop = from.top;
     }
 
     function renderAll() {
@@ -786,6 +1150,8 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         renderList();
         if (!state.caseId || !state.byId.has(state.caseId)) { state.caseId = null; renderWelcome(); }
         else if (!dom.reader.querySelector('#kb-art')) renderReader();
+        // Открытый кейс обновился в Confluence — показываем новый текст на том же месте
+        else if (state.shownHtml !== state.byId.get(state.caseId).html) renderReader({ keepScroll: true });
     }
 
     // ───────── События ─────────
@@ -797,6 +1163,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
     dom.list.addEventListener('click', (e) => {
         const star = e.target.closest('[data-star]');
         if (star) { e.stopPropagation(); toggleFav(star.dataset.star); return; }
+        if (e.target.closest('[data-retry]')) { sync(true); return; }
         const it = e.target.closest('.kb-it');
         if (it) openCase(it.dataset.case);
     });
@@ -813,6 +1180,17 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
             dom.reader.querySelectorAll('li.ok').forEach((li) => li.classList.remove('ok'));
             return progress(c);
         }
+        if (act === 'back') return goBack();
+        if (act === 'hitnext') return stepHit(1);
+        if (act === 'hitprev') return stepHit(-1);
+        if (act === 'focus') {
+            e.target.closest('button').classList.toggle('on', dom.root.classList.toggle('kb-focus'));
+            return;
+        }
+        if (act === 'copytpl') {
+            e.preventDefault(); // не раскрывать спойлер
+            return copy(plainText(e.target.closest('details')), 'Текст скопирован');
+        }
         if (act === 'copypre') {
             const code = e.target.closest('pre')?.querySelector('code');
             return copy(code ? code.textContent : '', 'Код скопирован');
@@ -820,7 +1198,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         const int = e.target.closest('a.kb-int');
         if (int) {
             e.preventDefault();
-            selectSection(int.dataset.page, int.dataset.anchor);
+            followLink(int.dataset.page, int.dataset.anchor);
             return;
         }
         if (e.target.closest('a')) return;
@@ -828,11 +1206,32 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         if (code && !code.closest('pre')) return copy(code.textContent.trim(), `Скопировано: ${code.textContent.trim().slice(0, 40)}`);
         const img = e.target.closest('img');
         if (img && img.src) {
+            const images = [...dom.reader.querySelectorAll('#kb-art img')];
             const lb = document.createElement('div');
             lb.className = 'kb-lb';
             const big = document.createElement('img');
-            big.src = img.src;
+            let at = images.indexOf(img);
+            const show = (d) => {
+                at = (at + d + images.length) % images.length;
+                loadImg(images[at]);
+                // Картинка из закрытого спойлера могла ещё не загрузиться
+                if (images[at].src) big.src = images[at].src;
+                else images[at].addEventListener('load', () => { if (images[at].src) big.src = images[at].src; }, { once: true });
+            };
+            show(0);
             lb.appendChild(big);
+            if (images.length > 1) {
+                for (const [d, side, icon, title] of [[-1, 'left', '<path d="M15 5l-7 7 7 7"/>', 'Предыдущая'], [1, 'right', '<path d="M9 5l7 7-7 7"/>', 'Следующая']]) {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.title = title;
+                    b.style[side] = '20px';
+                    b.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg>`;
+                    b.addEventListener('click', (ev) => { ev.stopPropagation(); show(d); });
+                    lb.appendChild(b);
+                }
+            }
+            lb.kbShow = show;
             lb.addEventListener('click', () => lb.remove());
             document.body.appendChild(lb);
             return;
@@ -854,8 +1253,11 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         clearTimeout(searchT);
         searchT = setTimeout(() => {
             state.query = dom.search.value.trim();
+            dom.list.scrollTop = 0;
             renderList();
-            if (state.caseId && dom.reader.querySelector('#kb-art')) renderReader();
+            // Кейс не перерисовываем: пока ищут следующий, место в открытом не теряется
+            const art = dom.reader.querySelector('#kb-art');
+            if (state.caseId && art) highlight(art, state.hits, false);
         }, 140);
     });
     $('kb-clear').addEventListener('click', (e) => {
@@ -899,7 +1301,11 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         const a = document.activeElement;
         const inside = a && dom.win.contains(a);
         const editable = a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
-        if (e.key === '/' && !editable) { e.preventDefault(); dom.search.focus(); dom.search.select(); return; }
+        const lbOpen = document.querySelector('.kb-lb');
+        if (lbOpen && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { lbOpen.kbShow(e.key === 'ArrowLeft' ? -1 : 1); return; }
+        if (e.altKey && e.key === 'ArrowLeft' && (inside || a === document.body) && state.back.length) { e.preventDefault(); goBack(); return; }
+        // По клавише, а не по символу: в русской раскладке на ней точка
+        if (e.code === 'Slash' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !editable) { e.preventDefault(); dom.search.focus(); dom.search.select(); return; }
         if (e.key !== 'Escape' || (editable && !inside)) return;
         const lb = document.querySelector('.kb-lb');
         if (lb) { lb.remove(); return; }
@@ -917,6 +1323,18 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         if (top < 8) top = 8;
         if (top !== r.top || left !== r.left) { dom.win.style.top = `${top}px`; dom.win.style.left = `${left}px`; }
     }
+
+    // Размер окна меняется за правый нижний угол и запоминается
+    try {
+        const [w, h] = JSON.parse(localStorage.getItem(SIZE_KEY) || '[]');
+        if (w > 0 && h > 0) { dom.root.style.width = `${w}px`; dom.root.style.height = `${h}px`; }
+    } catch { /* размер по умолчанию */ }
+    let sizeT = 0;
+    new ResizeObserver(() => {
+        if (!visible() || !dom.root.style.width) return;
+        clearTimeout(sizeT);
+        sizeT = setTimeout(() => writeList(SIZE_KEY, [parseInt(dom.root.style.width, 10), parseInt(dom.root.style.height, 10) || dom.root.offsetHeight]), 300);
+    }).observe(dom.root);
 
     let booted = false;
     async function boot() {
