@@ -30,7 +30,7 @@
         query: '',
         loading: false,
         lastCheck: 0,
-        checks: new Map(),       // caseId → Set(индексы выполненных шагов)
+        checks: new Map(),       // «чат|кейс» → { html, done: Set(индексы выполненных шагов) }
         favs: readList(FAV_KEY),
         recent: readList(RECENT_KEY),
         imgCache: new Map(),
@@ -261,13 +261,55 @@
         saveCache();
     }
 
+    /**
+     * id кейса зависит от заголовка. Кейс переименовали — узнаём его по тексту и переносим
+     * избранное, недавние и отметки, иначе он пропадал отовсюду. Возвращает Map(новый id → прежний).
+     */
+    function followRenamed(before, cases) {
+        const renamed = new Map();
+        const ids = new Set(cases.map((c) => c.id));
+        const known = new Set((before || []).map((c) => c.id));
+        const added = cases.filter((c) => !known.has(c.id));
+        const wordSet = (c) => new Set(norm(c.text).match(/[\p{L}\p{N}]{3,}/gu) || []);
+
+        for (const was of (before || []).filter((c) => !ids.has(c.id))) {
+            const a = wordSet(was);
+            let best = null, bestShare = 0.7; // общих слов должно быть не меньше 70 %
+            for (const c of added) {
+                if (renamed.has(c.id)) continue;
+                const b = wordSet(c);
+                const common = [...a].filter((w) => b.has(w)).length;
+                const share = c.text === was.text ? 1 : common / (a.size + b.size - common || 1);
+                if (share >= bestShare) { best = c; bestShare = share; }
+            }
+            if (best) renamed.set(best.id, was.id);
+        }
+        if (!renamed.size) return renamed;
+
+        const toNew = new Map([...renamed].map(([now, was]) => [was, now]));
+        const convert = (id) => toNew.get(id) || id;
+        state.favs = [...new Set(state.favs.map(convert))];
+        state.recent = [...new Set(state.recent.map(convert))];
+        state.seen = new Map([...state.seen].map(([id, at]) => [convert(id), at]));
+        state.checks = new Map([...state.checks].map(([key, value]) => {
+            const at = key.indexOf('|') + 1;
+            return [key.slice(0, at) + convert(key.slice(at)), value];
+        }));
+        state.back.forEach((step) => { step.id = convert(step.id); });
+        state.caseId = state.caseId && convert(state.caseId);
+        writeList(FAV_KEY, state.favs);
+        writeList(RECENT_KEY, state.recent);
+        writeList(SEEN_KEY, [...state.seen]);
+        return renamed;
+    }
+
     /** Отмечает кейсы, текст которых изменился с прошлой загрузки. */
-    function markChanges(before, cases) {
+    function markChanges(before, cases, renamed = new Map()) {
         if (!before?.length) return;
         const old = new Map(before.map((c) => [c.id, c]));
         for (const c of cases) {
-            const was = old.get(c.id);
-            c.changedAt = was && was.text === c.text ? was.changedAt || 0 : Date.now();
+            const was = old.get(c.id) || old.get(renamed.get(c.id));
+            c.changedAt = was && was.text === c.text && was.title === c.title ? was.changedAt || 0 : Date.now();
             c.isNew = was ? Boolean(was.isNew && c.changedAt === was.changedAt) : true;
         }
     }
@@ -294,6 +336,8 @@
         try {
             const list = await api(`/rest/api/content/${ROOT_ID}/child/page?limit=100&expand=version`);
             const fresh = (list.results || []).map((p) => ({ id: String(p.id), title: p.title, version: p.version?.number || 0, when: p.version?.when || '' }));
+            // Без входа Confluence отвечает не ошибкой, а пустым списком: сохранённую копию им не затираем
+            if (!fresh.length) throw new Error('Confluence вернул пустой список. Войдите в Confluence и нажмите «Обновить»');
             const old = new Map(state.sections.map((s) => [s.id, s]));
             const toLoad = fresh.filter((f) => force || !old.get(f.id) || old.get(f.id).version !== f.version || !old.get(f.id).cases);
             let done = 0;
@@ -312,7 +356,8 @@
                     try {
                         const page = await api(`/rest/api/content/${f.id}?expand=body.view,version`);
                         const cases = kbParsePage(page.body?.view?.value || '', BASE, f.id);
-                        if (sec.version) markChanges(sec.cases, cases); // 0 — кэш прежнего формата, сравнивать не с чем
+                        const renamed = followRenamed(sec.cases, cases);
+                        if (sec.version) markChanges(sec.cases, cases, renamed); // 0 — кэш прежнего формата, сравнивать не с чем
                         sec.cases = cases;
                         sec.failed = false;
                         sec.version = page.version?.number || f.version;
@@ -337,7 +382,7 @@
         } catch (e) {
             console.warn('[KB] синхронизация:', e);
             setStatus('error', state.sections.length
-                ? `Нет связи с Confluence — показан сохранённый вариант (${e.message})`
+                ? `Показана сохранённая копия. ${e.message}`
                 : `Не удалось загрузить: ${e.message}. Проверьте VPN и вход в Confluence.`);
         } finally {
             state.loading = false;
@@ -971,11 +1016,34 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
             .catch(() => { img.src = src; img.classList.remove('kb-ld'); img.dataset.state = 'direct'; });
     }
 
+    /** Отметки шагов — свои у каждого чата. Текст кейса поменялся — отметки сбрасываем: шаги могли сдвинуться. */
+    let checksChat = '';
+    function currentChat() {
+        try { return getChatId() || ''; } catch { return ''; }
+    }
+    function doneSteps(c, create = false) {
+        checksChat = currentChat();
+        const key = `${checksChat}|${c.id}`;
+        let entry = state.checks.get(key);
+        if (entry && entry.html !== c.html) { state.checks.delete(key); entry = null; }
+        if (!entry && create) {
+            entry = { html: c.html, done: new Set() };
+            state.checks.set(key, entry);
+            if (state.checks.size > 200) state.checks.delete(state.checks.keys().next().value);
+        }
+        return entry?.done || new Set();
+    }
+    function paintSteps(c) {
+        const done = doneSteps(c);
+        dom.reader.querySelectorAll('li[data-step]').forEach((li) => li.classList.toggle('ok', done.has(+li.dataset.step)));
+        progress(c);
+    }
+
     function progress(c) {
         const box = dom.reader.querySelector('.kb-prog');
         if (!box) return;
         const total = c.steps;
-        const n = (state.checks.get(c.id) || new Set()).size;
+        const n = doneSteps(c).size;
         box.querySelector('.bar i').style.width = `${total ? Math.round((n / total) * 100) : 0}%`;
         box.querySelector('.kb-pn').textContent = n === total ? `Все шаги пройдены (${total})` : `Чеклист: ${n} из ${total}`;
         box.classList.toggle('done', n === total);
@@ -1002,6 +1070,18 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
         return box.textContent.replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     }
 
+    /** Готовый текст — в поле ответа расширения, ниже уже набранного. */
+    function toAnswer(text) {
+        const field = document.getElementById('inp');
+        const panel = document.getElementById('AF_helper');
+        if (!field || !panel) { toast('Панель шаблонов ещё не загрузилась'); return; }
+        window.afSyncDraft?.(); // чат могли сменить только что
+        field.value = field.value.trim() ? `${field.value.trimEnd()}\n\n${text}` : text;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        if (getComputedStyle(panel).display === 'none') document.getElementById('scriptBut')?.click();
+        toast(currentChat() ? '✓ Текст в поле ответа' : '✓ Текст в поле ответа. Чат не выбран');
+    }
+
     function renderToc(art) {
         const color = { warning: '#f87171', note: '#fbbf24', tip: '#4ade80', info: '#38bdf8' };
         const heads = [...art.querySelectorAll('h3,h4,.kb-callout-title')].filter((n) => n.textContent.trim() && !n.closest('details,table'));
@@ -1021,7 +1101,7 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
         const c = state.byId.get(state.caseId);
         if (!c) { renderWelcome(); return; }
         const top = dom.reader.scrollTop;
-        state.shownHtml = c.html;
+        state.shown = c.title + c.html;
         const sec = sectionOf(c);
         const fav = state.favs.includes(c.id);
         dom.reader.innerHTML = `<div class="kb-rh">
@@ -1039,7 +1119,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         art.appendChild(sanitize(c.html));
 
         // нумерованные списки верхнего уровня → чеклисты
-        const checked = state.checks.get(c.id) || new Set();
+        const checked = doneSteps(c);
         let idx = 0;
         art.querySelectorAll('ol').forEach((ol) => {
             if (ol.parentElement.closest('ol.kb-check')) return;
@@ -1070,7 +1150,12 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
             b.className = 'kb-tpl';
             b.dataset.act = 'copytpl';
             b.textContent = 'Копировать текст';
-            sum.append(b);
+            const answer = b.cloneNode();
+            answer.dataset.act = 'toanswer';
+            answer.textContent = 'В ответ';
+            answer.title = 'Вставить в поле ответа. Сам текст не отправится';
+            answer.style.marginLeft = '6px';
+            sum.append(b, answer);
         });
         // ссылки на разделы базы — открываем внутри окна
         const secIds = new Set(state.sections.map((s) => s.id));
@@ -1155,7 +1240,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         if (!state.caseId || !state.byId.has(state.caseId)) { state.caseId = null; renderWelcome(); }
         else if (!dom.reader.querySelector('#kb-art')) renderReader();
         // Открытый кейс обновился в Confluence — показываем новый текст на том же месте
-        else if (state.shownHtml !== state.byId.get(state.caseId).html) renderReader({ keepScroll: true });
+        else if (state.shown !== state.byId.get(state.caseId).title + state.byId.get(state.caseId).html) renderReader({ keepScroll: true });
     }
 
     // ───────── События ─────────
@@ -1180,9 +1265,8 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         if (act === 'fav' && c) return toggleFav(c.id);
         if (act === 'link' && c) return copy(caseUrl(c), 'Ссылка на кейс скопирована');
         if (act === 'reset' && c) {
-            state.checks.delete(c.id);
-            dom.reader.querySelectorAll('li.ok').forEach((li) => li.classList.remove('ok'));
-            return progress(c);
+            doneSteps(c, true).clear();
+            return paintSteps(c);
         }
         if (act === 'back') return goBack();
         if (act === 'hitnext') return stepHit(1);
@@ -1194,6 +1278,10 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         if (act === 'copytpl') {
             e.preventDefault(); // не раскрывать спойлер
             return copy(plainText(e.target.closest('details')), 'Текст скопирован');
+        }
+        if (act === 'toanswer') {
+            e.preventDefault();
+            return toAnswer(plainText(e.target.closest('details')));
         }
         if (act === 'copypre') {
             const code = e.target.closest('pre')?.querySelector('code');
@@ -1243,9 +1331,8 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         const li = e.target.closest('ol.kb-check > li');
         if (li && c && !e.target.closest('details > summary') && !window.getSelection()?.toString()) {
             const n = +li.dataset.step;
-            const set = state.checks.get(c.id) || new Set();
+            const set = doneSteps(c, true);
             if (set.has(n)) set.delete(n); else set.add(n);
-            state.checks.set(c.id, set);
             li.classList.toggle('ok', set.has(n));
             progress(c);
         }
@@ -1339,6 +1426,12 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         clearTimeout(sizeT);
         sizeT = setTimeout(() => writeList(SIZE_KEY, [parseInt(dom.root.style.width, 10), parseInt(dom.root.style.height, 10) || dom.root.offsetHeight]), 300);
     }).observe(dom.root);
+
+    // Открыли другой чат — показываем его отметки в том же кейсе
+    setInterval(() => {
+        const c = visible() && state.caseId && state.byId.get(state.caseId);
+        if (c?.steps && currentChat() !== checksChat) paintSteps(c);
+    }, 1000);
 
     let booted = false;
     async function boot() {

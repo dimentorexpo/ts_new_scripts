@@ -69,6 +69,15 @@ function crmIcon(name, size = 16) {
     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 }
 
+/** Системная ошибка связи с bg.js → понятный текст. */
+function crmBridgeError(message) {
+    if (/context invalidated/i.test(message)) return 'Расширение обновилось — перезагрузите страницу';
+    if (/establish connection|Receiving end|(port|channel) (is )?closed/i.test(message)) {
+        return 'Расширение не ответило. Повторите попытку, а если не поможет — перезагрузите страницу';
+    }
+    return message;
+}
+
 /**
  * Запрос через bg.js (обход CORS). Возвращает { text, status, url, redirected }:
  * url — итоговый адрес после перенаправлений.
@@ -81,7 +90,7 @@ function crmRequestFull(url, options = {}) {
                 { action: 'getFetchRequest', fetchURL: url, requestOptions: options },
                 (resp) => {
                     if (chrome.runtime.lastError) {
-                        reject(new Error(chrome.runtime.lastError.message));
+                        reject(new Error(crmBridgeError(chrome.runtime.lastError.message)));
                         return;
                     }
                     if (!resp || !resp.success) {
@@ -151,25 +160,35 @@ function crmSetBusy(button, busy) {
     button.classList.toggle('is-busy', !!busy);
 }
 
-/** Пауза. */
-function crmSleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /** ID пользователя из адреса /persons/<id>, если открыта карточка. */
 function crmPersonIdFromUrl() {
     const m = location.pathname.match(/\/persons\/(\d{3,12})/);
     return m ? m[1] : '';
 }
 
-/** Разрешить ввод только цифр. */
-function onlyNumbers(object) {
-    object.value = object.value.replace(/[^0-9]/g, '');
+/** Ссылка на пользователя (CRM, TRM, id.skyeng.ru) → его ID: иначе к номеру прилипла бы двойка из «crm2». */
+const crmLinksToIds = (text) => text.replace(/[^\s,;]*\/(?:persons|teacher|users)\/(\d+)[^\s,;]*/gi, ' $1 ');
+
+/** Меняем значение, только если оно другое: иначе курсор прыгал бы в конец поля. */
+function crmSetInput(input, value) {
+    if (input.value !== value) input.value = value;
 }
 
-/** Разрешить ввод только цифр и запятой. */
-function onlyNumbersAndComma(object) {
-    object.value = object.value.replace(/[^0-9,]/g, '');
+/** Поле для одного ID: только цифры. Можно вставить ссылку на пользователя; из нескольких ID остаётся первый. */
+function onlyNumbers(input) {
+    const text = crmLinksToIds(input.value).trim();
+    const grouped = /^\d{1,3}(?:\s\d{3})+$/.test(text); // «12 345 678» — одно число
+    const parts = text.match(/\d+/g) || [];
+    crmSetInput(input, grouped || parts.length < 2 ? parts.join('') : parts.find((x) => x.length > 3) || parts.join(''));
+}
+
+/** Поле для списка ID: цифры через запятую. Пробелы, переносы и точки с запятой считаем разделителями. */
+function onlyNumbersAndComma(input) {
+    crmSetInput(input, crmLinksToIds(input.value)
+        .replace(/[\s;,]+/g, ',')
+        .replace(/[^\d,]/g, '')
+        .replace(/,{2,}/g, ',')
+        .replace(/^,/, ''));
 }
 
 /** Добавить <option> в выпадающий список. */
@@ -199,8 +218,12 @@ function crmToast(message, type = 'info', opts = {}) {
         document.body.appendChild(container);
     }
 
-    // Не больше пяти уведомлений одновременно.
-    while (container.children.length >= 5) container.firstElementChild.remove();
+    // Не больше пяти уведомлений одновременно. Закреплённые (напоминания) не вытесняем: их закрывает оператор.
+    while (container.children.length >= 5) {
+        const oldest = container.querySelector('.crm-toast:not([data-sticky])');
+        if (!oldest) break;
+        oldest.remove();
+    }
 
     const icons = { success: crmIcon('check', 18), error: crmIcon('exclam', 18), warning: crmIcon('warning', 18), info: crmIcon('info', 18) };
     const titles = { success: 'Готово', error: 'Ошибка', warning: 'Внимание', info: 'Информация' };
@@ -208,6 +231,7 @@ function crmToast(message, type = 'info', opts = {}) {
 
     const toast = document.createElement('div');
     toast.className = `crm-toast ${type}`;
+    if (opts.sticky) toast.dataset.sticky = '1';
     toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
     toast.innerHTML = `
         <div class="crm-toast-icon">${icons[type] || icons.info}</div>
@@ -490,10 +514,22 @@ function crmAskDepartment() {
  *  ОКНА
  * ============================================================ */
 
-let crmTopZ = 9950;
+// Слои окон: выше базового из styles.css (9950), но ниже меню (#idmymenucrm, 9990).
+const CRM_WIN_Z_BASE = 9950;
+const CRM_WIN_Z_MAX = 9989;
+let crmTopZ = CRM_WIN_Z_BASE;
 
 /** Поднимает окно поверх остальных окон расширения. */
 function crmBringToFront(win) {
+    if (win.style.zIndex === String(crmTopZ)) return; // уже верхнее
+    if (crmTopZ >= CRM_WIN_Z_MAX) {
+        // Слои кончились — нумеруем окна заново, порядок сохраняем.
+        crmTopZ = CRM_WIN_Z_BASE;
+        [...document.querySelectorAll('.showedwindows, .crm-win-layer')] // .crm-win-layer — окно шаблонов
+            .filter((w) => w !== win && w.style.zIndex)
+            .sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex))
+            .forEach((w) => { crmTopZ += 1; w.style.zIndex = String(crmTopZ); });
+    }
     crmTopZ += 1;
     win.style.zIndex = String(crmTopZ);
 }
@@ -751,7 +787,6 @@ const CRM_MENU_ITEMS = [
     ['smartroomformCRM', '🦐', 'Smartroom: пожелания', 'Отправить пожелание или негатив в документ Smartroom'],
     'Работа',
     ['butdiagtoolsCRM', '🧰', 'Ссылки и инструменты', 'Быстрые ссылки и переходы по ID'],
-    ['btnOperStatus', '🎧', 'Статусы операторов', 'Кто свободен, на линии, в DND'],
     ['btnAlarmclock', '🔕', 'Напоминания', 'Напоминания на время, разовые и ежедневные'],
     ['btnSettingsApp', '⚙️', 'Настройки', 'Звук, автовзятие, тестовые аккаунты, резервная копия']
 ];
@@ -780,7 +815,21 @@ document.body.append(menubarcrm);
 const upmenubtn = document.createElement('button');
 upmenubtn.type = 'button';
 upmenubtn.id = 'MenubarCRM';
-upmenubtn.innerHTML = `${crmIcon('grid', 15)}<span>Меню</span>`;
+upmenubtn.innerHTML = `
+    <svg class="crm-mb-ico" width="19" height="19" viewBox="0 0 24 24" stroke="#fff" stroke-width="1.5" aria-hidden="true" focusable="false">
+        <defs>
+            <linearGradient id="crmMbA" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#6d8dff"/><stop offset="1" stop-color="#2b50e0"/></linearGradient>
+            <linearGradient id="crmMbB" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#6be8a4"/><stop offset="1" stop-color="#1fb268"/></linearGradient>
+            <linearGradient id="crmMbC" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffd767"/><stop offset="1" stop-color="#ff9d1c"/></linearGradient>
+            <linearGradient id="crmMbD" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ff9ccb"/><stop offset="1" stop-color="#f0448f"/></linearGradient>
+        </defs>
+        <rect class="crm-mb-a" x="2.5" y="2.5" width="8.5" height="8.5" rx="2.6" fill="url(#crmMbA)"/>
+        <rect class="crm-mb-b" x="13" y="2.5" width="8.5" height="8.5" rx="2.6" fill="url(#crmMbB)"/>
+        <rect class="crm-mb-c" x="2.5" y="13" width="8.5" height="8.5" rx="2.6" fill="url(#crmMbC)"/>
+        <rect class="crm-mb-d" x="13" y="13" width="8.5" height="8.5" rx="4.25" fill="url(#crmMbD)"/>
+    </svg>
+    <span>Меню</span>
+    <svg class="crm-mb-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>`;
 upmenubtn.title = 'Модули CRMHelper';
 upmenubtn.setAttribute('aria-haspopup', 'menu');
 upmenubtn.setAttribute('aria-expanded', 'false');
@@ -919,6 +968,18 @@ const SCREENSHOT_HOSTS = new Set([
     'skr.sh'
 ]);
 
+/** Хранилища картинок мессенджеров и файлообменников: подходит и сам домен, и любой его поддомен. */
+const SCREENSHOT_DOMAINS = [
+    'telesco.pe', 'cdn-telegram.org', 'telegram-cdn.org',  // Telegram
+    'whatsapp.net',                                        // WhatsApp
+    'oneme.ru', 'max.ru', 'okcdn.ru', 'mycdn.me',          // MAX и Одноклассники
+    'userapi.com',                                         // ВКонтакте
+    'i.ibb.co', 'i.postimg.cc'
+];
+const IMAGE_PATH_RE = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+
+const crmIsScreenshotDomain = (host) => SCREENSHOT_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+
 /** Строка «Комментарий» в карточке задачи (crm-row). */
 function crmFindCommentRow() {
     for (const row of document.getElementsByTagName('crm-row')) {
@@ -927,21 +988,51 @@ function crmFindCommentRow() {
     return null;
 }
 
+/** Заменяет ссылку на картинку превью. Не загрузилась (по ссылке страница, файл удалён) — возвращает исходную ссылку. */
+function crmShowPreview(a, hideReferrer) {
+    const link = document.createElement('a');
+    link.className = 'crm-screenshot-link';  // триггер для ImageViewer.js
+    link.href = a.href;
+
+    const img = document.createElement('img');
+    img.alt = 'Скриншот';
+    img.loading = 'lazy';
+    if (hideReferrer) img.referrerPolicy = 'no-referrer'; // чужому сайту не сообщаем адрес страницы CRM
+    img.onerror = () => {
+        a.dataset.crmNoPreview = '1';
+        link.replaceWith(a);
+    };
+    img.src = a.href;
+    link.append(img);
+    a.replaceWith(link);
+}
+
+/**
+ * Превью картинок в комментарии задачи. Знакомые хранилища показываем сразу. Картинку с незнакомого сайта —
+ * по кнопке: сама загрузка сообщила бы этому сайту IP оператора.
+ */
 function screenshotsCRM() {
     const row = crmFindCommentRow();
     if (!row) return;
-    for (const a of row.querySelectorAll('a:not(.crm-screenshot-link)')) {
-        if (!SCREENSHOT_HOSTS.has(a.host)) continue;
-        const img = document.createElement('img');
-        img.src = a.href;
-        img.alt = 'Скриншот';
-        img.loading = 'lazy';
+    for (const a of row.querySelectorAll('a:not(.crm-screenshot-link):not([data-crm-no-preview])')) {
+        if (SCREENSHOT_HOSTS.has(a.host)) { crmShowPreview(a, false); continue; }
+        if (!/^https?:$/.test(a.protocol)) continue;
+        if (crmIsScreenshotDomain(a.hostname)) { crmShowPreview(a, true); continue; }
+        if (!IMAGE_PATH_RE.test(a.pathname)) continue;
 
-        const link = document.createElement('a');
-        link.className = 'crm-screenshot-link';  // триггер для ImageViewer.js
-        link.href = a.href;
-        link.append(img);
-        a.replaceWith(link);
+        a.dataset.crmNoPreview = '1'; // кнопку добавляем один раз
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'crm-screenshot-ask';
+        btn.textContent = 'Показать картинку';
+        btn.title = `Загрузить с сайта ${a.hostname}`;
+        btn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            btn.remove();
+            crmShowPreview(a, true);
+        };
+        a.after(btn);
     }
 }
 
@@ -969,7 +1060,7 @@ function crmSoundUrl() {
 }
 
 let soundintervalsetCRM = null;    // true — разовый звук проигран; число — id интервала повтора
-let audioCRM = new Audio(crmSoundUrl());
+let audioCRM = CRM_IS_CRM ? new Audio(crmSoundUrl()) : new Audio(); // на TroubleShooter звук не нужен и недоступен
 audioCRM.volume = Math.min(1, Math.max(0, parseFloat(localStorage.getItem('audioCRMvol') ?? '1') || 0));
 
 /** Меняет источник звука, сохраняя громкость. */
@@ -980,14 +1071,41 @@ function crmSetSound(url) {
     audioCRM.volume = volume;
 }
 
-/** Проиграть звук; блокировку автоплея браузером просто пишем в консоль. */
+let crmSoundBlockedShown = false;
+let crmSoundBrokenShown = false;
+
+/** Chrome не даёт звук, пока на странице не было клика. Предупреждаем один раз; первый же клик убирает сообщение. */
+function crmWarnSoundBlocked() {
+    if (crmSoundBlockedShown) return;
+    crmSoundBlockedShown = true;
+    const toast = crmToast('Кликните в любом месте страницы, иначе Chrome не даст проиграть сигнал.', 'warning',
+        { title: 'Звук заблокирован браузером', sticky: true });
+    document.addEventListener('pointerdown', () => toast.remove(), { once: true, capture: true });
+}
+
+/** Проиграть звук. Свой звук не загрузился — играем стандартный. */
 function crmPlaySound() {
+    const player = audioCRM;
+    const onError = (e) => {
+        if (e.name === 'AbortError') return; // остановили или сменили звук
+        console.warn('[CRMHelper] звук не воспроизведён:', e.name);
+        if (e.name === 'NotAllowedError') { crmWarnSoundBlocked(); return; }
+        if (player.src === CRM_DEFAULT_SOUND) return;
+
+        if (!crmSoundBrokenShown) {
+            crmSoundBrokenShown = true;
+            crmToast('Играет стандартный. Проверьте ссылку на звук в «Настройках».', 'warning',
+                { title: 'Выбранный звук не загрузился', duration: 10000 });
+        }
+        const spare = new Audio(CRM_DEFAULT_SOUND);
+        spare.volume = player.volume;
+        spare.play().catch((err) => { if (err.name === 'NotAllowedError') crmWarnSoundBlocked(); });
+    };
     try {
-        audioCRM.currentTime = 0;
-        const p = audioCRM.play();
-        if (p && p.catch) p.catch((e) => console.log('[CRMHelper] звук не воспроизведён:', e.name));
+        player.currentTime = 0;
+        player.play().catch(onError);
     } catch (e) {
-        console.log('[CRMHelper] звук не воспроизведён:', e);
+        onError(e);
     }
 }
 
@@ -1018,7 +1136,23 @@ function checkforsoundplay() {
     }
 }
 
-if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
+/** Проверки, которые запускает изменение кнопок на странице; SkyAuto добавляет сюда свою. */
+const crmButtonWatchers = new Set([checkforsoundplay]);
+
+if (CRM_IS_CRM) {
+    setInterval(checkforsoundplay, 1000);
+
+    // В фоновой вкладке Chrome со временем запускает таймеры раз в минуту, а MutationObserver не замедляет.
+    // Поэтому там дополнительно реагируем на само появление или включение кнопки.
+    const hasButton = (node) => node.nodeType === 1 && (node.matches('button') || !!node.querySelector('button'));
+    new MutationObserver((mutations) => {
+        if (!document.hidden || !location.pathname.includes('/customer-support/start')) return;
+        const changed = mutations.some((m) => (m.type === 'attributes'
+            ? m.target.matches('button')
+            : [...m.addedNodes, ...m.removedNodes].some(hasButton)));
+        if (changed) crmButtonWatchers.forEach((check) => check());
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'class'] });
+}
 
 /* ============================================================
  *  4. СТАТУС ПОЛЬЗОВАТЕЛЯ НА /persons/:id
@@ -1039,7 +1173,18 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
         return m ? m[1].trim() : null;
     }
 
-    function renderBadge(status, sid, tone) {
+    /** Повторить запрос (клик по бейджу с ошибкой). */
+    function retry(e) {
+        if (!e.currentTarget.dataset.retry || isLoading) return;
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        lastProcessedId = null;
+        checkAndFetch();
+    }
+
+    /** failHint — пояснение к ошибке; если оно есть, клик по бейджу повторяет запрос. */
+    function renderBadge(status, sid, tone, failHint = '') {
         const field = document.querySelector('[data-qa="person-id-field"]');
         if (!field) return;
         const container = field.closest('.data-container') || field.parentElement;
@@ -1048,7 +1193,8 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
         if (!badge) {
             badge = document.createElement('div');
             badge.id = 'isUserBlocked';
-            badge.title = 'Статус учётной записи в id.skyeng.ru';
+            badge.addEventListener('click', retry);
+            badge.addEventListener('keydown', retry);
             const badges = container.querySelector('.badges');
             if (badges) container.insertBefore(badge, badges);
             else container.appendChild(badge);
@@ -1061,6 +1207,17 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
         }
 
         badge.textContent = status || 'неизвестно';
+        badge.title = failHint ? `${failHint}\nНажмите, чтобы повторить` : 'Статус учётной записи в id.skyeng.ru';
+        badge.style.cursor = failHint ? 'pointer' : '';
+        if (failHint) {
+            badge.dataset.retry = '1';
+            badge.setAttribute('role', 'button');
+            badge.tabIndex = 0;
+        } else {
+            delete badge.dataset.retry;
+            badge.removeAttribute('role');
+            badge.removeAttribute('tabindex');
+        }
         badge.dataset.pid = sid;
         badge.dataset.tone = tone ||
             (status === 'активный' ? 'ok' : status === 'временно отключен' ? 'bad' : 'muted');
@@ -1083,16 +1240,22 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
         isLoading = true;
         renderBadge('Загрузка…', sid, 'info');
         try {
-            const html = await crmRequest(`https://id.skyeng.ru/admin/users/${encodeURIComponent(sid)}`, {
+            const res = await crmRequestFull(`https://id.skyeng.ru/admin/users/${encodeURIComponent(sid)}`, {
                 method: 'GET',
                 headers: { accept: 'text/html,application/xhtml+xml' },
                 credentials: 'include'
             });
             if (crmPersonIdFromUrl() !== sid) return; // пока шёл запрос, открыли другого пользователя
-            const status = parseStatus(html);
-            renderBadge(status || 'статус не найден', sid);
+            const status = parseStatus(res.text);
+            // Вход проверяем, только если статуса нет: поле пароля бывает и на странице самого пользователя.
+            if (status) renderBadge(status, sid);
+            else if (crmIsLoginPage(res)) renderBadge('войдите в id.skyeng.ru', sid, 'muted', 'id.skyeng.ru просит войти в аккаунт');
+            else renderBadge('статус не найден', sid, 'muted', 'На странице пользователя нет поля «Статус»');
         } catch (e) {
-            if (crmPersonIdFromUrl() === sid) renderBadge('нет доступа к id.skyeng.ru', sid, 'muted');
+            if (crmPersonIdFromUrl() === sid) {
+                const text = { 401: 'войдите в id.skyeng.ru', 403: 'нет доступа к id.skyeng.ru' }[e.status] || 'статус не загружен';
+                renderBadge(text, sid, 'muted', e.message);
+            }
             console.warn('[UserBlock]', e.message);
         } finally {
             isLoading = false;
@@ -1118,7 +1281,7 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
     const COOLDOWN_MS = 20000;                 // пауза после клика / возврата на страницу
     const LAST_CLICK_KEY = 'skyauto_last';     // общее для вкладок: { at, tab }
     const ENABLED_KEY = 'skyauto_enabled';
-    const CONSENT_KEY = 'skyauto_consent';     // автовзятие включают осознанно (с версии 2.1.0)
+    const CONSENT_KEY = 'skyauto_consent';     // автовзятие включают осознанно
     const UI_POS_KEY = 'skyauto_ui_pos';
     const ALL_STATUSES = ['В работе', 'Оффлайн', 'Перерыв/обед', 'Тренинг', 'Встреча', 'Работа с выгрузкой', 'Работа в другом отделе'];
 
@@ -1139,13 +1302,39 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
         }
     }
 
-    const TAB_ID = (() => {
-        const saved = sessionStorage.getItem('skyauto_tab');
-        if (saved) return saved;
+    const newTabId = () => {
         const id = Math.random().toString(36).slice(2);
         sessionStorage.setItem('skyauto_tab', id);
         return id;
-    })();
+    };
+    let tabId = sessionStorage.getItem('skyauto_tab') || newTabId();
+
+    /* Пока вкладка открыта, она держит блокировку со своим id: по ней другие вкладки видят, что она жива. */
+    const TAB_LOCK = 'crmhelper-skyauto-tab:';
+    const TAB_GONE_MS = 10000; // дольше обычной перезагрузки страницы
+
+    function holdTabLock() {
+        if (!navigator.locks) return;
+        navigator.locks.request(TAB_LOCK + tabId, { ifAvailable: true }, (lock) => {
+            if (lock) return new Promise(() => {}); // держим до закрытия вкладки
+            tabId = newTabId(); // вкладку продублировали вместе с sessionStorage — берём свой id
+            holdTabLock();
+        }).catch((e) => console.warn('[SkyAuto] блокировка вкладки:', e));
+    }
+    holdTabLock();
+
+    let missingTab = { id: null, since: 0 }; // вкладка, которой не видно, и с какого момента
+
+    /** Закрыта ли вкладка id. Ответ — по прошлым проверкам, новая идёт в фоне. */
+    function isTabGone(id) {
+        if (navigator.locks) {
+            navigator.locks.query().then(({ held }) => {
+                if (held.some((l) => l.name === TAB_LOCK + id)) missingTab = { id: null, since: 0 };
+                else if (missingTab.id !== id) missingTab = { id, since: Date.now() };
+            }).catch(() => { /* не узнали — считаем открытой */ });
+        }
+        return missingTab.id === id && Date.now() - missingTab.since >= TAB_GONE_MS;
+    }
 
     const isEnabled = () => localStorage.getItem(ENABLED_KEY) === '1';
 
@@ -1264,7 +1453,7 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
         taking = true;
         const click = () => {
             if (Date.now() - readLast().at < COOLDOWN_MS || !isEnabled() || !btn.isConnected || isDisabled(btn)) return;
-            localStorage.setItem(LAST_CLICK_KEY, JSON.stringify({ at: Date.now(), tab: TAB_ID }));
+            localStorage.setItem(LAST_CLICK_KEY, JSON.stringify({ at: Date.now(), tab: tabId }));
             lastClickedBtn = btn;
             wasDisabled = false;
             updateStatus('Беру задачу', 'ok', 'Нажата «Взять новую задачу»');
@@ -1326,8 +1515,8 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
             return;
         }
 
-        // Прошлую задачу взяла другая вкладка: оператор, скорее всего, работает там.
-        if (last.tab && last.tab !== TAB_ID && document.hidden) {
+        // Прошлую задачу взяла другая вкладка, и она ещё открыта: оператор, скорее всего, работает там.
+        if (last.tab && last.tab !== tabId && document.hidden && !isTabGone(last.tab)) {
             updateStatus('Пауза', 'warn', 'Задачи берёт другая вкладка');
             return;
         }
@@ -1345,4 +1534,5 @@ if (CRM_IS_CRM) setInterval(checkforsoundplay, 1000);
 
     tick();
     setInterval(tick, 1000);
+    crmButtonWatchers.add(tick);
 })();

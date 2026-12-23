@@ -3203,7 +3203,6 @@ async function init_settings() {
                     <div class="set-row">
                         <span class="set-label" title="Через сколько секунд повторять звук уведомления">Повтор, сек</span>
                         <input class="set-input set-num" id="soundplayinterval" type="number" min="1">
-                        <button class="set-btn set-icon" id="setsoundplayinterval" title="Сохранить интервал">${cxIcon('save')}</button>
                     </div>
 
                     <div class="set-row">
@@ -3393,6 +3392,7 @@ async function init_settings() {
                     <button class="set-btn" id="savesettingstofile" title="Сохранить все настройки в файл">${cxIcon('export')} В файл</button>
                     <label class="set-btn" for="fileinput" title="Загрузить настройки из файла">${cxIcon('import')} Из файла</label>
                     <input type="file" id="fileinput" style="display:none;">
+                    <button class="set-btn" id="resetsettings" title="Вернуть стандартные цвета, звук, масштаб и переключатели">${cxIcon('refresh')} Сбросить</button>
                     <button class="set-btn" id="chmaf_copy_diag_btn" title="Скопировать диагностический отчёт для поддержки">${cxIcon('help')} Диагностика</button>
                 </div>
             </div>
@@ -3510,7 +3510,6 @@ async function init_settings() {
             Settings.set(key, val);
             cb?.(val);
         };
-        cb?.(el.checked ? 1 : 0);
     };
 
     const bindInput = (id, key) => {
@@ -3551,7 +3550,14 @@ async function init_settings() {
         bindInput('responstimepicker', 'responschatcolor');
         bindInput('test_std', 'test_stud');
         bindInput('test_teach', 'test_teach');
-        bindInput('soundplayinterval', 'splinter');
+        const repeat = document.getElementById('soundplayinterval');
+        const seconds = (value) => { const n = parseInt(value, 10); return n >= 1 ? n : DEFAULTS.splinter; };
+        repeat.value = seconds(Settings.get('splinter'));
+        repeat.onchange = () => {
+            repeat.value = seconds(repeat.value);
+            Settings.set('splinter', repeat.value);
+        };
+        if (ui.soundList.length < 3) loadSounds(); else syncSoundList();
 
         bindToggle('hideInnerTaskCreate', 'hideTaskWindow');
         bindToggle('showquicktags', 'showquicktags');
@@ -3565,7 +3571,7 @@ async function init_settings() {
             let cur = localStorage.getItem(id);
             if (!cur && id === 'afSthModeTP' && localStorage.getItem('afStudentHelperTP') === '1') cur = 'full';
             el.value = cur || def;
-            el.addEventListener('change', () => localStorage.setItem(id, el.value));
+            el.onchange = () => localStorage.setItem(id, el.value);
         });
         try { localStorage.removeItem('afStudentHelperDebugMode'); } catch { /* ignore */ } // отладочный режим панели убран
 
@@ -3574,6 +3580,7 @@ async function init_settings() {
         // Страницы CRM не видят localStorage AutoFAQ, для них — chrome.storage
         const shareCrmIcons = () => { try { chrome.storage.local.set({ chmafCrmEmoji: Settings.get('newIconsCrm') == 0 }); } catch { /* расширение обновили, вкладку — нет */ } };
         iconKeys.forEach((key) => bindToggle(key, key, key === 'newIconsCrm' ? shareCrmIcons : iconsChanged));
+        shareCrmIcons();
         ui.win.querySelectorAll('[data-icons-all]').forEach((button) => {
             button.onclick = () => {
                 iconKeys.forEach((key) => {
@@ -3587,21 +3594,25 @@ async function init_settings() {
         bindToggle('chmafUnifiedUi', 'chmafUnifiedUi', () => window.applyUnifiedUi?.());
 
         // Новогоднее оформление: любое изменение сразу применяется (NewYear.js слушает chmaf:ny-mode)
-        const nyChanged = () => {
+        const lockNyParts = () => {
             const off = Settings.get('nyMaster') != 1;
             document.querySelectorAll('#nyParts input, #nyAuto').forEach((el) => { el.disabled = off; });
+        };
+        const nyChanged = () => {
+            lockNyParts();
             window.dispatchEvent(new CustomEvent('chmaf:ny-mode'));
         };
         ['nyMaster', 'nyAuto', 'nyGarland', 'nyOps', 'nyWin', 'nyMenu', 'nyPanel', 'nySet', 'nySnow', 'nyCount', 'nySanta', 'nySnowman', 'nyFight', 'nyTab'].forEach((k) => bindToggle(k, k, nyChanged));
+        lockNyParts();
 
         // Просмотр сразу: ждать битву по расписанию — до получаса
-        document.getElementById('nyShowSanta')?.addEventListener('click', () => window.chmafNY?.santa());
-        document.getElementById('nyShowSnowman')?.addEventListener('click', () => window.chmafNY?.snowman());
-        document.getElementById('nyShowFight')?.addEventListener('click', () => {
+        document.getElementById('nyShowSanta').onclick = () => window.chmafNY?.santa();
+        document.getElementById('nyShowSnowman').onclick = () => window.chmafNY?.snowman();
+        document.getElementById('nyShowFight').onclick = () => {
             if (window.chmafNY?.snowballFight() === false && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
                 window.showCustomAlert?.('В системе включено «уменьшить движение», поэтому анимации отключены', 'info');
             }
-        });
+        };
 
         bindToggle('hidelpmwindow', 'disablelpmwindow', (v) => {
             const lpm = document.getElementById('TestUsers');
@@ -3778,19 +3789,35 @@ async function init_settings() {
         flashSaved('sound_save');
     };
 
-    if (ui.soundList.length < 3) {
-        try {
-            const resp = await fetch('https://script.google.com/macros/s/AKfycbyD1l-oLcE-BBmyN1QmcHKoi0rwVfCwWjE6cfTqw6Y9QQGAju-9inKbwSOfHCI6qBEjtg/exec');
-            const data = await resp.json();
-            data.result.forEach(s => {
-                if (s[0]) {
-                    const opt = new Option(s[0], s[1]);
-                    ui.soundList.add(opt);
-                    if (s[1] === Settings.get('sound_str')) opt.selected = true;
-                }
-            });
-        } catch (e) { console.error('Failed to load sounds', e); }
+    /** Что выбрано сейчас: звук из списка или свой, с адресом. */
+    function syncSoundList() {
+        const current = Settings.get('sound_str');
+        const option = [...ui.soundList.options].find((item) => !item.disabled && item.value === current);
+        const custom = !option && current !== DEFAULTS.sound_str;
+        if (option) option.selected = true;
+        else ui.soundList.value = custom ? 'othersound' : ui.soundList.options[0].value;
+        document.getElementById('custom_sound_row').style.display = custom ? 'flex' : 'none';
+        if (custom) document.getElementById('sound_adr').value = current;
     }
+
+    // Список звуков грузится сам по себе: раньше, пока Google не ответил, не работали остальные кнопки окна
+    let soundsLoading = false;
+    async function loadSounds() {
+        if (soundsLoading) return;
+        soundsLoading = true;
+        try {
+            const resp = await fetch('https://script.google.com/macros/s/AKfycbyD1l-oLcE-BBmyN1QmcHKoi0rwVfCwWjE6cfTqw6Y9QQGAju-9inKbwSOfHCI6qBEjtg/exec',
+                { signal: AbortSignal.timeout(20_000) });
+            const data = await resp.json();
+            data.result.forEach((sound) => { if (sound[0]) ui.soundList.add(new Option(sound[0], sound[1])); });
+        } catch (e) {
+            console.error('Failed to load sounds', e); // повторим, когда откроют настройки
+        } finally {
+            soundsLoading = false;
+            syncSoundList();
+        }
+    }
+    loadSounds();
 
     // --- Save IDs ---
     document.getElementById('setteststd').onclick = () => {
@@ -3829,10 +3856,16 @@ async function init_settings() {
     // Отправленный коллеге файл давал доступ к CRM от имени автора, а импорт
     // чужого файла подменял токен и ID расширения у получателя.
     const BACKUP_META_KEY = '__chmafExport';
+    // Рабочие данные, а не настройки: черновики задач о клиентах, таймеры автоответов, отметки о компенсациях, «кто я», кэши
+    const WORK_DATA_KEYS = new Set([
+        'AF_taskDrafts', 'AF_smartroomDrafts', 'AF_autoRespondTimers', 'chmafCompSent', 'chmafManualStatusAt',
+        'qg5_myOperator', 'mms_cache_v1', 'mms_direct_broken', 'mms_direct_broken_at'
+    ]);
     const isPrivateBackupKey = (key) =>
         key === 'token_global' ||
         key === 'ext_id' ||
         key === 'ipGeoKey' || key === 'ipHistory' || // ключ сервиса и IP клиентов
+        WORK_DATA_KEYS.has(key) ||
         key === BACKUP_META_KEY ||
         /token|csrf|session|auth|jwt|passw|secret|cookie/i.test(key) ||
         /^(persist:|SMART_TABLE\.|messageContent\.)/.test(key);
@@ -3877,7 +3910,7 @@ async function init_settings() {
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
 
         if (skipped) console.info(`[ChMAF] Экспорт: пропущено служебных/секретных ключей — ${skipped}`);
-        createAndShowButton?.('💾 Настройки сохранены (токены и служебные данные не включены)', 'message');
+        createAndShowButton?.('💾 Настройки сохранены (токены, черновики и служебные данные не включены)', 'message');
     };
 
     const fileInput = document.getElementById('fileinput');
@@ -3946,6 +3979,30 @@ async function init_settings() {
         };
         reader.onerror = () => createAndShowButton?.('Не удалось прочитать файл', 'error');
         reader.readAsText(file);
+    };
+
+    // --- Сброс ---
+    document.getElementById('resetsettings').onclick = async () => {
+        const ok = await chmafDialog.confirm({
+            title: 'Сбросить настройки?',
+            message: 'Цвета, звук, масштаб и переключатели станут стандартными, страница перезагрузится.\n\n' +
+                'Отдел, тестовые ID, шаблоны, избранное и черновики останутся.',
+            okText: 'Сбросить',
+            danger: true,
+            modal: true
+        });
+        if (!ok) return;
+
+        for (const [key, value] of Object.entries(DEFAULTS)) {
+            if (!['test_stud', 'test_teach'].includes(key)) Settings.set(key, value);
+        }
+        ['afSthModeTP', 'afSthModeOther', 'afSthTheme', 'afStudentHelperTP'].forEach((key) => localStorage.removeItem(key));
+        try {
+            await chrome.storage.local.set({ tsDarkTheme: true, chmafCrmEmoji: false });
+        } catch (e) {
+            console.warn('[ChMAF] Сброс: chrome.storage недоступен', e);
+        }
+        location.reload();
     };
 
     // --- Диагностика для поддержки ---

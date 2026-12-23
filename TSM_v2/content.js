@@ -103,6 +103,53 @@ function tsmPlural(count, one, few, many) {
     return n1 >= 2 && n1 <= 4 ? few : many;
 }
 
+/* Один ID из поля ввода. «9 000 123» и «ID: 9000123» собираются в одно число, а список из нескольких
+   ID не склеивается: возвращается several. Длиннее 10 цифр — тоже список: поле ввода само убирает
+   переносы строк, и вставленный столбик ID превращается в одно длинное число */
+function parseSingleId(raw) {
+    const text = String(raw ?? "");
+    const groups = text.match(/\d+/g) || [];
+    const id = groups.join("");
+    const several = id.length > 10 || /\d\s*[,;\n]\s*\d/.test(text) || groups.filter((g) => g.length >= 5).length > 1;
+    return { id, several };
+}
+
+/* ---------- Собственные запросы TSM ---------- */
+
+/* Монитор ошибок не должен выдавать запросы самого TSM за ошибки сайта. Обёртка только запоминает
+   адрес на время запроса, сам запрос не меняется. Работает лишь в изолированном мире расширения:
+   fetch страницы не затрагивается */
+const tsmOwnRequests = new Map();
+const tsmNativeFetch = window.fetch.bind(window);
+const tsmRequestKey = (method, url) => `${String(method || "GET").toUpperCase()} ${url}`;
+
+function tsmReleaseOwnRequest(key) {
+    const left = (tsmOwnRequests.get(key) || 0) - 1;
+    if (left > 0) tsmOwnRequests.set(key, left);
+    else tsmOwnRequests.delete(key);
+}
+
+window.fetch = (input, options) => {
+    let key = "";
+    try {
+        const url = new URL(input?.url || input, location.href);
+        url.hash = "";
+        key = tsmRequestKey(options?.method || input?.method, url.href);
+        tsmOwnRequests.set(key, (tsmOwnRequests.get(key) || 0) + 1);
+    } catch { /* странный адрес — просто не помечаем */ }
+    const promise = tsmNativeFetch(input, options);
+    /* Сообщение об ошибке от фонового скрипта может прийти чуть позже ответа */
+    const release = () => { if (key) setTimeout(tsmReleaseOwnRequest, 5000, key); };
+    promise.then(release, release);
+    return promise;
+};
+
+/* OPTIONS — предварительная проверка браузера перед запросом TSM на тот же адрес */
+function isTsmOwnRequest(method, url) {
+    if (method !== "OPTIONS") return tsmOwnRequests.has(tsmRequestKey(method, url));
+    return [...tsmOwnRequests.keys()].some((key) => key.slice(key.indexOf(" ") + 1) === url);
+}
+
 /* ---------- Иконки ---------- */
 
 /* Цветной двухтоновый SVG-набор (24×24). У каждой иконки своя тема: основной цвет
@@ -713,6 +760,17 @@ function createTSMWindow(id, topKey, leftKey, content) {
     windowElement.innerHTML = content;
     tsmShadowRoot.append(windowElement);
 
+    /* Данные загрузились, и окно выросло — поднимаем его, чтобы низ не ушёл за край экрана */
+    let lastHeight = 0;
+    new ResizeObserver(() => {
+        const height = windowElement.offsetHeight;
+        const grew = height > lastHeight;
+        lastHeight = height;
+        if (!grew || windowElement.classList.contains("tsm-dragging")) return;
+        const maxTop = Math.max(8, window.innerHeight - height - 8);
+        if (windowElement.offsetTop > maxTop) windowElement.style.top = `${maxTop}px`;
+    }).observe(windowElement);
+
     /* При каждом показе — поверх остальных окон TSM и в пределах экрана.
        Реагируем только на переход «скрыто → видно», иначе собственные правки style
        (z-index, left/top) зациклили бы наблюдатель. */
@@ -874,6 +932,10 @@ function logRequest(details) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     switch (message.action || message.message) {
+        case "isOwnRequest":
+            sendResponse({ own: isTsmOwnRequest(message.method, message.url) });
+            break;
+
         case "logRequest":
             logRequest(message.details);
             /* Монитор ошибок (Modules/errormonitor.js) подключён не на всех страницах */
@@ -1025,35 +1087,44 @@ function detectSelectionType(text) {
 }
 
 let lastSentSelectionType = null;
+/* Документ, где выделяли последним: сама страница или фрейм AutoFAQ */
+let tsmSelectionDoc = document;
 const tsmWatchedDocs = new WeakSet();
+
+/* Пункты контекстного меню общие для всех вкладок браузера. Пока пользователь был в другой вкладке,
+   она могла их переключить, поэтому при возврате (force) тип выделения отправляется заново */
+function reportSelection(doc, force = false) {
+    let selectedText = "";
+    try { selectedText = doc.getSelection()?.toString().trim() || ""; } catch { /* фрейм уже закрыт */ }
+    const type = selectedText ? detectSelectionType(selectedText) : null;
+    if (!force && type === lastSentSelectionType) return;
+    lastSentSelectionType = type;
+    try {
+        chrome.runtime.sendMessage({ type: type || "OTHER_SELECTION" });
+    } catch {
+        /* контекст расширения перезагружен — страницу нужно обновить */
+    }
+}
 
 function setSelectionListener(doc) {
     if (!doc || tsmWatchedDocs.has(doc)) return;
     tsmWatchedDocs.add(doc);
     doc.addEventListener("selectionchange", () => {
-        const selectedText = doc.getSelection()?.toString().trim();
-        if (!selectedText) {
-            if (lastSentSelectionType !== null) {
-                lastSentSelectionType = null;
-                try {
-                    chrome.runtime.sendMessage({ type: "OTHER_SELECTION" });
-                } catch {
-                    /* контекст расширения перезагружен — страницу нужно обновить */
-                }
-            }
-            return;
-        }
-        const type = detectSelectionType(selectedText);
-        if (type !== lastSentSelectionType) {
-            lastSentSelectionType = type;
-            try {
-                chrome.runtime.sendMessage({ type });
-            } catch {
-                /* контекст расширения перезагружен — страницу нужно обновить */
-            }
-        }
+        tsmSelectionDoc = doc;
+        reportSelection(doc);
     });
+    /* Правая кнопка — последний момент перед показом меню */
+    doc.addEventListener("mousedown", (event) => {
+        if (event.button !== 2) return;
+        tsmSelectionDoc = doc;
+        reportSelection(doc, true);
+    }, true);
 }
+
+window.addEventListener("focus", () => reportSelection(tsmSelectionDoc, true));
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") reportSelection(tsmSelectionDoc, true);
+});
 
 setSelectionListener(document);
 

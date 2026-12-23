@@ -55,7 +55,7 @@
                 <label class="cx-f"><select id="cattwosmatrtoom" aria-label="Тема"><option value="">Тема</option>${options(Object.keys(TOPICS))}</select></label>
                 <label class="cx-f"><select id="catthreesmatrtoom" aria-label="Подтема"></select></label>
             </div>
-            <textarea class="cx-ta" id="fullcomentsmartroom" data-gramm="false" wt-ignore-input="true" placeholder="Что стоит изменить и почему?"></textarea>
+            <textarea class="cx-ta" id="fullcomentsmartroom" data-gramm="false" wt-ignore-input="true" title="Ctrl + Enter — отправить" placeholder="Что стоит изменить и почему?"></textarea>
             <div class="cx-r nw">
                 <span class="cx-m cx-sm cx-g" id="smartroomformstatus" role="status" aria-live="polite"></span>
                 <button type="submit" class="cx-b p" id="send2smartroom">${cxIcon('send')}<span>Отправить</span></button>
@@ -68,11 +68,30 @@
     hideWindowOnClick(WINDOW_ID, 'hideMeSmartRoomForm');
     hideWindowOnDoubleClick(WINDOW_ID);
 
-    const drafts = new Map();   // chatId → поля формы
-    let chat = { chatId: '', name: '', type: '' };
-    let sending = false;
-    // Ответа не дождались: дошла ли отправка, неизвестно. Повторить можно только после «Очистить»
-    let uncertain = false;
+    let chat = { chatId: null, name: '', type: '' };
+    // chatId → 'sending' (отправляется) или 'uncertain' (ответа не дождались, дошло ли — неизвестно;
+    // повторить можно только после «Очистить»). Остальные чаты это не блокирует.
+    const states = new Map();
+    const stateNow = () => states.get(chat.chatId) || '';
+
+    // Черновики живут сутки в этом браузере: chatId → { at, form }
+    const DRAFTS_KEY = 'AF_smartroomDrafts';
+    const DRAFTS_TTL = 24 * 60 * 60 * 1000;
+    function readDrafts() {
+        const all = readJsonLocal(DRAFTS_KEY, {});
+        return Object.fromEntries(Object.entries(all && typeof all === 'object' ? all : {})
+            .filter(([, d]) => d?.form && Date.now() - d.at < DRAFTS_TTL));
+    }
+    /** form = null — удалить. Форма, где заполнены только ID и тип, черновиком не считается. */
+    function saveDraft(chatId, form) {
+        const all = readDrafts(); // заново: соседняя вкладка могла сохранить свои
+        const key = chatId || 'none';
+        delete all[key];
+        if (form && (form.format || form.eco || form.topic || form.text.trim())) all[key] = { at: Date.now(), form };
+        try {
+            localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).sort((a, b) => a[1].at - b[1].at).slice(-30))));
+        } catch { /* хранилище переполнено — черновик живёт до обновления страницы */ }
+    }
 
     const picked = (name) => win.querySelector(`input[name="sr-${name}"]:checked`)?.value || '';
     const pick = (name, value) => win.querySelectorAll(`input[name="sr-${name}"]`).forEach((r) => { r.checked = r.value === value; });
@@ -80,6 +99,16 @@
     function setStatus(text = '', tone = '') {
         el.status.textContent = text;
         el.status.style.color = tone === 'bad' ? '#fca5a5' : tone === 'ok' ? '#86efac' : '';
+    }
+
+    /** Кнопка, поля и статус — по состоянию чата, для которого открыта форма. */
+    function drawState() {
+        const state = stateNow();
+        el.send.disabled = Boolean(state);
+        win.querySelectorAll('.cx-seg input, select, textarea, #clientid').forEach((field) => { field.disabled = state === 'sending'; });
+        if (state === 'sending') setStatus('Отправляю…');
+        else if (state === 'uncertain') setStatus('Ответа нет. Проверьте документ «Пожелания Смартрум», для повтора нажмите «Очистить»', 'bad');
+        else setStatus();
     }
 
     function fillSubtopics(value = '') {
@@ -126,10 +155,15 @@
     function bindChat(force = false) {
         const user = cxChatUser();
         if (user.chatId !== chat.chatId) {
-            if (chat.chatId) drafts.set(chat.chatId, readForm());
-            if (user.chatId || chat.chatId) writeForm(drafts.get(user.chatId));
+            if (chat.chatId !== null) saveDraft(chat.chatId, readForm());
+            writeForm(readDrafts()[user.chatId || 'none']?.form);
         }
         chat = user;
+        drawState();
+        if (stateNow() === 'sending') {
+            drawChat();
+            return Boolean(user.id);
+        }
         if (user.id && (force || !el.id.value)) el.id.value = user.id;
         const type = clientType(user);
         if (type && (force || !picked('type'))) pick('type', type);
@@ -138,13 +172,11 @@
     }
 
     function clearForm() {
-        if (sending) return;
-        uncertain = false;
-        el.send.disabled = false;
-        drafts.delete(chat.chatId);
+        if (stateNow() === 'sending') return;
+        states.delete(chat.chatId);
+        saveDraft(chat.chatId, null);
         writeForm();
         bindChat();
-        setStatus();
     }
 
     function validate() {
@@ -163,9 +195,12 @@
         return !wrong;
     }
 
+    // Вместо «Ответ записан» Google показал вход в аккаунт
+    const LOGIN_PAGE = /<base[^>]+href="https:\/\/accounts\.google\.com|id="identifierId"|<form[^>]+action="[^"]*accounts\.google\.com/i;
+
     async function submit(event) {
         event.preventDefault();
-        if (sending || uncertain || !validate()) return;
+        if (stateNow() || !validate()) return;
         const target = chat.chatId; // заметка уйдёт в чат, для которого заполняли форму
         const d = readForm();
         const body = new URLSearchParams({
@@ -179,30 +214,39 @@
             [RADIOS.eco.entry]: d.eco
         }).toString();
 
-        sending = true;
-        el.send.disabled = true;
-        setStatus('Отправляю…');
+        saveDraft(target, d);
+        states.set(target, 'sending');
+        drawState();
+        const shown = () => chat.chatId === target; // за время отправки форму могли открыть в другом чате
         try {
-            await chmafBgOk({
+            const { fetchansver } = await chmafBgOk({
                 action: 'getFetchRequest',
                 fetchURL: FORM_URL,
                 requestOptions: { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body }
-            }, 20_000);
+            }, 25_000);
+            if (LOGIN_PAGE.test(String(fetchansver || ''))) throw new Error('Google просит войти в аккаунт');
         } catch (error) {
             console.error('[SmartRoom] Пожелание не отправлено:', error);
-            uncertain = Boolean(error.isTimeout);
-            setStatus(uncertain
-                ? 'Ответа нет. Проверьте документ «Пожелания Смартрум», для повтора нажмите «Очистить»'
-                : `Не отправлено: ${error.message}`, 'bad');
+            const lost = error.isTimeout || /таймаут/i.test(error.message);
+            if (lost) states.set(target, 'uncertain'); else states.delete(target);
+            if (shown()) {
+                drawState();
+                if (!lost) setStatus(`Не отправлено: ${error.message}`, 'bad');
+            }
+            if (!shown() || win.style.display === 'none') {
+                notify(lost
+                    ? 'SmartRoom: ответа на пожелание нет. Проверьте документ «Пожелания Смартрум»'
+                    : `Пожелание SmartRoom не отправлено: ${error.message}. Текст сохранён в форме того чата`, 'error');
+            }
             return;
-        } finally {
-            sending = false;
-            el.send.disabled = uncertain;
         }
-        drafts.delete(target);
-        writeForm();
-        setStatus();
-        win.style.display = 'none';
+        states.delete(target);
+        saveDraft(target, null);
+        if (shown()) {
+            writeForm();
+            drawState();
+            win.style.display = 'none';
+        }
         if (target && typeof sendCommentQuiet === 'function') sendCommentQuiet('Отправка в документ "Пожелания Смартрум" прошла успешно', target);
         notify('Пожелание отправлено', 'success');
     }
@@ -210,12 +254,20 @@
     win.querySelector('form').addEventListener('submit', submit);
     win.addEventListener('input', (event) => {
         event.target.closest('.bad')?.classList.remove('bad');
-        if (!uncertain) setStatus();
+        if (!stateNow()) setStatus();
+        saveDraft(chat.chatId, readForm());
+    });
+    el.text.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            win.querySelector('form').requestSubmit();
+        }
     });
     el.topic.addEventListener('change', () => fillSubtopics(el.sub.value));
     $('clearsmartroomform').addEventListener('click', clearForm);
     $('refreshhashsmartform').addEventListener('click', () => {
         const ok = bindChat(true);
+        if (stateNow()) return;
         setStatus(ok ? 'Клиент взят из открытого чата' : 'В открытом чате нет ID клиента', ok ? 'ok' : 'bad');
     });
     $('smartroomforminstr').addEventListener('click', () => window.open(HELP_URL, '_blank', 'noopener,noreferrer'));
@@ -225,7 +277,6 @@
         const open = cxToggle(WINDOW_ID);
         clearInterval(watch);
         if (!open) return;
-        if (!uncertain) setStatus();
         bindChat();
         watch = setInterval(() => {
             if (win.style.display === 'none') clearInterval(watch); else drawChat();

@@ -23,6 +23,8 @@
         byId: new Map(),         // caseId → case (+ section)
         section: null,           // id выбранного раздела | 'fav' | 'recent'
         caseId: null,
+        caseChanged: false,      // открытый кейс обновился — перерисовать читалку
+        person: null,            // ученик, к которому относятся отметки чеклиста
         query: '',
         loading: false,
         lastCheck: 0,
@@ -49,7 +51,7 @@
         return new Promise((resolve, reject) => {
             try {
                 chrome.runtime.sendMessage({ action: 'kbFetchDataUrl', fetchURL: url }, (resp) => {
-                    if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+                    if (chrome.runtime.lastError) return reject(new Error(crmBridgeError(chrome.runtime.lastError.message)));
                     if (!resp?.success) return reject(new Error(resp?.error || 'нет ответа'));
                     resolve(resp.dataUrl);
                 });
@@ -57,8 +59,14 @@
         });
     }
     async function api(path) {
-        const text = await bgFetch(BASE + path);
-        if (/^\s*</.test(text)) throw new Error('Confluence вернул страницу входа — авторизуйтесь в Confluence');
+        let text;
+        try {
+            text = await bgFetch(BASE + path);
+        } catch (e) {
+            e.login = e.status === 401 || e.status === 403;
+            throw e;
+        }
+        if (/^\s*</.test(text)) throw Object.assign(new Error('страница входа вместо данных'), { login: true });
         return JSON.parse(text);
     }
 
@@ -82,6 +90,9 @@
         taken.add(id);
         return id;
     }
+
+    const ANCHOR_SEL = '.confluence-anchor-link'; // пустая метка, на неё ведут ссылки внутри статей
+    const PARSER_VERSION = 2; // изменился разбор статей — увеличить: сохранённая копия загрузится заново
 
     // Кейс = заголовок (h1 или h2) + всё до следующего заголовка того же или старшего уровня.
     // Range.cloneContents() корректно режет содержимое, даже если заголовок лежит внутри панели.
@@ -147,13 +158,13 @@
         const clean = (frag) => {
             const box = doc.createElement('div');
             box.appendChild(frag);
-            box.querySelectorAll('h1,h2').forEach((h) => { const s = doc.createElement('h3'); s.innerHTML = h.innerHTML; h.replaceWith(s); });
+            box.querySelectorAll('h1,h2').forEach((h) => { const s = doc.createElement('h3'); s.innerHTML = h.innerHTML; s.id = h.id; h.replaceWith(s); });
             // пустые контейнеры (остатки разрезанных панелей)
             let changed = true;
             while (changed) {
                 changed = false;
                 box.querySelectorAll('div,p,span,section,td:only-child,tr:empty,aside,strong,em').forEach((e) => {
-                    if (!e.textContent.replace(/[\s ​]/g, '') && !e.querySelector('img,table,hr,pre,br~*')) {
+                    if (!e.textContent.replace(/[\s ​]/g, '') && !e.matches(ANCHOR_SEL) && !e.querySelector(`img,table,hr,pre,br~*,${ANCHOR_SEL}`)) {
                         if (e.tagName === 'TD') return;
                         e.remove(); changed = true;
                     }
@@ -251,6 +262,7 @@
         const cache = await storageGet(CACHE_KEY) || await migrateOldCache();
         if (cache?.sections?.length) {
             state.sections = cache.sections;
+            if (cache.parser !== PARSER_VERSION) state.sections.forEach((s) => { s.version = 0; });
             state.lastCheck = 0; // проверить свежесть при открытии
             indexSections();
             return true;
@@ -261,6 +273,7 @@
     function saveCache() {
         storageSet({
             ts: Date.now(),
+            parser: PARSER_VERSION,
             sections: state.sections.map((s) => ({
                 id: s.id, title: s.title, version: s.version,
                 cases: (s.cases || []).map(({ id, title, group, anchor, html, text, steps }) => ({ id, title, group, anchor, html, text, steps })),
@@ -280,6 +293,7 @@
             const toLoad = fresh.filter((f) => force || !old.get(f.id) || old.get(f.id).version !== f.version || !old.get(f.id).cases);
             let done = 0;
             let failed = 0;
+            let login = false;
             // До удачной загрузки у раздела остаётся прежняя версия — иначе после сбоя он считался бы свежим.
             const next = fresh.map((f) => ({ ...f, version: old.get(f.id)?.version || 0, cases: old.get(f.id)?.cases || null }));
             state.sections = next;
@@ -294,9 +308,14 @@
                         sec.cases = kbParsePage(page.body?.view?.value || '', BASE, f.id);
                         sec.version = page.version?.number || f.version;
                         // Шаги изменившегося кейса могли сдвинуться — старые отметки к ним не подходят.
-                        for (const c of sec.cases) if (before.get(c.id) !== c.html) state.checks.delete(c.id);
+                        for (const c of sec.cases) {
+                            if (before.get(c.id) === c.html) continue;
+                            state.checks.delete(c.id);
+                            if (c.id === state.caseId && before.has(c.id)) state.caseChanged = true;
+                        }
                     } catch (e) {
                         failed++;
+                        login = login || !!e.login;
                         console.warn('[KB] раздел не загрузился:', f.title, e.message);
                         if (!sec.cases) sec.cases = [];
                     }
@@ -311,13 +330,14 @@
             state.lastCheck = failed ? 0 : Date.now(); // после сбоя проверим при следующем открытии
             if (toLoad.length) saveCache();
             const total = state.byId.size;
-            if (failed) setStatus('error', `Не обновлено разделов: ${failed} из ${toLoad.length}. Нажмите «Обновить» · кейсов: ${total}`);
+            if (failed) setStatus('error', `Не обновлено разделов: ${failed} из ${toLoad.length}.${login ? '' : ' Нажмите «Обновить»'} · кейсов: ${total}`, login);
             else setStatus('ok', toLoad.length ? `Обновлено разделов: ${toLoad.length} · кейсов: ${total}` : `Актуально · кейсов: ${total}`);
         } catch (e) {
             console.warn('[KB] синхронизация:', e);
-            setStatus('error', state.sections.length
+            if (e.login) setStatus('error', state.sections.length ? 'Пока показан сохранённый вариант.' : '', true);
+            else setStatus('error', state.sections.length
                 ? `Нет связи с Confluence — показан сохранённый вариант (${e.message})`
-                : `Не удалось загрузить: ${e.message}. Проверьте VPN и вход в Confluence.`);
+                : `Не удалось загрузить: ${e.message}. Проверьте VPN.`);
         } finally {
             state.loading = false;
             renderAll();
@@ -357,6 +377,7 @@
             } else if (n.tagName === 'STRONG' && n.classList.contains('kb-callout-title')) {
                 el.className = 'kb-callout-title';
             }
+            if (n.id && el.nodeType === 1) el.dataset.kbid = n.id; // место для ссылок внутри статьи
             for (const c of n.childNodes) { const x = copy(c); if (x) el.appendChild(x); }
             return el;
         };
@@ -409,9 +430,17 @@
     if (!dom.list) return;
 
     // ───────── Помощники ─────────
-    function setStatus(s, text) {
+    function setStatus(s, text, login = false) {
         dom.foot.dataset.s = s;
         dom.status.textContent = text;
+        if (login) {
+            const a = document.createElement('a');
+            a.href = ROOT_URL;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.textContent = 'Войдите в Confluence';
+            dom.status.prepend(a, ' и нажмите «Обновить». ');
+        }
         dom.refresh.classList.toggle('spin', s === 'loading');
     }
     const toast = (text) => crmToast(text, 'info', { duration: 1800 });
@@ -553,12 +582,14 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
 <div class="kb-tips"><span><kbd>/</kbd> поиск</span><span><kbd>↑</kbd><kbd>↓</kbd> по списку</span><span><kbd>Enter</kbd> открыть</span><span><kbd>Esc</kbd> назад / закрыть</span><span>клик по <code style="font-size:11px">коду</code> — копирует</span></div></div>`;
     }
 
-    function highlight(root, ts) {
+    /** Подсветка слов поиска; scroll — прокрутить к первому совпадению. */
+    function highlight(root, ts, scroll = true) {
         if (!ts.length) return;
         const re = new RegExp(`(${ts.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]')).join('|')})`, 'giu');
+        const has = new RegExp(re.source, 'iu'); // без «g»: такая проверка не помнит прошлую позицию
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         const nodes = [];
-        while (walker.nextNode()) if (re.test(walker.currentNode.textContent)) nodes.push(walker.currentNode);
+        while (walker.nextNode()) if (has.test(walker.currentNode.textContent)) nodes.push(walker.currentNode);
         let first = null;
         for (const n of nodes) {
             re.lastIndex = 0;
@@ -578,10 +609,19 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
             frag.appendChild(document.createTextNode(s.slice(last)));
             n.replaceWith(frag);
         }
-        if (first) {
+        if (first && scroll) {
             first.closest('details')?.setAttribute('open', '');
             requestAnimationFrame(() => first.scrollIntoView({ block: 'center' }));
         }
+    }
+
+    /** Новый запрос: меняем только подсветку, текст и прокрутку не трогаем. */
+    function rehighlight() {
+        const art = dom.reader.querySelector('#kb-art');
+        if (!art) return;
+        art.querySelectorAll('mark.kb-hl').forEach((m) => m.replaceWith(m.textContent));
+        art.normalize();
+        highlight(art, terms());
     }
 
     let imgObserver = null;
@@ -607,7 +647,9 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
         box.classList.toggle('done', n === total);
     }
 
-    function renderReader() {
+    /** keepPlace — тот же кейс с новым текстом: остаёмся там, где читали. */
+    function renderReader(keepPlace = false) {
+        const place = dom.reader.scrollTop;
         const c = state.byId.get(state.caseId);
         if (!c) { renderWelcome(); return; }
         const sec = sectionOf(c);
@@ -652,7 +694,12 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         const secIds = new Set(state.sections.map((s) => s.id));
         art.querySelectorAll('a[href]').forEach((a) => {
             try {
-                const u = new URL(a.href);
+                let u = new URL(a.href);
+                // «#якорь» при разборе получил адрес главной Confluence — это место в этой же статье
+                if (u.origin === BASE && u.pathname === '/' && !u.search && u.hash) {
+                    u = new URL(`${BASE}/pages/viewpage.action?pageId=${c.sectionId}${u.hash}`);
+                    a.href = u.href;
+                }
                 const pid = u.searchParams.get('pageId');
                 if (u.origin === BASE && pid && secIds.has(pid)) { a.classList.add('kb-int'); a.dataset.page = pid; a.dataset.anchor = decodeURIComponent(u.hash.slice(1)); }
             } catch { /* пропуск */ }
@@ -662,8 +709,8 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         imgObserver = new IntersectionObserver((ents) => ents.forEach((e) => { if (e.isIntersecting) { loadImg(e.target); imgObserver.unobserve(e.target); } }), { root: dom.reader, rootMargin: '400px' });
         art.querySelectorAll('img[data-kbsrc]').forEach((img) => imgObserver.observe(img));
 
-        dom.reader.scrollTop = 0;
-        highlight(art, terms());
+        dom.reader.scrollTop = keepPlace ? place : 0;
+        highlight(art, terms(), !keepPlace);
     }
 
     function openCase(id) {
@@ -691,24 +738,41 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         }
     }
 
+    /** Кейс с этим якорем: сам заголовок кейса или метка внутри его текста. */
+    function findAnchor(sectionId, anchor) {
+        const cases = state.sections.find((s) => s.id === sectionId)?.cases || [];
+        return cases.find((c) => c.anchor === anchor)
+            || cases.find((c) => new DOMParser().parseFromString(c.html, 'text/html').getElementById(anchor));
+    }
+
     function selectSection(id, anchor) {
         state.section = id;
         state.query = '';
         dom.search.value = '';
         dom.searchWrap.classList.remove('has');
-        if (anchor) {
-            const c = state.sections.find((s) => s.id === id)?.cases?.find((x) => x.anchor === anchor);
-            if (c) state.caseId = c.id;
-        }
+        const target = anchor ? findAnchor(id, anchor) : null;
         renderAll();
-        if (anchor && state.caseId) renderReader();
+        if (target) {
+            openCase(target.id);
+            if (target.anchor !== anchor) dom.reader.querySelector(`[data-kbid="${CSS.escape(anchor)}"]`)?.scrollIntoView({ block: 'start' });
+        } else {
+            rehighlight(); // поиск сброшен
+            if (anchor) toast('Место по ссылке не найдено, открыт раздел');
+        }
     }
 
     function renderAll() {
         renderNav();
         renderList();
-        if (!state.caseId || !state.byId.has(state.caseId)) { state.caseId = null; renderWelcome(); }
-        else if (!dom.reader.querySelector('#kb-art')) renderReader();
+        if (!state.caseId || !state.byId.has(state.caseId)) {
+            if (state.caseId) toast('Открытый кейс удалили или переименовали в Confluence');
+            state.caseId = null;
+            renderWelcome();
+        } else if (state.caseChanged) {
+            state.caseChanged = false;
+            renderReader(true);
+            toast('Кейс обновился: показан новый текст');
+        } else if (!dom.reader.querySelector('#kb-art')) renderReader();
     }
 
     // ───────── События ─────────
@@ -778,7 +842,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         searchT = setTimeout(() => {
             state.query = dom.search.value.trim();
             renderList();
-            if (state.caseId && dom.reader.querySelector('#kb-art')) renderReader();
+            rehighlight();
         }, 140);
     });
     $('kb-clear').addEventListener('click', (e) => {
@@ -831,6 +895,29 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         if (dom.search.value) { dom.search.value = ''; dom.search.dispatchEvent(new Event('input')); return; }
         closeWindow();
     });
+
+    // ───────── Отметки чеклиста — для одного ученика ─────────
+    // Сбрасываем, когда открыта карточка другого ученика. Карточку закрыли, открыли преподавателя
+    // или родителя — отметки остаются. Заголовок страницы меняется позже адреса, поэтому ждём три проверки подряд.
+    const PERSON_TICKS = 3;
+    let seen = { id: '', n: 0 };
+    setInterval(() => {
+        const id = crmPersonIdFromUrl();
+        const student = id && id !== state.person &&
+            [...document.querySelectorAll('h1')].some((h) => h.textContent.trim().toLowerCase() === 'ученик');
+        if (!student) { seen = { id: '', n: 0 }; return; }
+        seen = { id, n: seen.id === id ? seen.n + 1 : 1 };
+        if (seen.n < PERSON_TICKS) return;
+
+        const changed = !!state.person;
+        state.person = id;
+        if (!changed || ![...state.checks.values()].some((set) => set.size)) return;
+        state.checks.clear();
+        dom.reader.querySelectorAll('li.ok').forEach((li) => li.classList.remove('ok'));
+        const c = state.byId.get(state.caseId);
+        if (c) progress(c);
+        if (visible()) toast('Открыт другой ученик: отметки чеклиста сброшены');
+    }, 1000);
 
     let booted = false;
     async function boot() {

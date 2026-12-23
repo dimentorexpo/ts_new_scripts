@@ -285,6 +285,10 @@
         win.querySelectorAll('input[name="compOp"]').forEach(r => { r.checked = false; });
         if (all) $('compDept').value = '';
         win.querySelectorAll('.is-invalid').forEach(el => el.classList.remove('is-invalid'));
+        $('compBonus').dispatchEvent(new Event('change', { bubbles: true })); // подсказка и формат количества
+        $('compServiceList').replaceChildren();
+        servicesFor = '';
+        serviceOwner = '';
         resetConfirm();
     }
 
@@ -308,7 +312,7 @@
         if (!service) mark('compService', 'ID услуги');
         if (!bonus) mark('compBonus', 'вид бонуса');
         const free = !!$('compAmount').dataset.free;
-        if (!amountRaw || (!free && !/^\d+(\.\d+)?$/.test(amountRaw))) mark('compAmount', 'количество числом');
+        if (free ? !/[1-9]/.test(amountRaw) : !(/^\d+(\.\d+)?$/.test(amountRaw) && Number(amountRaw) > 0)) mark('compAmount', free ? 'количество с числом больше нуля' : 'количество больше нуля');
         if (!op) { $('compOps').classList.add('is-invalid'); errors.push('тип операции'); }
         if (!budget) mark('compBudget', 'секция бюджета');
         if (comment.length < 5) mark('compComment', 'комментарий');
@@ -369,6 +373,28 @@
         btn.textContent = 'Отправить';
     }
 
+    /** Всё, что введено в форму, — чтобы заметить, что поля изменили, пока заявка отправлялась. */
+    const compSnapshot = () => JSON.stringify([
+        ...['compDept', 'compEmail', 'compStudent', 'compService', 'compBonus', 'compAmount', 'compBudget', 'compComment'].map(id => $(id).value),
+        win.querySelector('input[name="compOp"]:checked')?.value || ''
+    ]);
+
+    /** Что стоит перепроверить перед отправкой. Отправку не запрещает. */
+    function compWarnings({ student, service }) {
+        const out = [];
+        if (compLastCheck && compLastCheck.id !== student) out.push(`Честные оплаты проверяли у другого ученика: ${compLastCheck.id}.`);
+        else if (compLastCheck?.honest) out.push('У ученика есть честная оплата — эта форма для случаев без неё.');
+
+        if (compServices.student === student) { // список услуг этого ученика загружен
+            if (!compServices.all.has(service)) out.push(`Услуги ${service} нет у ученика ${student}.`);
+            else if (!compServices.open.has(service)) out.push(`Услуга ${service} потеряна или помечена ошибочной.`);
+        }
+
+        const chatStudent = String(cxChatUser().studentId || '');
+        if (chatStudent && chatStudent !== student) out.push(`В открытом чате другой ученик: ${chatStudent}.`);
+        return out;
+    }
+
     async function compSend() {
         $('compOps').classList.remove('is-invalid');
         const btn = $('compSend');
@@ -390,14 +416,12 @@
         if (!btn.classList.contains('is-armed') || armedKey !== payloadKey) {
             clearTimeout(confirmTimer);
             const s = data.summary;
-            const warnings = [];
-            if (compLastCheck && compLastCheck.id !== s.student) warnings.push(`Честные оплаты проверяли у другого ученика: ${compLastCheck.id}.`);
-            else if (compLastCheck?.honest) warnings.push('У ученика есть честная оплата — эта форма для случаев без неё.');
+            const warnings = compWarnings(s);
             btn.classList.add('is-armed');
             btn.textContent = 'Точно отправить?';
             armedKey = payloadKey;
             toast(`${warnings.map(w => `${w}\n`).join('')}Ученик ${s.student}, услуга ${s.service}: ${s.amount} — ${s.bonus}. ${s.op}. Нажмите «Точно отправить?» для подтверждения.`, warnings.length ? 'warning' : 'info');
-            confirmTimer = setTimeout(resetConfirm, 5000);
+            confirmTimer = setTimeout(resetConfirm, warnings.length ? 10_000 : 5000);
             return;
         }
         resetConfirm();
@@ -421,6 +445,7 @@
         setBusy(btn, true);
         btn.textContent = 'Отправляю…';
         compRemember(key, 'pending');
+        const sentFields = compSnapshot();
         try {
             const r = await compAsk({ action: 'yaForms:submit', surveyId: COMP_FORM.surveyId, values: data.values, dryRun: false }, COMP_SUBMIT_TIMEOUT);
             if (r.authorized === false) {
@@ -436,7 +461,8 @@
             }
             compRemember(key, 'sent');
             toast(`Компенсация для ${data.summary.student} отправлена`, 'success');
-            compClear(false);
+            // Уже заполняют следующую заявку — не стираем
+            if (compSnapshot() === sentFields) compClear(false);
         } catch (e) {
             if (e.uncertain || e.isTimeout) {
                 toast(`Неизвестно, дошла ли заявка (${e.message}). Проверьте ответы формы, прежде чем отправлять ещё раз`, 'warning');
@@ -467,11 +493,14 @@
         win.classList.toggle('comp-side-left', r.right + W + 12 > window.innerWidth && r.left > W + 12);
     }
 
+    let compCheckRun = 0; // показываем ответ только на последнюю проверку
+
     async function compCheckHonest() {
         const id = $('compCheckId').value.trim();
         const box = $('compCheckResult');
         if (!id) { $('compCheckId').classList.add('is-invalid'); return; }
 
+        const run = ++compCheckRun;
         const btn = $('compCheckBtn');
         setBusy(btn, true);
         placeSide();
@@ -485,6 +514,7 @@
                 headers: { 'accept': 'application/json, text/plain, */*', 'content-type': 'application/json' },
                 body: JSON.stringify({ studentId: Number(id) })
             });
+            if (run !== compCheckRun) return;
             let json;
             try { json = JSON.parse(text); } catch { throw new Error('Ответ не JSON — возможно, нет входа в billing-marketing'); }
             const d = json?.data;
@@ -506,15 +536,19 @@
                     <span>Первая оплата</span><span>${yesNo(honest)}</span>
                     <span>Тип продукта</span><span>${esc(d.productType || '—')}</span>
                 </div>`;
-            if (!$('compStudent').value) $('compStudent').value = id;
+            if (!$('compStudent').value) {
+                $('compStudent').value = id;
+                compLoadServices();
+            }
         } catch (e) {
+            if (run !== compCheckRun) return;
             box.dataset.state = 'err';
             const msg = /HTTP 40[13]/.test(e.message)
                 ? 'Нет доступа — откройте billing-marketing.skyeng.ru и войдите'
                 : e.message;
             box.textContent = `Ошибка: ${msg}`;
         } finally {
-            setBusy(btn, false);
+            if (run === compCheckRun) setBusy(btn, false);
         }
     }
 
@@ -573,6 +607,7 @@
         });
 
         $('compStudent').addEventListener('change', compLoadServices);
+        $('compService').addEventListener('input', () => { serviceOwner = $('compStudent').value.trim(); });
         $('compAddLink').addEventListener('click', () => {
             const ta = $('compComment');
             let chatId = '';
@@ -619,7 +654,9 @@
     /* ---------- Точка входа из меню ---------- */
 
     /* ---------- Ученик и услуга из открытого чата ---------- */
-    let servicesFor = ''; // для какого ученика загружены услуги
+    let servicesFor = '';  // для какого ученика загружены услуги
+    let serviceOwner = ''; // для какого ученика указана услуга в поле
+    let compServices = { student: '', all: new Set(), open: new Set() };
 
     async function compFillFromChat() {
         cxAutofill($('compStudent'), cxChatUser().studentId);
@@ -629,6 +666,11 @@
     /** Рабочие услуги ученика: одна — подставляем сами, несколько — предлагаем списком. */
     async function compLoadServices() {
         const id = $('compStudent').value.trim();
+        if (serviceOwner && serviceOwner !== id) { // услуга прошлого ученика
+            $('compService').value = '';
+            $('compServiceList').replaceChildren();
+            serviceOwner = '';
+        }
         if (!/^\d{4,}$/.test(id) || id === servicesFor) return;
         servicesFor = id;
         const list = $('compServiceList');
@@ -642,9 +684,19 @@
                 requestOptions: { method: 'GET' }
             }, 15_000);
             if ($('compStudent').value.trim() !== id) return; // ученика успели сменить
-            const open = (JSON.parse(response.fetchansver)?.data || []).filter((s) => s?.id && s.stage !== 'lost' && !s.incorrectnessReason);
+            const data = JSON.parse(response.fetchansver)?.data;
+            if (!Array.isArray(data)) throw new Error('список услуг не распознан');
+            const open = data.filter((s) => s?.id && s.stage !== 'lost' && !s.incorrectnessReason);
             list.replaceChildren(...open.map((s) => new Option(s.serviceTypeKey || '', s.id)));
-            if (open.length === 1) cxAutofill(service, String(open[0].id));
+            compServices = {
+                student: id,
+                all: new Set(data.map((s) => String(s?.id))),
+                open: new Set(open.map((s) => String(s.id)))
+            };
+            if (open.length === 1) {
+                cxAutofill(service, String(open[0].id));
+                serviceOwner = id;
+            }
         } catch (error) {
             servicesFor = '';
             console.warn('[Компенсация] Услуги не загрузились:', error);

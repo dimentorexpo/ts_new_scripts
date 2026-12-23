@@ -97,7 +97,8 @@ window.addEventListener("click", (event) => {
     if (wintAddMenu.style.display !== "none" && !event.composedPath().includes(wintAddMenu)) closeMainMenu();
 }, true);
 
-document.addEventListener("keydown", (event) => {
+/* Фаза перехвата — чтобы сочетание работало и там, где страница сама останавливает событие */
+window.addEventListener("keydown", (event) => {
     if (event.altKey && (event.code === "Numpad0" || event.code === "Digit0")) {
         event.preventDefault();
         if (wintAddMenu.style.display === "none") {
@@ -105,7 +106,7 @@ document.addEventListener("keydown", (event) => {
             focusMenuItem(0);
         } else closeMainMenu();
     }
-});
+}, true);
 
 /* Клавиатура: Alt+0 ставит фокус на первый пункт, дальше — стрелки, Home и End */
 function visibleMenuItems() {

@@ -1,8 +1,10 @@
 // ============================================================
 // ChMAF — Личные шаблоны
-// Данные лежат в localStorage в прежнем формате: cntTmplts[en_],
-// template_[en_]N, tmp_name_[en_]N, checkbox_[en_]N (с единицы,
-// переносы строк записаны как «\n»).
+// Данные лежат в localStorage: cntTmplts[en_], template_[en_]N,
+// tmp_name_[en_]N, checkbox_[en_]N (с единицы).
+// tmp_raw_[en_]N = длина текста — он записан как есть. Без этой метки
+// (или длина не та: загрузили старый файл настроек) формат прежний,
+// с переносами «\n»: в нём портились пути вида C:\new.
 // ============================================================
 (function () {
     'use strict';
@@ -49,26 +51,38 @@
     let lang = languageButton?.textContent?.trim() === 'Русский' ? '' : 'en_';
     let list = [];          // [{ name, text, menu }]
     let current = -1;       // открытый в редакторе
+    let saveTimer = 0;      // не 0 — есть правка, которую ещё не записали
     let undo = null;        // { lang, index, item, timer }
 
     // ── Хранение ────────────────────────────────────────────
     const key = (prefix, n) => `${prefix}${lang}${n}`;
+    const FIELDS = ['tmp_name_', 'template_', 'checkbox_', 'tmp_raw_'];
+    let stored = []; // список, каким он записан: по нему узнаём свой шаблон, если список изменила другая вкладка
+
+    function readText(n) {
+        const text = localStorage.getItem(key('template_', n)) || '';
+        return localStorage.getItem(key('tmp_raw_', n)) === String(text.length) ? text : text.replace(/\\n/g, '\n');
+    }
+    const remember = () => { stored = list.map((t) => ({ ...t })); };
 
     function read() {
         const count = Number.parseInt(localStorage.getItem('cntTmplts' + lang), 10) || 0;
         return Array.from({ length: Math.max(0, count) }, (_, i) => ({
             name: localStorage.getItem(key('tmp_name_', i + 1)) || '',
-            text: (localStorage.getItem(key('template_', i + 1)) || '').replace(/\\n/g, '\n'),
+            text: readText(i + 1),
             menu: localStorage.getItem(key('checkbox_', i + 1)) === 'true'
         }));
     }
 
     function save() {
+        clearTimeout(saveTimer);
+        saveTimer = 0;
         const before = Number.parseInt(localStorage.getItem('cntTmplts' + lang), 10) || 0;
         try {
             list.forEach((t, i) => {
                 localStorage.setItem(key('tmp_name_', i + 1), t.name);
-                localStorage.setItem(key('template_', i + 1), t.text.replace(/\n/g, '\\n'));
+                localStorage.setItem(key('template_', i + 1), t.text);
+                localStorage.setItem(key('tmp_raw_', i + 1), String(t.text.length));
                 localStorage.setItem(key('checkbox_', i + 1), String(t.menu));
             });
             localStorage.setItem('cntTmplts' + lang, String(list.length));
@@ -78,10 +92,45 @@
             return;
         }
         for (let n = list.length + 1; n <= before; n++) {
-            ['tmp_name_', 'template_', 'checkbox_'].forEach((p) => localStorage.removeItem(key(p, n)));
+            FIELDS.forEach((p) => localStorage.removeItem(key(p, n)));
         }
+        remember();
         drawMenu();
     }
+
+    /**
+     * Берёт список, который записала другая вкладка AutoFAQ. Правку, которую здесь ещё не успели
+     * сохранить, переносит в него: раньше последняя закрытая вкладка записывала свой старый список целиком.
+     */
+    function mergeFromDisk() {
+        const fresh = read();
+        const same = (a, b) => a && b && a.name === b.name && a.text === b.text && a.menu === b.menu;
+        const mine = list[current];
+        const was = stored[current];
+        let at = fresh.findIndex((t) => same(t, was));
+
+        if (mine && saveTimer) {
+            if (at < 0) at = fresh.push(mine) - 1; // шаблон там удалили или изменили — свою правку не теряем
+            else fresh[at] = mine;
+        }
+        list = fresh;
+        current = at >= 0 ? at : Math.min(Math.max(current, 0), list.length - 1);
+        stored = read();
+        if (mine && saveTimer) stored[current] ??= { ...mine };
+    }
+
+    let mergeTimer = 0;
+    window.addEventListener('storage', (event) => {
+        if (!event.key?.startsWith('cntTmplts') && !FIELDS.some((p) => event.key?.startsWith(p))) return;
+        clearTimeout(mergeTimer);
+        mergeTimer = setTimeout(() => { // запись идёт по одному полю, ждём конца
+            const open = list[current];
+            mergeFromDisk();
+            drawList();
+            if (list[current] !== open) drawEditor(); // текст, который сейчас правят, не перерисовываем
+            drawMenu();
+        }, 150);
+    });
 
     // ── Вставка в ответ ─────────────────────────────────────
     let lastInserted = ''; // что вставили последним: если текст не правили, следующий шаблон его заменяет
@@ -89,6 +138,7 @@
     function insert(template) {
         const field = $('inp');
         if (!field) return;
+        window.afSyncDraft?.(); // чат только что сменили — поле должно быть уже от нового
         let name = '';
         try { name = pickGreetingName(getActiveConvUserName()); } catch { /* чат не выбран */ }
         // {имя} без известного имени убираем вместе с запятой: «Анна, проверьте» → «Проверьте»
@@ -112,7 +162,7 @@
     function drawMenu() {
         const box = document.getElementById('6str');
         if (!box) return;
-        box.replaceChildren(...list.filter((t) => t.menu && t.name).map((t) => {
+        box.replaceChildren(...list.filter((t) => t.menu && t.name.trim()).map((t) => {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'glass-btn mainButton chmaf-custom-tmp-btn';
@@ -141,12 +191,19 @@
             <textarea class="cx-ta ct-text" id="ct-text" placeholder="Текст шаблона. {имя} заменится именем клиента"></textarea>
             <div class="cx-r"><label class="cx-swl"><input type="checkbox" class="cx-sw" id="ct-menu" ${t.menu ? 'checked' : ''}>Кнопка в окне ответа</label>
                 <span class="cx-g"></span><button type="button" class="cx-b s" id="ct-var" title="Вставить имя клиента">${cxIcon('user')}{имя}</button></div>
+            <div class="cx-m" id="ct-noname" style="color:#fcd34d">Дайте шаблону название, иначе кнопки не будет</div>
             <div class="cx-r"><button type="button" class="cx-b" id="ct-del">${cxIcon('clear')}Удалить</button><span class="cx-g"></span>
                 <button type="button" class="cx-b p" id="ct-send">${cxIcon('send')}Вставить в ответ</button></div>`
             : cxEmpty(list.length ? 'Выберите шаблон слева' : 'Создайте первый шаблон кнопкой «+» или сохраните текст ответа кнопкой «В шаблоны»');
         if (!t) return;
         $('ct-name').value = t.name;
         $('ct-text').value = t.text;
+        drawNameHint();
+    }
+
+    function drawNameHint() {
+        const t = list[current];
+        $('ct-noname').style.display = t?.menu && !t.name.trim() ? '' : 'none';
     }
 
     function select(i) {
@@ -157,6 +214,7 @@
 
     function reload() {
         list = read();
+        remember();
         select(list.length ? 0 : -1);
         drawMenu();
     }
@@ -240,7 +298,6 @@
     });
 
     // Правки сохраняются сами: сразу в память, на диск — через полсекунды после паузы
-    let saveTimer = 0;
     win.addEventListener('input', (event) => {
         if (event.target.id === 'ct-search') return drawList();
         const t = list[current];
@@ -251,10 +308,14 @@
         else return;
         clearTimeout(saveTimer);
         saveTimer = setTimeout(save, 500);
-        if (event.target.id !== 'ct-text') drawList();
+        if (event.target.id !== 'ct-text') { drawList(); drawNameHint(); }
     });
-    const flush = () => { clearTimeout(saveTimer); saveTimer = 0; save(); };
-    window.addEventListener('pagehide', () => { if (saveTimer) flush(); });
+    const flush = () => {
+        if (!saveTimer) return;
+        mergeFromDisk();
+        save();
+    };
+    window.addEventListener('pagehide', flush);
 
     $('ct-file').addEventListener('change', (event) => {
         const [file] = event.target.files;

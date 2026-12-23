@@ -334,7 +334,12 @@
         columnFilters: new Map(),
         sort: { field: 'date', dir: -1 },
         busy: false,
+        stop: false,            // нажали «Остановить»
+        period: '',             // период загруженной таблицы, для имени CSV
+        autoDate: '',           // сегодняшняя дата, которую окно поставило само
         operatorsLoadedAt: 0,
+        operatorsFor: '',       // период, за который собран список операторов
+        uncheckedOperators: new Set(),
 
         analytics: {
             group: 'theme',
@@ -2234,21 +2239,50 @@
         const today = formatMoscowDate();
         $('from').value = today;
         $('to').value = today;
+        state.autoDate = today;
     }
 
-    async function loadOperators() {
+    const periodKey = () => `${$('from').value}_${$('to').value}`;
+
+    /** Во время поиска та же кнопка его останавливает. */
+    function syncSearchButton() {
+        const button = action('search');
+        button.textContent = !state.busy ? 'Найти' : state.stop ? 'Останавливаем…' : 'Остановить';
+        button.disabled = state.busy ? state.stop : !state.operators.length;
+    }
+
+    /** Операторы из отчёта за период: там есть и те, кого сегодня нет в смене. */
+    async function loadPeriodOperators() {
+        const { from, to } = dateRange();
+        const data = await apiJson(`${API}/reason8/reports/operatorActivityTable?dateFrom=${from}&dateTo=${to}`);
+        const rows = data?.rows ?? data?.data?.rows ?? data?.result?.rows ?? [];
+        return rows.map(row => ({ id: row.operatorId ?? row.id, fullName: row.operator }));
+    }
+
+    let operatorsRun = 0;
+
+    async function loadOperators(quiet = false) {
+        const run = ++operatorsRun;
+        const period = periodKey();
+
         // Сохраняем выбор: при обновлении списка снятые галочки остаются снятыми
-        const previouslyUnchecked = new Set(
-            [...$('operators').querySelectorAll('input:not(:checked)')].map(input => input.value)
-        );
+        for (const input of $('operators').querySelectorAll('input')) {
+            if (input.checked) state.uncheckedOperators.delete(input.value);
+            else state.uncheckedOperators.add(input.value);
+        }
 
         $('operators').textContent = 'Загрузка…';
-        action('search').disabled = true;
+        state.operators = [];
+        syncSearchButton();
 
         try {
-            const data = await apiJson(
-                `${API}/operators/statistic/currentState`
-            );
+            const [current, report] = await Promise.allSettled([
+                apiJson(`${API}/operators/statistic/currentState`),
+                loadPeriodOperators()
+            ]);
+            if (run !== operatorsRun) return; // период сменили ещё раз
+            if (current.status === 'rejected') throw current.reason;
+            const data = current.value;
 
             const entries = data?.onOperator ?? [];
             const TARGET_GROUP_ID = 'c7bbb211-a217-4ed3-8112-98728dc382d8';
@@ -2298,10 +2332,17 @@
                 });
             }
 
+            // Группы в отчёте нет, отбираем по имени
+            for (const { id, fullName } of report.value ?? []) {
+                const name = String(fullName ?? '').trim();
+                if (id && PREFIX_REGEX.test(name) && !unique.has(String(id))) unique.set(String(id), { id: String(id), name });
+            }
+
             state.operators = [...unique.values()].sort(
                 (a, b) => a.name.localeCompare(b.name, 'ru')
             );
             state.operatorsLoadedAt = Date.now();
+            state.operatorsFor = period;
 
             if (debug) {
                 console.table(tableLog);
@@ -2315,7 +2356,7 @@
                         operator.id,
                         operator.name,
                         'operator',
-                        !previouslyUnchecked.has(operator.id)
+                        !state.uncheckedOperators.has(operator.id)
                     )
                 )
             );
@@ -2328,11 +2369,16 @@
             }
 
             updateBadges();
-            action('search').disabled = false;
-            setStatus(
-                `Доступно операторов: ${state.operators.length}.`
-            );
+            syncSearchButton();
+            if (report.status === 'rejected') {
+                console.warn('[AF Grabber] Отчёт за период:', report.reason);
+                setStatus('Отчёт за период не загрузился: в списке только те, кто есть в AutoFAQ сейчас.', true);
+            } else if (!quiet) {
+                setStatus(`Доступно операторов: ${state.operators.length}.`);
+            }
         } catch (error) {
+            if (run !== operatorsRun) return;
+
             console.error('Загрузка операторов:', error);
             $('operators').textContent =
                 'Не удалось загрузить операторов.';
@@ -2343,6 +2389,27 @@
         }
     }
 
+    /** Период изменился — и состав операторов тоже. Во время поиска ждём его конца. */
+    function periodChanged() {
+        syncPresets();
+        if (state.busy || state.operatorsFor === periodKey()) return;
+        try { dateRange(); } catch { return; } // дату ещё вводят
+        loadOperators();
+    }
+
+    /** Текст, каким его видят в чате: без тегов и неразрывных пробелов. */
+    const decoder = document.createElement('textarea');
+    function plainText(html) {
+        const text = String(html ?? '')
+            .replace(/<(?:br|\/?(?:p|div|li|ul|ol|tr|td|h[1-6]|blockquote))\b[^>]*>/gi, ' ')
+            .replace(/<\/?[a-z][^>]*>/gi, '');
+        if (text.includes('&')) decoder.innerHTML = text.replace(/</g, '&lt;');
+        return (text.includes('&') ? decoder.value : text).replace(/\s+/g, ' ').trim();
+    }
+
+    const searchText = value => plainText(value).toLocaleLowerCase('ru');
+    const searchQuery = value => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru');
+
     function readFilters() {
         return {
             themes: new Set(selectedThemes()),
@@ -2351,12 +2418,8 @@
             priorities: selectedOrAny($('priorities')),
             departments: selectedOrAny($('departments')),
             userTypes: selectedOrAny($('user-types')),
-            comment: $('comment').value
-                .trim()
-                .toLocaleLowerCase('ru'),
-            message: $('message').value
-                .trim()
-                .toLocaleLowerCase('ru'),
+            comment: searchQuery($('comment').value),
+            message: searchQuery($('message').value),
             // Сняты ли какие-то оценки (по умолчанию выбраны все 6 вариантов)
             marksNarrowed: selected($('marks')).length < $('marks').querySelectorAll('input').length
         };
@@ -2394,7 +2457,7 @@
         const limit = 100;
         const maxPages = 500;
 
-        for (let page = 1; page <= maxPages; page++) {
+        for (let page = 1; page <= maxPages && !state.stop; page++) {
             const body = {
                 serviceId: SERVICE_ID,
                 mode: 'Json',
@@ -2427,6 +2490,7 @@
                     continue;
                 }
 
+                // Чат закреплён за этим оператором: закрыт им или ещё у него в работе
                 const isClosedByOperator = String(item.operatorId) === operator.id;
                 const rate = parseRate(item);
                 const rateKey = rate === null
@@ -2446,6 +2510,7 @@
                     operator: operator.name,
                     rate: isClosedByOperator ? rate : null,
                     isClosedByOperator,
+                    open: !chmafIsClosedChat(item),
                     // Длительность из истории — та же, по которой считает «Статистика»
                     duration: Number.isFinite(duration) ? duration : null
                 });
@@ -2526,6 +2591,7 @@
         return match[1]
             .replace(/<br\s*\/?>/gi, '\n')
             .replace(/<[^>]*>/g, '')
+            .replace(/&nbsp;/g, ' ')
             .trim();
     }
 
@@ -2582,7 +2648,7 @@
                     }
                     if (
                         !firstOperatorMsg &&
-                        ['AnswerOperatorWithBot', 'AnswerOperator'].includes(m.tpe)
+                        chmafIsOperatorAnswer(m)
                     ) {
                         firstOperatorMsg = m;
                     }
@@ -2644,7 +2710,7 @@
             seconds: afrtSeconds,
             reason: afrtReason
         } = calculateAFRT(messages);
-        const autoClose = detectAutoClose(messages);
+        const autoClose = chat.open ? null : detectAutoClose(messages);
 
         // Если чат был переведен (закрыт не этим оператором):
         if (!chat.isClosedByOperator) {
@@ -2702,9 +2768,8 @@
         );
 
         const allCommentText = comments
-            .map(message => String(message.txt ?? ''))
-            .join('\n')
-            .toLocaleLowerCase('ru');
+            .map(message => searchText(message.txt))
+            .join('\n');
 
         if (!commentHasAny(
             allCommentText,
@@ -2739,9 +2804,7 @@
 
         const matchedComment = filters.comment
             ? comments.find(message =>
-                String(message.txt ?? '')
-                    .toLocaleLowerCase('ru')
-                    .includes(filters.comment)
+                searchText(message.txt).includes(filters.comment)
             )
             : null;
 
@@ -2750,18 +2813,12 @@
         }
 
         const userMessages = messages.filter(message =>
-            [
-                'Question',
-                'AnswerOperator',
-                'AnswerOperatorWithBot'
-            ].includes(message.tpe)
+            message.tpe === 'Question' || chmafIsOperatorAnswer(message)
         );
 
         const matchedMessage = filters.message
             ? userMessages.find(message =>
-                String(message.txt ?? '')
-                    .toLocaleLowerCase('ru')
-                    .includes(filters.message)
+                searchText(message.txt).includes(filters.message)
             )
             : null;
 
@@ -2796,7 +2853,7 @@
                 ''
             ),
             matchedMessage
-                ? String(matchedMessage.txt ?? '')
+                ? plainText(matchedMessage.txt)
                 : ''
         ].filter(Boolean).join('\n\n');
 
@@ -2807,7 +2864,10 @@
         // tsMod — время ПОСЛЕДНЕГО изменения чата: оно сдвигается, когда после
         // закрытия приходит оценка или меняются теги, и SLA ложно становился «Нет».
         // tsMod остаётся запасным вариантом, если длительности в истории нет.
-        const duration = chat.duration !== null && chat.duration !== undefined
+        // У открытого чата SLA закрытия ещё нет.
+        const duration = chat.open
+            ? null
+            : chat.duration !== null && chat.duration !== undefined
             ? chat.duration
             : data.tsMod != null &&
                 Number.isFinite(timestamp) &&
@@ -2837,7 +2897,7 @@
             afrt,
             afrtSeconds,
             afrtReason,
-            closed: true,
+            closed: !chat.open,
             queue,
             autoClose,
             country: String(
@@ -2855,7 +2915,7 @@
         let completed = 0;
 
         async function worker() {
-            while (cursor < items.length) {
+            while (cursor < items.length && !state.stop) {
                 const item = items[cursor++];
 
                 try {
@@ -3529,8 +3589,35 @@
         )}px`;
     }
 
+    /** Загружает всё параллельно, а то, что не загрузилось, запрашивает ещё раз. Возвращает число неудач. */
+    async function loadAll(items, concurrency, load, label, onProgress) {
+        let left = items;
+
+        for (let attempt = 1; attempt <= 2 && left.length && !state.stop; attempt++) {
+            const failed = [];
+            if (attempt > 1) await new Promise(resolve => setTimeout(resolve, 1000));
+
+            await parallel(left, concurrency, async item => {
+                try {
+                    await load(item);
+                } catch (error) {
+                    failed.push(item);
+                    console.warn(`${label(item)}, попытка ${attempt}:`, error);
+                }
+            }, attempt === 1 ? onProgress : (done, total) => setStatus(`Повтор: ${done} / ${total}`));
+
+            left = failed;
+        }
+
+        return left.length;
+    }
+
     async function runSearch() {
-        if (state.busy) return;
+        if (state.busy) {
+            state.stop = true;
+            syncSearchButton();
+            return;
+        }
 
         try {
             const range = dateRange();
@@ -3556,10 +3643,12 @@
             }
 
             state.busy = true;
+            state.stop = false;
+            state.period = $('from').value === $('to').value ? $('from').value : periodKey();
+            syncSearchButton();
             state.records = [];
             state.columnFilters.clear();
 
-            action('search').disabled = true;
             action('analytics').disabled = true;
             action('export').disabled = true;
 
@@ -3578,32 +3667,19 @@
             setProgress(0);
 
             const uniqueChats = new Map();
-            let failedOperators = 0;
-            let failedChats = 0;
 
             // История операторов грузится параллельно (раньше — по одному),
             // а объединяется строго в порядке списка, чтобы результат не зависел
             // от того, чей ответ пришёл первым.
             const historyByOperator = new Array(operators.length).fill(null);
 
-            await parallel(
+            const failedOperators = await loadAll(
                 operators.map((operator, index) => ({ operator, index })),
                 4,
                 async ({ operator, index }) => {
-                    try {
-                        historyByOperator[index] = await loadHistory(
-                            operator,
-                            range,
-                            filters
-                        );
-                    } catch (error) {
-                        failedOperators++;
-                        console.error(
-                            `История оператора ${operator.name}:`,
-                            error
-                        );
-                    }
+                    historyByOperator[index] = await loadHistory(operator, range, filters);
                 },
+                ({ operator }) => `История оператора ${operator.name}`,
                 (done, total) => {
                     setProgress(done / Math.max(total, 1) * 35);
                     setStatus(`История: ${done} / ${total}`);
@@ -3622,39 +3698,22 @@
 
             const chats = [...uniqueChats.values()];
 
-            await parallel(
+            const failedChats = await loadAll(
                 chats,
                 5,
                 async chat => {
-                    try {
-                        const record = await loadChat(
-                            chat,
-                            filters
-                        );
-
-                        if (record) {
-                            state.records.push(record);
-                        }
-                    } catch (error) {
-                        failedChats++;
-                        console.error(
-                            `Чат ${chat.id}:`,
-                            error
-                        );
-                    }
+                    const record = await loadChat(chat, filters);
+                    if (record) state.records.push(record);
                 },
+                chat => `Чат ${chat.id}`,
                 (done, total) => {
-                    setProgress(
-                        35 + done / Math.max(total, 1) * 65
-                    );
-
-                    setStatus(
-                        `Чаты: ${done} / ${total}`
-                    );
+                    setProgress(35 + done / Math.max(total, 1) * 65);
+                    setStatus(`Чаты: ${done} / ${total}`);
                 }
             );
+            const stopped = state.stop;
 
-            if (unknownThemes().length) {
+            if (!stopped && unknownThemes().length) {
                 setStatus('Уточняем названия тематик…');
                 await loadExtraThemes();
 
@@ -3685,7 +3744,9 @@
                 failedOperators + failedChats;
 
             setStatus(
-                `Готово: ${state.records.length} чатов.` +
+                (stopped
+                    ? `Остановлено. Загружено чатов: ${state.records.length}, это не вся выборка.`
+                    : `Готово: ${state.records.length} чатов.`) +
                 (errorCount
                     ? ` Ошибок: ${errorCount}; выборка может быть неполной.`
                     : ''),
@@ -3702,8 +3763,10 @@
         } finally {
             state.busy = false;
             $('progress').parentElement.dataset.active = 'false';
-            action('search').disabled =
-                !state.operators.length;
+            state.stop = false;
+            syncSearchButton();
+            // Даты сменили во время поиска
+            if (state.operatorsFor !== periodKey()) loadOperators(true);
         }
     }
 
@@ -4502,7 +4565,7 @@
             sortRecords(visibleRecords());
 
         downloadCsv(
-            'autofaq_chats.csv',
+            `autofaq_chats_${state.period}.csv`,
 
             [
                 ...COLUMNS.map(
@@ -4537,7 +4600,7 @@
                 : value.toFixed(2).replace('.', ',');
 
             downloadCsv(
-                `autofaq_${group}_summary.csv`,
+                `autofaq_${group}_summary_${state.period}.csv`,
                 [
                     'Категория', 'Чатов', 'Доля, %',
                     'CSAT', 'Оценок',
@@ -4557,7 +4620,7 @@
         }
 
         downloadCsv(
-            `autofaq_${group}_${mode}.csv`,
+            `autofaq_${group}_${mode}_${state.period}.csv`,
             ['Интервал', 'Категория', 'Чатов'],
             data.rows.map(item => [item.interval, item.name, item.count])
         );
@@ -4675,11 +4738,11 @@
         if (!name) return;
 
         [$('from').value, $('to').value] = presetRange(name);
-        syncPresets();
+        periodChanged();
     });
 
-    $('from').addEventListener('change', syncPresets);
-    $('to').addEventListener('change', syncPresets);
+    $('from').addEventListener('change', periodChanged);
+    $('to').addEventListener('change', periodChanged);
 
     action('unknown-themes').addEventListener('click', event =>
         openUnknownThemes(event.currentTarget)
@@ -4718,7 +4781,7 @@
                 -1
             );
 
-            syncPresets();
+            periodChanged();
         }
     );
 
@@ -4735,7 +4798,7 @@
                 1
             );
 
-            syncPresets();
+            periodChanged();
         }
     );
 
@@ -5170,7 +5233,16 @@
             const stale = !state.operatorsLoadedAt ||
                 Date.now() - state.operatorsLoadedAt > OPERATORS_TTL_MS;
 
-            if (!state.busy && (!state.operators.length || stale)) {
+            // Страница открыта со вчера, а даты не меняли — ставим сегодня
+            const today = formatMoscowDate();
+            if (!state.busy && $('from').value === state.autoDate && $('to').value === state.autoDate) {
+                $('from').value = $('to').value = state.autoDate = today;
+                syncPresets();
+            } else if ($('from').value === today && $('to').value === today) {
+                state.autoDate = today;
+            }
+
+            if (!state.busy && (!state.operators.length || stale || state.operatorsFor !== periodKey())) {
                 loadOperators();
             }
         };

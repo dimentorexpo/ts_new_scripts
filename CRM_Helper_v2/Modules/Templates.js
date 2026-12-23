@@ -1,6 +1,8 @@
 (() => {
   const ENDPOINT = 'https://script.google.com/macros/s/AKfycbxAh4LR8dnxdrMtDIdxWM4-lecA6u5vhrCSfP-ky7dLvlJUoN-jljJsLWLbAkupvDs/exec';
 
+  const LOAD_TIMEOUT_MS = 25000; // сколько ждём шаблоны, считая запасной запрос
+
   const LS_POS = 'tplWidgetCyberV3.pos';
   const LS_MIN = 'tplWidgetCyberV3.min';
   const LS_CACHE = 'tplWidgetCyberV3.cache';        // последняя удачная загрузка: { at, templates }
@@ -44,22 +46,30 @@
     return String(text).replace(/\r\n?/g, '\n');
   }
 
-  /** Короткий отпечаток текста: черновик применяется, только если шаблон не менялся. */
+  /** Короткий отпечаток текста: по нему видно, что шаблон изменился после правки. */
   function fingerprint(text) {
     let h = 5381;
     for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
     return (h >>> 0).toString(36) + ':' + text.length;
   }
 
-  /** Черновик выбранного шаблона или null, если его нет или шаблон с тех пор изменился. */
-  function draftFor(tpl) {
+  /** Правка сделана по старой версии: шаблон с тех пор изменился в таблице. */
+  function isOutdated(tpl) {
     const d = state.drafts[tpl.id];
-    return d && d.base === fingerprint(tpl.body) ? d.text : null;
+    return !!d && d.base !== fingerprint(tpl.body);
+  }
+
+  /** Убирает правки прошлых сеансов, если их шаблон уже другой. */
+  function dropOutdatedDrafts(templates) {
+    const old = templates.filter(isOutdated);
+    if (!old.length) return;
+    old.forEach((tpl) => delete state.drafts[tpl.id]);
+    saveDrafts();
   }
 
   const host = document.createElement('div');
   host.id = '__tpl_widget_cyber_v3_host';
-  host.className = 'crm-scope';
+  host.className = 'crm-scope crm-win-layer'; // слой общий с остальными окнами (crmBringToFront)
   (document.body || document.documentElement).appendChild(host);
 
   const root = host.attachShadow({ mode: 'open' });
@@ -71,7 +81,7 @@
   left: 18px;
   top: 84px;
   width: min(860px, calc(100vw - 24px));
-  z-index: 2147483000;
+  z-index: 9950;
   display: block;
   /* Цвета общие с остальными окнами (.crm-scope в CSS/styles.css) */
   --bg: var(--crm-bg); --bg-2: var(--crm-bg-2); --bg-3: var(--crm-bg-3); --bg-hover: var(--crm-bg-hover); --sunken: var(--crm-sunken);
@@ -233,6 +243,7 @@
           <button type="button" class="tpl-action-btn primary" data-action="insert" disabled>Вставить в поле</button>
           <button type="button" class="tpl-action-btn" data-action="copy" disabled>Копировать</button>
           <button type="button" class="tpl-action-btn ghost" data-action="reset" disabled>Сбросить правки</button>
+          <button type="button" class="tpl-action-btn ghost hidden" data-action="restore">Вернуть мою правку</button>
         </div>
         <div class="preview-status">Ожидание загрузки…</div>
       </div>
@@ -257,6 +268,7 @@
     copyBtn: root.querySelector('[data-action="copy"]'),
     insertBtn: root.querySelector('[data-action="insert"]'),
     resetBtn: root.querySelector('[data-action="reset"]'),
+    restoreBtn: root.querySelector('[data-action="restore"]'),
     previewStatus: root.querySelector('.preview-status'),
     refresh: root.querySelector('[data-action="refresh"]'),
     min: root.querySelector('[data-action="min"]'),
@@ -267,6 +279,7 @@
     templates: [],
     selectedId: null,
     drafts: loadDrafts(),
+    sent: new Map(), // id → правка, с которой шаблон отправили; только до перезагрузки страницы
     minimized: lsGet(LS_MIN) === '1'
   };
 
@@ -423,14 +436,18 @@
 
     if (!tpl) {
       els.dirtyBadge.classList.add('hidden');
+      els.restoreBtn.classList.add('hidden');
       els.charCount.textContent = '';
       return;
     }
 
     const isDirty = normalizeEol(els.textarea.value) !== tpl.body;
     els.dirtyBadge.classList.toggle('hidden', !isDirty);
+    els.restoreBtn.classList.toggle('hidden', isDirty || !state.sent.has(tpl.id));
     els.charCount.textContent = `${els.textarea.value.length} симв.`;
   }
+
+  const OUTDATED_TEXT = 'Шаблон обновился в таблице. Показан ваш текст, новый — по кнопке «Сбросить правки».';
 
   function updatePreview() {
     const tpl = getSelectedTemplate();
@@ -444,9 +461,10 @@
     els.resetBtn.disabled = !tpl;
 
     if (tpl) {
-      const draft = draftFor(tpl);
-      els.textarea.value = draft !== null ? draft : tpl.body;
-      setPreviewStatus('Шаблон выбран. Можно скопировать или отредактировать.');
+      const draft = state.drafts[tpl.id];
+      els.textarea.value = draft ? draft.text : tpl.body;
+      setPreviewStatus(!draft ? 'Шаблон выбран. Можно скопировать или отредактировать.'
+        : isOutdated(tpl) ? OUTDATED_TEXT : 'Показан текст с вашей правкой.');
     } else {
       els.textarea.value = '';
       setPreviewStatus('Нажмите на кнопку слева, чтобы открыть шаблон.');
@@ -461,14 +479,17 @@
     updatePreview();
   }
 
+  /** Для поиска: без учёта регистра, «ё» равно «е». */
+  const searchable = (text) => String(text).toLowerCase().replace(/ё/g, 'е');
+
   function renderChips() {
     els.grid.textContent = '';
 
-    const query = els.search.value.trim().toLowerCase();
+    const words = searchable(els.search.value).split(/\s+/).filter(Boolean);
 
     const items = state.templates.filter((item) => {
-      if (!query) return true;
-      return `${item.title} ${item.body} ${item.category}`.toLowerCase().includes(query);
+      const text = searchable(`${item.title} ${item.body} ${item.category} ${humanizeCategory(item.category)}`);
+      return words.every((word) => text.includes(word));
     });
 
     if (!items.length) {
@@ -548,14 +569,20 @@
     return !!el.isContentEditable;
   }
 
+  /** Поле видно на странице: в скрытое вставлять нельзя, оператор этого не заметит. */
+  function isVisibleField(el) {
+    return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  }
+
   function getInsertTarget() {
     const active = document.activeElement;
 
-    if (isEditableField(active)) {
+    if (isEditableField(active) && isVisibleField(active)) {
       return active;
     }
 
-    if (lastExternalField && document.contains(lastExternalField) && isEditableField(lastExternalField)) {
+    if (lastExternalField && document.contains(lastExternalField) &&
+      isEditableField(lastExternalField) && isVisibleField(lastExternalField)) {
       return lastExternalField;
     }
 
@@ -625,13 +652,14 @@
 
       selection.removeAllRanges();
       selection.addRange(range);
-    }
 
-    el.dispatchEvent(new InputEvent('input', {
-      bubbles: true,
-      inputType: 'insertText',
-      data: text
-    }));
+      // execCommand сообщает о вводе сам, а после ручной вставки это делаем мы
+      el.dispatchEvent(new InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertText',
+        data: text
+      }));
+    }
   }
 
   function insertIntoField(el, text) {
@@ -652,6 +680,36 @@
     return false;
   }
 
+  /**
+   * Текст ушёл в поле или в буфер: возвращаем исходный шаблон, чтобы имя и детали
+   * одного ученика не попали следующему. Правку можно вернуть кнопкой.
+   */
+  function finishSent(message) {
+    const tpl = getSelectedTemplate();
+    const text = els.textarea.value;
+    if (!tpl || normalizeEol(text) === tpl.body) {
+      setPreviewStatus(message);
+      return;
+    }
+    state.sent.set(tpl.id, text);
+    delete state.drafts[tpl.id];
+    saveDrafts();
+    els.textarea.value = tpl.body;
+    updatePreviewMeta();
+    setPreviewStatus(`${message}. В окне снова исходный шаблон.`);
+  }
+
+  function restoreSent() {
+    const tpl = getSelectedTemplate();
+    if (!tpl || !state.sent.has(tpl.id)) return;
+    const text = state.sent.get(tpl.id);
+    state.drafts[tpl.id] = { text, base: fingerprint(tpl.body) };
+    saveDrafts();
+    els.textarea.value = text;
+    updatePreviewMeta();
+    setPreviewStatus('Ваша правка возвращена');
+  }
+
   async function copyCurrent() {
     const text = els.textarea.value;
 
@@ -663,7 +721,7 @@
     const ok = await crmCopy(text);
 
     if (ok) {
-      setPreviewStatus('Скопировано в буфер обмена');
+      finishSent('Скопировано в буфер обмена');
     } else {
       setPreviewStatus('Не удалось скопировать', true);
     }
@@ -681,17 +739,19 @@
 
     if (!target) {
       const ok = await crmCopy(text);
-      setPreviewStatus(ok ? 'Активное поле не найдено — текст скопирован в буфер' : 'Активное поле не найдено, копирование не удалось', !ok);
+      if (ok) finishSent('Поле для вставки не найдено — текст скопирован в буфер');
+      else setPreviewStatus('Поле для вставки не найдено, копирование не удалось', true);
       return;
     }
 
     const inserted = insertIntoField(target, text);
 
     if (inserted) {
-      setPreviewStatus('Вставлено в поле');
+      finishSent('Вставлено в поле');
     } else {
       const ok = await crmCopy(text);
-      setPreviewStatus(ok ? 'Не удалось вставить — текст скопирован в буфер' : 'Не удалось вставить или скопировать', !ok);
+      if (ok) finishSent('Не удалось вставить — текст скопирован в буфер');
+      else setPreviewStatus('Не удалось вставить или скопировать', true);
     }
   }
 
@@ -772,7 +832,7 @@
 
     let firstError = null;
     try {
-      const response = await fetch(url.toString(), { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'follow' });
+      const response = await fetch(url.toString(), { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'follow', signal: AbortSignal.timeout(LOAD_TIMEOUT_MS) });
       if (!response.ok) throw new Error('HTTP ' + response.status);
       return await response.json();
     } catch (err) {
@@ -787,7 +847,7 @@
     }
   }
 
-  /** Последняя сохранённая копия шаблонов — на случай, если таблица недоступна. */
+  /** Последняя сохранённая копия шаблонов: видна сразу при открытии и если таблица недоступна. */
   function loadCache() {
     try {
       const cache = JSON.parse(lsGet(LS_CACHE) || 'null');
@@ -798,18 +858,33 @@
   }
 
   function showTemplates(templates) {
+    if (!state.templates.length) dropOutdatedDrafts(templates);
+    const before = getSelectedTemplate();
+    const edited = !!before && normalizeEol(els.textarea.value) !== before.body;
+
     state.templates = templates;
     if (state.selectedId && !templates.some((t) => t.id === state.selectedId)) state.selectedId = null;
     renderChips();
-    updatePreview();
+    // Список обновляется и в фоне: текст, который оператор сейчас правит, не трогаем
+    if (edited && state.selectedId) updatePreviewMeta();
+    else updatePreview();
     root.querySelector('.tpl-count').textContent = String(templates.length);
   }
 
-  async function loadTemplates() {
-    setPreviewStatus('Загрузка...');
+  let loading = false;
 
+  async function loadTemplates() {
+    if (loading) return;
+    loading = true;
+    els.refresh.disabled = true;
+    setPreviewStatus(state.templates.length ? 'Показана сохранённая копия, обновляю…' : 'Загрузка…');
+
+    let timer = 0;
     try {
-      const data = await fetchTemplates();
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Google не ответил за ${LOAD_TIMEOUT_MS / 1000} с`)), LOAD_TIMEOUT_MS);
+      });
+      const data = await Promise.race([fetchTemplates(), timeout]);
       const templates = normalizeTemplates(data);
 
       if (templates === null) {
@@ -821,7 +896,8 @@
 
       showTemplates(templates);
       lsSet(LS_CACHE, JSON.stringify({ at: Date.now(), templates }));
-      setPreviewStatus(`Загружено шаблонов: ${templates.length}`);
+      const selected = getSelectedTemplate();
+      setPreviewStatus(selected && isOutdated(selected) ? OUTDATED_TEXT : `Загружено шаблонов: ${templates.length}`);
     } catch (err) {
       console.error('[TemplateWidgetCyberV3]', err);
 
@@ -837,6 +913,10 @@
       setPreviewStatus('Ошибка: ' + message, true);
       els.empty.textContent = 'Не удалось загрузить шаблоны';
       els.empty.classList.remove('hidden');
+    } finally {
+      clearTimeout(timer);
+      loading = false;
+      els.refresh.disabled = false;
     }
   }
 
@@ -856,11 +936,14 @@
     }
 
     host.style.display = '';
+    crmBringToFront(host);
     applySavedPosition();
 
     // Шаблоны подгружаем только при первом открытии — нет лишних запросов на каждой странице.
     if (!hasLoadedOnce) {
       hasLoadedOnce = true;
+      const cache = loadCache(); // копию показываем сразу, свежий список придёт следом
+      if (cache) showTemplates(cache.templates);
       loadTemplates();
     }
   }
@@ -881,6 +964,8 @@
     }
   }
 
+  host.addEventListener('mousedown', () => crmBringToFront(host), true);
+
   host.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
@@ -897,6 +982,7 @@
   els.copyBtn.addEventListener('click', copyCurrent);
   els.insertBtn.addEventListener('click', insertCurrent);
   els.resetBtn.addEventListener('click', resetCurrent);
+  els.restoreBtn.addEventListener('click', restoreSent);
 
   els.textarea.addEventListener('input', () => {
     const tpl = getSelectedTemplate();
@@ -906,7 +992,9 @@
     if (normalizeEol(text) === tpl.body || !text.trim()) {
       delete state.drafts[tpl.id];
     } else {
-      state.drafts[tpl.id] = { text, base: fingerprint(tpl.body) };
+      // Правку по старой версии оставляем помеченной, даже если её продолжают менять
+      const base = isOutdated(tpl) ? state.drafts[tpl.id].base : fingerprint(tpl.body);
+      state.drafts[tpl.id] = { text, base };
     }
 
     saveDrafts();

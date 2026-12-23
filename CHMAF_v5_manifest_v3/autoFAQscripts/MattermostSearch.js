@@ -162,11 +162,17 @@
         return Array.isArray(teams) ? teams : [];
     };
 
-    const searchPosts = async (teamId, terms, page = 0) => {
+    const searchPosts = async (teamId, terms, page = 0, anyWord = false) => {
         return await mmRequest(`/api/v4/teams/${teamId}/posts/search`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ terms, is_or_search: true, page, per_page: SEARCH_LIMIT })
+            body: JSON.stringify({
+                terms,
+                is_or_search: anyWord,
+                time_zone_offset: -new Date().getTimezoneOffset() * 60, // даты в after:/before: — по времени оператора
+                page,
+                per_page: SEARCH_LIMIT
+            })
         });
     };
 
@@ -602,6 +608,28 @@
     outline-offset: 2px;
 }
 
+#AF_Mattermost .mms-range {
+    align-items: center;
+    gap: 6px;
+    color: #91a1ba;
+    font-size: 12px;
+}
+
+#AF_Mattermost .mms-range .mms-input {
+    width: 132px;
+    color-scheme: dark;
+}
+
+#AF_Mattermost .mms-note {
+    margin-bottom: 10px;
+    padding: 8px 12px;
+    color: #ffd58a;
+    background: rgba(251, 191, 36, .08);
+    border: 1px solid rgba(251, 191, 36, .28);
+    border-radius: 10px;
+    font-size: 12px;
+}
+
 @media (max-width: 650px) {
     #AF_Mattermost .mms-search-row:first-of-type {
         flex-wrap: wrap;
@@ -655,8 +683,12 @@
 <div class="mms-search-row" style="margin-top:8px;">
     <input class="mms-input" id="mms-from" placeholder="От кого: логин" autocomplete="off" style="flex:0 1 170px" title="Логин автора в Mattermost, например ivan.ivanov">
     <select class="mms-input" id="mms-period" style="flex:0 1 150px" title="За какое время искать">
-        <option value="">За всё время</option><option value="1">За сутки</option><option value="7">За неделю</option><option value="30">За месяц</option>
+        <option value="">За всё время</option><option value="1">За сутки</option><option value="7">За неделю</option><option value="30">За месяц</option><option value="range">Свой период…</option>
     </select>
+    <span class="mms-range" id="mms-range" style="display:none">
+        <span>с</span><input type="date" class="mms-input" id="mms-date-from" title="Первый день периода, включительно">
+        <span>по</span><input type="date" class="mms-input" id="mms-date-to" title="Последний день периода, включительно">
+    </span>
     <span class="mms-status" id="mms-status" style="flex:1"></span>
 </div>
 <div class="mms-channel-bar" id="mms-channel-bar" style="display:none;"></div>
@@ -676,6 +708,10 @@
     let currentResults = [];   // накопленные посты (все загруженные страницы)
     let searchTerms = '';      // текущий запрос (для подсветки)
     let searchQuery = '';      // он же с фильтрами «от кого» и «за период» (уходит в Mattermost)
+    let searchAnyWord = false; // по всем словам ничего нет — ищем по любому
+    let searchRange = { from: 0, to: Infinity }; // точные границы периода, мс
+    let resultsScroll = 0;     // место в списке, откуда открыли тред
+    const collapsedChannels = new Set();         // свёрнутые группы
     let searchPage = 0;        // номер текущей страницы
     let hasMore = false;       // есть ли ещё страницы
     let teamsLoaded = false;
@@ -686,16 +722,33 @@
     const escapeHtml = chmafEsc;
 
     // Убирает markdown-разметку для короткого превью сообщения
-    const previewOf = (message) => {
-        let text = String(message || '');
-        text = text.replace(/```[\s\S]*?```/g, ' ');
-        text = text.replace(/`([^`]*)`/g, '$1');
-        text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
-        text = text.replace(/^#{1,6}\s*/gm, '');
-        text = text.replace(/[*_~>]/g, '');
-        text = text.replace(/\s+/g, ' ').trim();
-        return text;
-    };
+    // (сам код и символы _ * > внутри слов и выражений остаются как есть)
+    const previewOf = (message) => String(message || '')
+        .split(/(```[\s\S]*?```|`[^`\n]+`)/)
+        .map((part, i) => {
+            if (i % 2) {
+                return part.startsWith('```')
+                    ? ` ${part.slice(3, -3).replace(/^[\w+-]*\n/, '')} `
+                    : part.slice(1, -1);
+            }
+            return part
+                .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+                .replace(/^[ \t]*#{1,6}\s+/gm, '')
+                .replace(/^[ \t]*(?:>\s?)+/gm, '')
+                .replace(/^[ \t]*\*\s+/gm, '• ')
+                .replace(/~~(\S(?:.*?\S)?)~~/g, '$1')
+                .replace(/(?<![\p{L}\p{N}*])(\*{1,3})(\S(?:.*?\S)?)\1(?![\p{L}\p{N}*])/gu, '$2')
+                .replace(/(?<![\p{L}\p{N}_])(_{1,3})(\S(?:.*?\S)?)\1(?![\p{L}\p{N}_])/gu, '$2');
+        })
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    // Запрос по частям: «фраза в кавычках» — одно целое; фильтры (from:, in:…)
+    // и исключения (-слово) в список слов не попадают
+    const queryWords = (terms) => [...String(terms || '').matchAll(/"([^"]+)"|(\S+)/g)]
+        .map((m) => (m[1] ? m[1].trim() : m[2].replace(/^#|["*]+$|^"/g, '')))
+        .filter((w) => w && !/^(-|(from|in|channel|on|before|after):)/i.test(w));
 
     // Подсветка искомых слов: обрезаем СЫРОЙ текст, затем за один проход
     // экранируем и подсвечиваем. Раньше подсветка шла по уже экранированному
@@ -703,7 +756,8 @@
     // «amp» ломали разметку, а обрезка рвала тег или сущность (&am…) пополам.
     const highlightRaw = (rawText, terms, maxLen = Infinity) => {
         const text = String(rawText ?? '').slice(0, maxLen);
-        const words = String(terms || '').split(/\s+/).filter(w => w.length > 2)
+        const words = queryWords(terms).filter(w => w.length > 2)
+            .sort((a, b) => b.length - a.length)
             .map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
         if (!words.length) return escapeHtml(text);
 
@@ -848,7 +902,13 @@
     // ═══════════════════════════════════════════════════════
     // Команды (teams)
     // ═══════════════════════════════════════════════════════
-    const initTeams = async () => {
+    let teamsRequest = null;   // одна загрузка на всех, кто её ждёт
+    const initTeams = () => {
+        teamsRequest = teamsRequest || loadTeams().finally(() => { teamsRequest = null; });
+        return teamsRequest;
+    };
+
+    const loadTeams = async () => {
         try {
             const teams = await fetchTeams();
             dom.team.innerHTML = '';
@@ -903,13 +963,16 @@
         const rawPosts = order.map(id => posts[id]).filter(Boolean);
 
         const existingIds = new Set(currentResults.map(p => p.id));
-        const fresh = rawPosts.filter(p => !existingIds.has(p.id));
+        const loaded = rawPosts.filter(p => !existingIds.has(p.id));
+        // Mattermost отбирает целыми днями — точное время проверяем сами
+        const fresh = loaded.filter(p => !p.create_at
+            || (p.create_at >= searchRange.from && p.create_at < searchRange.to));
         currentResults.push(...fresh);
 
         // «Есть ещё»: сервер прислал курсор следующей страницы, либо страница
         // заполнена целиком. На старых серверах, игнорирующих page/per_page,
         // следующая страница вернёт те же посты — кнопка сама скроется.
-        hasMore = !!((res && res.next_post_id) || fresh.length === SEARCH_LIMIT);
+        hasMore = !!((res && res.next_post_id) || loaded.length === SEARCH_LIMIT);
 
         const channelIds = [...new Set(fresh.map(p => p.channel_id).filter(Boolean))];
         const userIds = [...new Set(fresh.map(p => p.user_id).filter(Boolean))];
@@ -922,6 +985,7 @@
 
     const drawResults = (terms) => {
         const list = currentResults.filter(p => !hiddenChannels.has(p.channel_id));
+        const scroll = dom.results.scrollTop;
         dom.results.innerHTML = '';
         if (!currentResults.length) {
             dom.results.innerHTML = '<div class="mms-empty">Ничего не найдено.</div>';
@@ -932,6 +996,9 @@
             dom.results.innerHTML = '<div class="mms-empty">Все каналы скрыты фильтром. Нажмите «показать все».</div>';
             setStatus(`Найдено: ${currentResults.length} (все скрыты)`, '#fbbf24');
             return;
+        }
+        if (searchAnyWord) {
+            dom.results.innerHTML = '<div class="mms-note">Сообщений со всеми словами нет — показаны те, где есть хотя бы одно.</div>';
         }
         // Пункт 3: группировка постов по каналам
         const groups = new Map();
@@ -944,13 +1011,16 @@
         sorted.forEach(([chId, posts]) => {
             const ch = cache.channels[chId] || { displayName: chId };
             const groupEl = document.createElement('div');
-            groupEl.className = 'mms-group';
+            groupEl.className = 'mms-group' + (collapsedChannels.has(chId) ? ' mms-collapsed' : '');
             const head = document.createElement('div');
             head.className = 'mms-group-head';
             head.innerHTML = `<span class="mms-group-arrow">▾</span>
             <span class="mms-channel"># ${escapeHtml(ch.displayName)}</span>
             <span class="mms-group-cnt">${posts.length}</span>`;
-            head.onclick = () => groupEl.classList.toggle('mms-collapsed');
+            head.onclick = () => {
+                if (groupEl.classList.toggle('mms-collapsed')) collapsedChannels.add(chId);
+                else collapsedChannels.delete(chId);
+            };
             const body = document.createElement('div');
             body.className = 'mms-group-body';
             posts.forEach(post => body.appendChild(renderPostItem(post, terms)));
@@ -968,6 +1038,7 @@
             moreBtn.onclick = loadMore;
             dom.results.appendChild(moreBtn);
         }
+        dom.results.scrollTop = scroll;
         const hiddenCnt = currentResults.length - list.length;
         setStatus(hiddenCnt > 0
             ? `Найдено: ${list.length} (показано) из ${currentResults.length}`
@@ -1019,6 +1090,7 @@
     const openThread = async (post) => {
         const rootId = post.root_id || post.id;
         const version = ++viewVersion;
+        resultsScroll = dom.results.scrollTop;
         dom.channelBar.style.display = 'none';
         dom.results.innerHTML = '<div class="mms-loading"><div class="mms-spinner"></div>Загрузка треда...</div>';
         try {
@@ -1054,41 +1126,77 @@
             if (version !== viewVersion) return;
             dom.results.innerHTML = '<div class="mms-empty">Не удалось загрузить тред.</div>';
             notify(e.message === AUTH_ERR ? 'Нужна авторизация в Mattermost' : 'Ошибка треда: ' + e.message, 'error');
-            drawChannelBar();
-            drawResults(searchTerms);
+            showResults();
         }
+    };
+    const showResults = () => {
+        drawChannelBar();
+        drawResults(searchTerms);
+        dom.results.scrollTop = resultsScroll;
     };
     const closeThread = () => {
         ++viewVersion;
-        drawChannelBar();
-        drawResults(searchTerms);
+        showResults();
     };
     // ═══════════════════════════════════════════════════════
     // Поиск
     // ═══════════════════════════════════════════════════════
-    /** Дописывает к запросу фильтры самого Mattermost: from:логин и after:дата. */
-    const withFilters = (terms) => {
-        const from = dom.from.value.trim().replace(/^@/, '').split(/\s+/)[0];
-        const days = Number(dom.period.value);
-        if (!days) return from ? `${terms} from:${from}` : terms;
-        const day = new Date();
-        day.setDate(day.getDate() - days - 1); // after: не включает сам указанный день
-        const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-        return `${terms}${from ? ` from:${from}` : ''} after:${date}`;
+    const DAY = 24 * 60 * 60 * 1000;
+    const authorFilter = () => dom.from.value.trim().replace(/^@/, '').split(/\s+/)[0];
+
+    /** День из поля даты (полночь по времени оператора) или null; недопечатанный год не берём. */
+    const pickedDay = (input) => {
+        const [y, m, d] = input.value.split('-').map(Number);
+        return y >= 2000 ? new Date(y, m - 1, d) : null;
     };
+
+    /** Точные границы выбранного периода, мс. */
+    const periodRange = () => {
+        if (dom.period.value !== 'range') {
+            const days = Number(dom.period.value);
+            return { from: days ? Date.now() - days * DAY : 0, to: Infinity };
+        }
+        let first = pickedDay(dom.dateFrom);
+        let last = pickedDay(dom.dateTo);
+        if (first && last && first > last) {
+            [first, last] = [last, first];
+            [dom.dateFrom.value, dom.dateTo.value] = [dom.dateTo.value, dom.dateFrom.value];
+        }
+        return {
+            from: first ? first.getTime() : 0,
+            to: last ? new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1).getTime() : Infinity
+        };
+    };
+
+    const dayText = (time, shift) => {
+        const day = new Date(time);
+        day.setDate(day.getDate() + shift);
+        return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+    };
+
+    /** Дописывает к запросу фильтры Mattermost. after: и before: сам указанный день не включают. */
+    const withFilters = (terms, range) => [
+        terms,
+        authorFilter() && `from:${authorFilter()}`,
+        range.from && `after:${dayText(range.from, -1)}`,
+        range.to !== Infinity && `before:${dayText(range.to, 0)}`
+    ].filter(Boolean).join(' ');
 
     const runSearch = async () => {
         const terms = dom.query.value.trim();
 
-        if (!terms) {
-            setStatus('Введите запрос', '#9db5ff');
-            notify('Введите текст для поиска', 'warning');
+        if (!terms && !authorFilter()) {
+            setStatus('Введите запрос или автора', '#9db5ff');
+            notify('Введите текст для поиска или логин автора', 'warning');
             return;
         }
 
+        // Окно могли открыть до входа в Mattermost — тогда команд ещё нет
         if (!teamId) {
-            setStatus('Команда не выбрана', '#ff8496');
-            return;
+            dom.searchBtn.disabled = true;
+            await initTeams();
+            dom.searchBtn.disabled = false;
+            if (!teamId) return; // причину показала загрузка команд
         }
 
         const version = ++viewVersion;
@@ -1096,7 +1204,10 @@
 
         currentResults = [];
         searchTerms = terms;
-        searchQuery = withFilters(terms);
+        searchRange = periodRange();
+        searchQuery = withFilters(terms, searchRange);
+        searchAnyWord = false;
+        collapsedChannels.clear();
         searchPage = 0;
         hasMore = false;
         loadingMore = false;
@@ -1116,6 +1227,18 @@
             if (version !== viewVersion) return;
 
             await mergeResults(res, terms);
+
+            if (version !== viewVersion) return;
+
+            // Все слова сразу не встретились — пробуем любое из них
+            if (!currentResults.length && queryWords(terms).length > 1) {
+                const wider = await searchPosts(requestedTeamId, searchQuery, 0, true);
+
+                if (version !== viewVersion) return;
+
+                searchAnyWord = true;
+                await mergeResults(wider, terms);
+            }
 
             if (version !== viewVersion) return;
 
@@ -1146,7 +1269,7 @@
 
     // Догрузка следующей страницы результатов (кнопка «Показать ещё»)
     const loadMore = async () => {
-        if (!teamId || !searchTerms || !hasMore || loadingMore) return;
+        if (!teamId || !searchQuery || !hasMore || loadingMore) return;
 
         const version = viewVersion;
         const requestedTeamId = teamId;
@@ -1165,7 +1288,8 @@
             const res = await searchPosts(
                 requestedTeamId,
                 searchQuery,
-                nextPage
+                nextPage,
+                searchAnyWord
             );
 
             if (version !== viewVersion) return;
@@ -1230,7 +1354,7 @@
             // main world: chrome.runtime и createWindow недоступны — свой мини-drag
             const header = div.querySelector('.mms-header');
             if (header) {
-                header.ondblclick = (a) => { if (a.target.closest('.mms-header')) div.style.display = 'none'; };
+                header.ondblclick = (a) => { if (a.target.closest('.mms-header') && readLocalStorage('dblhidewindow', '0') === '0') div.style.display = 'none'; };
                 let dragging = false, ox = 0, oy = 0;
                 header.addEventListener('mousedown', (e) => {
                     if (e.button !== 0 || e.target.closest('button')) return;
@@ -1256,7 +1380,18 @@
         dom.from = document.getElementById('mms-from');
         dom.period = document.getElementById('mms-period');
         dom.from.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
-        dom.period.addEventListener('change', () => { if (searchTerms) runSearch(); });
+        dom.range = document.getElementById('mms-range');
+        dom.dateFrom = document.getElementById('mms-date-from');
+        dom.dateTo = document.getElementById('mms-date-to');
+        const showRange = () => { dom.range.style.display = dom.period.value === 'range' ? 'inline-flex' : 'none'; };
+        dom.period.addEventListener('change', () => {
+            showRange();
+            const waitsDates = dom.period.value === 'range' && !pickedDay(dom.dateFrom) && !pickedDay(dom.dateTo);
+            if (searchQuery && !waitsDates) runSearch();
+        });
+        [dom.dateFrom, dom.dateTo].forEach((input) => {
+            input.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
+        });
         dom.status = document.getElementById('mms-status');
         dom.results = document.getElementById('mms-results');
         dom.channelBar = document.getElementById('mms-channel-bar');
@@ -1284,9 +1419,13 @@
             dom.query.value = '';
             dom.from.value = '';
             dom.period.value = '';
+            dom.dateFrom.value = '';
+            dom.dateTo.value = '';
+            showRange();
             hiddenChannels.clear();
             currentResults = [];
             searchTerms = '';
+            searchQuery = '';
             searchPage = 0;
             hasMore = false;
             dom.results.innerHTML = '<div class="mms-empty">Введите запрос и нажмите «Найти».<br>Результаты появятся здесь.</div>';
@@ -1308,6 +1447,7 @@
 
             currentResults = [];
             searchTerms = '';
+            searchQuery = '';
             searchPage = 0;
             hasMore = false;
             hiddenChannels.clear();

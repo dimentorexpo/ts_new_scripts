@@ -15,7 +15,6 @@
 
     let opStatusInterval;
     let opFirstRun = true;
-    let lastAlertTime = 0;
     let lastSummaryGrow = { online: 0, busy: 0, pause: 0 };
 
     const chatsWord = (n) => {
@@ -26,7 +25,6 @@
     };
     let siderCache = null;
     const badgeCache = new Map();
-    const alertAudio = new Audio('https://grumstv.github.io/Sounds/alert.mp3');
 
     const OP_GROUP_CONFIG = {
         'ТП': {
@@ -57,6 +55,7 @@
 
     // === CORE LOGIC =============================================================
     let lastOkAt = 0;
+    let shownState = ''; // что сейчас нарисовано: без изменений панель не перерисовываем
     let failsInRow = 0;
 
     /** Данные не обновляются: приглушаем панель и пишем, на какое время цифры. */
@@ -75,11 +74,18 @@
             : '⚠ Нет связи. Данные могли устареть';
     }
 
+    let requestNo = 0;
+    let pendingSince = 0;
+
     async function operstatusleftbar() {
         if (typeof afApiFetch !== 'function') { // content.js ещё не загрузился
             setTimeout(operstatusleftbar, 300);
             return;
         }
+        // Предыдущий запрос ещё идёт — второй не шлём. Завис дольше 20 секунд — шлём новый, а его ответ отбросим
+        if (pendingSince && Date.now() - pendingSince < 20_000) return;
+        pendingSince = Date.now();
+        const requestId = ++requestNo;
         try {
             // При первом запуске запрос данных стартует сразу, параллельно ожиданию названия секции
             const prefetch = (opFirstRun && typeof afApiFetch === 'function') ? afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState").catch(() => null) : null;
@@ -89,6 +95,7 @@
                 if (key !== null || statusContainer.classList.contains('op-st-skel') || statusContainer.classList.contains('op-st-stale')) {
                     statusContainer.innerHTML = '';
                     statusContainer.classList.remove('op-st-skel', 'op-st-stale');
+                    shownState = '';
                 }
                 return;
             }
@@ -98,16 +105,13 @@
             const response = (prefetch && await prefetch.then(r => r?.ok ? r : null)) || await afApiFetch("https://skyeng.autofaq.ai/api/operators/statistic/currentState");
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const result = await response.json();
+            if (requestId !== requestNo) return; // уже есть ответ новее
             lastOkAt = Date.now();
             failsInRow = 0;
 
             const tpQueue = getUnassignedCount(result, OP_GROUP_CONFIG['ТП']);
             const tpOsQueue = getUnassignedCount(result, OP_GROUP_CONFIG['ТП ОС']);
             const currentQueue = getUnassignedCount(result, cfg);
-
-            if (key === 'ТП ОС' && tpQueue > 0) {
-                showEmergencyQueueAlert(tpQueue);
-            }
 
             // В «ТП ОС» показываем обе линии. Один и тот же оператор может прийти
             // из API несколько раз (по группам): считаем его одним человеком.
@@ -139,6 +143,15 @@
                 alert: `Завал: ${shownQueue} в очереди`
             }[queueLevel];
 
+            const trend = queueTrend(key, (key === 'ТП' || key === 'ТП ОС') ? tpQueue : currentQueue);
+            const nextState = JSON.stringify([key, tpQueue, tpOsQueue, currentQueue, trend, hidesummary,
+                opstats.map(o => [o.operator.id, o.operator.fullName, o.operator.status, o.aCnt || 0, o.cCnt || 0])]);
+            if (nextState === shownState && statusContainer.querySelector('.op-st-list')) {
+                statusContainer.classList.remove('op-st-stale');
+                return;
+            }
+            shownState = nextState;
+
             // FLIP: запоминаем, где стояли строки до перерисовки
             const prevTops = new Map();
             statusContainer.querySelectorAll('.op-st-row').forEach(r => {
@@ -157,10 +170,10 @@
                     ? `<div class="queue-stats">
                        <div class="queue-stat-item ${tpQueue > 10 ? 'alert-state' : 'normal-state'}">
                            <span class="queue-label">ТП</span>
-                           <span class="queue-value">${tpQueue}</span>
+                           <span class="queue-value">${tpQueue}${trendArrows(trend)}</span>
                        </div>
                        <div class="queue-divider"></div>
-                       <div class="queue-stat-item info-state">
+                       <div class="queue-stat-item info-state ${tpOsQueue ? 'has-lost' : ''}" ${tpOsQueue ? 'title="Группа ТП ОС не работает: сюда попал чат, его нужно забрать"' : ''}>
                            <span class="queue-label">ТП ОС</span>
                            <span class="queue-value">${tpOsQueue}</span>
                        </div>
@@ -168,7 +181,7 @@
                     : `<div class="queue-stats">
                        <div class="queue-stat-item premium-state">
                            <span class="queue-label">${key}</span>
-                           <span class="queue-value">${currentQueue}</span>
+                           <span class="queue-value">${currentQueue}${trendArrows(trend)}</span>
                        </div>
                    </div>`}
             </div>
@@ -204,9 +217,48 @@
             animateRings();
             attachOpHandlers();
         } catch (e) {
+            if (requestId !== requestNo) return;
             console.error('OpStatus Error:', e);
+            shownState = '';
             showStale();
+        } finally {
+            if (requestId === requestNo) pendingSince = 0;
         }
+    }
+
+    // === НАПРАВЛЕНИЕ ОЧЕРЕДИ ====================================================
+    // Сравниваем с тем, что было около двух минут назад. Сколько чатов прибавилось — столько стрелок:
+    // 1–2 — одна (лёгкий рост), 3–5 — две (средний), от 6 — три (сильный). Вниз так же.
+    const TREND_MS = 2 * 60_000;
+    let trendLog = [];
+    let trendKey = '';
+
+    function queueTrend(key, count) {
+        const now = Date.now();
+        const last = trendLog[trendLog.length - 1];
+        // Сменили отдел или был перерыв в данных (вкладка спала) — сравнивать не с чем
+        if (trendKey !== key || (last && now - last.at > 60_000)) trendLog = [];
+        trendKey = key;
+        trendLog.push({ at: now, count });
+        while (trendLog.length > 1 && now - trendLog[1].at >= TREND_MS) trendLog.shift();
+        if (now - trendLog[0].at < 30_000) return 0; // только начали наблюдать
+        const delta = count - trendLog[0].count;
+        const size = Math.abs(delta);
+        return Math.sign(delta) * (size >= 6 ? 3 : size >= 3 ? 2 : size >= 1 ? 1 : 0);
+    }
+
+    function trendArrows(trend) {
+        if (!trend) return '';
+        const n = Math.abs(trend), up = trend > 0;
+        const title = up
+            ? ['', 'Очередь немного растёт', 'Очередь растёт', 'Очередь быстро растёт'][n]
+            : ['', 'Очередь немного уменьшается', 'Очередь уменьшается', 'Очередь быстро уменьшается'][n];
+        const height = 7 + (n - 1) * 5;
+        const paths = Array.from({ length: n }, (_, i) => {
+            const y = 1.5 + i * 5;
+            return `<path style="--i:${up ? n - 1 - i : i}" d="${up ? `M1.5 ${y + 4}L6 ${y}L10.5 ${y + 4}` : `M1.5 ${y}L6 ${y + 4}L10.5 ${y}`}"/>`;
+        }).join('');
+        return `<svg class="queue-trend ${up ? 'up' : 'down'}" viewBox="0 0 12 ${height}" width="12" height="${height}" role="img" aria-label="${title}"><title>${title}</title>${paths}</svg>`;
     }
 
     // === HELPERS ================================================================
@@ -414,7 +466,7 @@
                     isNext ? 'is-next' : ''
                 ].filter(Boolean).join(' ');
 
-                return `${sep}<div class="${rowClasses}" name="operrow" data-id="${op.id}" title="${tip}">
+                return `${sep}<div class="${rowClasses}" name="operrow" data-id="${op.id}" data-name="${String(op.fullName || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" title="${tip}">
                         <span class="op-st-badge ${pulseClass}" data-count="${currentCount}"
                             style="--badge-bg: ${theme.bg}; --badge-color: ${theme.glow}; --badge-border: ${theme.b}; --badge-glow: ${theme.textGlow};">
                             <svg class="op-st-ring" viewBox="0 0 28 28" aria-hidden="true">
@@ -442,77 +494,11 @@
 
         document.querySelectorAll('[name="operrow"]').forEach(el => {
             el.onclick = function () {
-                const chatHis = document.getElementById('AF_ChatHis');
-
-                /* Окно истории скрыто CSS-классом .afg-panel { display:none },
-                   а не inline-стилем: на свежей странице element.style.display === '',
-                   поэтому сравнение с 'none' не срабатывало и панель не открывалась
-                   (та же ловушка, что уже исправлена в Queue.js — смотрим
-                   вычисленный стиль). */
-                const isHidden = !chatHis ||
-                    getComputedStyle(chatHis).display === 'none';
-
-                if (isHidden) {
-                    /* Публичная функция ChatHistory надёжнее клика по кнопке ☢:
-                       обработчик FAB вешается в utils.js по ссылке, захваченной
-                       в момент построения панели кнопок. */
-                    if (typeof getopennewcatButtonPress === 'function') {
-                        getopennewcatButtonPress();
-                    } else {
-                        document.getElementById('opennewcat')?.click();
-                    }
-                }
-
-                setTimeout(() => {
-                    const select = document.getElementById('operatorstp');
-                    if (select) {
-                        select.value = this.getAttribute('data-id');
-                        select.dispatchEvent(new Event('change'));
-                        if (typeof findchatsoper === 'function') findchatsoper();
-                    }
-                }, 800);
+                // Имя передаём сразу: оператора другой группы в списке «Истории» нет
+                globalThis.chmafOpenOperatorChats?.(this.dataset.id, this.dataset.name);
             };
         });
     }
-
-    // === ALERT ==================================================================
-    const showEmergencyQueueAlert = (count) => {
-        const now = Date.now();
-        if (now - lastAlertTime < 5 * 60 * 1000) return;
-        // Отсчитываем паузу от ПОКАЗА, а не от клика «Принято»:
-        // иначе пока тревога не закрыта, звук играл бы каждые 8 секунд.
-        lastAlertTime = now;
-
-        document.querySelectorAll('.op-st-alert-overlay').forEach(el => el.remove());
-
-        const overlay = document.createElement('div');
-        overlay.className = 'op-st-alert-overlay';
-        overlay.innerHTML = `
-        <div class="op-st-alert-modal">
-            <div class="op-st-alert-icon">⚠️</div>
-            <h2 class="op-st-alert-title">Системная тревога</h2>
-            <p class="op-st-alert-text">
-                В основной очереди ТП критическая нагрузка: <br>
-                <b class="op-st-alert-count">${count} чатов</b>
-                <span class="op-st-alert-sub">Требуется немедленное подключение! 🚀</span>
-            </p>
-            <button class="op-st-alert-btn" id="op-st-alert-close">Принято, выхожу</button>
-        </div>`;
-        document.body.appendChild(overlay);
-
-        try {
-            alertAudio.currentTime = 0;
-            alertAudio.volume = 0.6;
-            alertAudio.play().catch(e => console.log('Audio play blocked or failed'));
-        } catch (e) { }
-
-        document.getElementById('op-st-alert-close').onclick = () => {
-            lastAlertTime = Date.now();
-            overlay.style.opacity = '0';
-            overlay.style.transition = 'opacity 0.4s ease';
-            setTimeout(() => overlay.remove(), 400);
-        };
-    };
 
     // === STYLES =================================================================
     const injectOpStatusStyles = () => {
@@ -667,6 +653,12 @@
             margin: 0 2px;
         }
 
+        .queue-trend { position: absolute; left: calc(100% + 5px); top: 50%; transform: translateY(-50%); fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+        .queue-trend.up { stroke: #fb7185; filter: drop-shadow(0 0 4px rgba(251, 113, 133, .6)); }
+        .queue-trend.down { stroke: #4ade80; filter: drop-shadow(0 0 4px rgba(74, 222, 128, .5)); }
+        .queue-trend path { animation: queueTrend 1.8s ease-in-out infinite; animation-delay: calc(var(--i) * .2s); }
+        @keyframes queueTrend { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+
         /* === QUEUE STAT ITEM (base) === */
         .queue-stat-item {
             display: flex;
@@ -757,6 +749,10 @@
             color: #67e8f9;
             text-shadow: 0 0 18px rgba(34, 211, 238, 0.5), 0 0 40px rgba(34, 211, 238, 0.2);
         }
+        .queue-stat-item.info-state.has-lost { background: rgba(245, 158, 11, .16); border-color: rgba(251, 191, 36, .6); }
+        .queue-stat-item.info-state.has-lost::after { background: #fbbf24; }
+        .queue-stat-item.info-state.has-lost .queue-label { color: #fcd34d; }
+        .queue-stat-item.info-state.has-lost .queue-value { color: #fde68a; text-shadow: 0 0 12px rgba(251, 191, 36, .5); }
         .queue-stat-item.info-state:hover {
             box-shadow: 0 6px 20px rgba(34, 211, 238, 0.14), inset 0 1px 0 rgba(255,255,255,0.04);
             border-color: rgba(34, 211, 238, 0.3);
@@ -1229,178 +1225,6 @@
         .sum-item.is-zero .sum-dot { background: #475569; box-shadow: none; }
         .sum-item.is-zero .sum-label { color: #7d8ca8; }
 
-        /* === ALERT MODAL === */
-        .op-st-alert-overlay {
-            position: fixed;
-            top: 0; left: 0;
-            width: 100vw; height: 100vh;
-            background: rgba(5, 5, 15, 0.9);
-            backdrop-filter: blur(20px) saturate(1.5);
-            -webkit-backdrop-filter: blur(20px) saturate(1.5);
-            z-index: var(--z-popout, 1001000);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            animation: opFadeIn 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-        }
-
-        .op-st-alert-modal {
-            background:
-                linear-gradient(135deg,
-                    rgba(15, 15, 30, 0.95) 0%,
-                    rgba(10, 10, 20, 0.98) 100%);
-            border: 1px solid rgba(255, 42, 42, 0.3);
-            border-radius: 24px;
-            padding: 50px 40px;
-            width: 480px;
-            text-align: center;
-            box-shadow:
-                0 0 60px rgba(255, 42, 42, 0.15),
-                0 20px 60px rgba(0, 0, 0, 0.6),
-                inset 0 1px 0 rgba(255, 255, 255, 0.05);
-            animation:
-                opPulseUltra 2.5s infinite,
-                opFadeIn 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-            color: #e2e8f0;
-            position: relative;
-            overflow: hidden;
-            backdrop-filter: blur(10px);
-        }
-
-        .op-st-alert-modal::before {
-            content: '';
-            position: absolute;
-            top: 0; left: 0;
-            width: 100%; height: 2px;
-            background: linear-gradient(90deg,
-                transparent,
-                #ff2a2a,
-                #ff6b6b,
-                #ff2a2a,
-                transparent);
-        }
-
-        .op-st-alert-modal::after {
-            content: '';
-            position: absolute;
-            top: -50%; left: -50%;
-            width: 200%; height: 200%;
-            background: radial-gradient(circle at 50% 0%, rgba(255, 42, 42, 0.1) 0%, transparent 50%);
-            pointer-events: none;
-        }
-
-        .op-st-alert-icon {
-            font-size: 56px;
-            margin-bottom: 20px;
-            filter: drop-shadow(0 0 20px rgba(255,42,42,0.8));
-            animation: opPulseIcon 2s infinite;
-        }
-
-        .op-st-alert-title {
-            color: #ff2a2a;
-            margin: 0 0 18px 0;
-            font-size: 26px;
-            font-weight: 900;
-            letter-spacing: 2px;
-            text-transform: uppercase;
-            text-shadow: 0 0 20px rgba(255,42,42,0.4);
-        }
-
-        .op-st-alert-text {
-            color: #94a3b8;
-            font-size: 16px;
-            line-height: 1.7;
-        }
-
-        .op-st-alert-count {
-            font-size: 36px;
-            color: #ff2a2a;
-            text-shadow: 0 0 20px rgba(255,42,42,0.5);
-            display: block;
-            margin: 15px 0;
-            font-weight: 900;
-        }
-
-        .op-st-alert-sub {
-            color: #cbd5e1;
-        }
-
-        .op-st-alert-btn {
-            margin-top: 35px;
-            padding: 14px 40px;
-            background: transparent;
-            border: 1px solid rgba(255, 42, 42, 0.5);
-            border-radius: 12px;
-            color: #ff6b6b;
-            font-weight: 800;
-            cursor: pointer;
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-            box-shadow:
-                0 0 15px rgba(255, 42, 42, 0.1),
-                inset 0 0 15px rgba(255, 42, 42, 0.05);
-            text-transform: uppercase;
-            letter-spacing: 2px;
-            font-size: 13px;
-            position: relative;
-            overflow: hidden;
-        }
-
-        .op-st-alert-btn::before {
-            content: '';
-            position: absolute;
-            top: 0; left: -100%;
-            width: 50%; height: 100%;
-            background: linear-gradient(90deg, transparent, rgba(255,255,255,0.15), transparent);
-            transform: skewX(-20deg);
-            animation: shimmer 2.5s infinite;
-        }
-
-        .op-st-alert-btn:hover {
-            background: rgba(255, 42, 42, 0.15);
-            color: #fff;
-            border-color: #ff2a2a;
-            box-shadow:
-                0 0 30px rgba(255, 42, 42, 0.3),
-                inset 0 0 20px rgba(255, 42, 42, 0.1);
-            transform: translateY(-3px);
-        }
-
-        @keyframes shimmer {
-            0% { left: -100%; }
-            100% { left: 200%; }
-        }
-
-        @keyframes opPulseIcon {
-            0%, 100% { transform: scale(1); filter: drop-shadow(0 0 20px rgba(255,42,42,0.8)); }
-            50% { transform: scale(1.1); filter: drop-shadow(0 0 30px rgba(255,42,42,1)); }
-        }
-
-        @keyframes opPulseUltra {
-            0% {
-                box-shadow:
-                    0 0 60px rgba(255, 42, 42, 0.15),
-                    0 20px 60px rgba(0, 0, 0, 0.6),
-                    inset 0 0 20px rgba(255, 42, 42, 0.05);
-            }
-            50% {
-                box-shadow:
-                    0 0 80px rgba(255, 42, 42, 0.25),
-                    0 20px 60px rgba(0, 0, 0, 0.6),
-                    inset 0 0 30px rgba(255, 42, 42, 0.1);
-            }
-            100% {
-                box-shadow:
-                    0 0 60px rgba(255, 42, 42, 0.15),
-                    0 20px 60px rgba(0, 0, 0, 0.6),
-                    inset 0 0 20px rgba(255, 42, 42, 0.05);
-            }
-        }
-
-        @keyframes opFadeIn {
-            from { opacity: 0; transform: scale(0.9) translateY(20px); }
-            to { opacity: 1; transform: scale(1) translateY(0); }
-        }
-
         /* === SCROLLBAR === */
         .op-st-main-container::-webkit-scrollbar {
             width: 4px;
@@ -1473,8 +1297,7 @@
         .op-st-row .op-st-next { border-right-color: rgb(var(--st-rgb)); filter: none; }
 
         @media (prefers-reduced-motion: reduce) {
-            .op-st-main-container, .op-st-main-container *, .op-st-main-container *::before, .op-st-main-container *::after,
-            .op-st-alert-overlay, .op-st-alert-overlay *, .op-st-alert-overlay *::before, .op-st-alert-overlay *::after {
+            .op-st-main-container, .op-st-main-container *, .op-st-main-container *::before, .op-st-main-container *::after {
                 animation-duration: 0.01ms !important;
                 animation-iteration-count: 1 !important;
                 transition-duration: 0.01ms !important;
@@ -1550,7 +1373,9 @@
 
         operstatusleftbar();
         if (opStatusInterval) clearInterval(opStatusInterval);
-        opStatusInterval = setInterval(operstatusleftbar, 8000);
+        opStatusInterval = setInterval(() => { if (!document.hidden) operstatusleftbar(); }, 8000);
+        // Вернулись на вкладку — сразу свежие данные
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) operstatusleftbar(); });
     }
 
     initializeStartOperStatus();

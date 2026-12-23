@@ -1,7 +1,9 @@
 /**
  * Transactions.js — «Анализ платежей» на accounting.skyeng.ru (поиск транзакций).
  * Подсвечивает строки по статусу (completed / failed / processing), отмечает
- * платёжные системы с автоплатежами и failed-платежи через overpay.
+ * платёжные системы с автоплатежами, отключённые системы и failed-платежи через Overpay.
+ * Пока подсветка включена, пересчитывает её сам, если таблица на странице изменилась.
+ * Подсказки сверены со статьёй «Способы оплаты» (Confluence, 339444617) 23.12.2026.
  *
  * Работает на сторонней (светлой) странице, поэтому стили самодостаточные:
  * styles.css расширения сюда не подключается.
@@ -11,9 +13,8 @@
 
     ['ps-fab-btn', 'ps-checker-panel', 'ps-custom-styles'].forEach((id) => document.getElementById(id)?.remove());
 
-    // Платёжные системы с поддержкой автоплатежей (рекуррент).
+    // Платёжные системы с поддержкой автоплатежей (рекуррент). Список подтверждён 23.12.2026.
     const PAYMENT_SYSTEMS = [
-        'bank131.agt',
         'gazprombank.skyeng.ano', 'gazprombank.skypro.ano', 'gazprombank.skysmart.ano',
         'payanyway.skyeng.ano', 'payanyway.skypro.ano', 'payanyway.skysmart.ano',
         'rsb.bank_card.skyeng.ano', 'rsb.bank_card.skypro.ano', 'rsb.bank_card.skysmart.ano',
@@ -25,12 +26,17 @@
         'tinkoff.skyeng', 'tinkoff.skypro.ano', 'tinkoff.skysmart-premium.ano', 'tinkoff.skysmart.ano'
     ];
 
+    // Отключены: платёж мог пройти раньше, но автоплатёж через них уже не сработает.
+    const DISABLED_SYSTEMS = ['bank131.agt'];
+
     // Совпадение целиком: «tinkoff.ano» не должен срабатывать внутри «tinkoff.anoXYZ».
     const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const RECURRENT_RE = new RegExp(`(^|[^a-z0-9._-])(${PAYMENT_SYSTEMS.map(escapeRe).join('|')})(?=$|[^a-z0-9._-])`, 'i');
+    const systemRe = (list) => new RegExp(`(^|[^a-z0-9._-])(${list.map(escapeRe).join('|')})(?=$|[^a-z0-9._-])`, 'i');
+    const RECURRENT_RE = systemRe(PAYMENT_SYSTEMS);
+    const DISABLED_RE = systemRe(DISABLED_SYSTEMS);
 
     const ROW_CLASSES = ['ps-row-completed', 'ps-row-failed', 'ps-row-processing'];
-    const CELL_CLASSES = ['ps-status-completed', 'ps-status-failed', 'ps-status-processing', 'ps-recurrent', 'ps-overpay-failed'];
+    const CELL_CLASSES = ['ps-status-completed', 'ps-status-failed', 'ps-status-processing', 'ps-recurrent', 'ps-disabled', 'ps-overpay-failed'];
 
     // Иконка «рекуррент» для ::before (CSS не принимает inline-SVG — отдаём data-URI).
     const PS_REFRESH_URI = 'data:image/svg+xml,' + encodeURIComponent(
@@ -114,6 +120,7 @@
         .ps-recurrent { background-color: #e3f0fd !important; color: #13406f !important; font-weight: 700 !important; box-shadow: inset 0 0 0 2px #2f6db3 !important; }
         .ps-head .crm-cicon, #ps-fab-btn .crm-cicon { vertical-align: -4px; }
         .ps-recurrent::before { content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; background: url("${PS_REFRESH_URI}") center / contain no-repeat; }
+        .ps-disabled { background-color: #eceff3 !important; color: #4b5565 !important; font-weight: 600 !important; box-shadow: inset 0 0 0 2px #97a3b4 !important; }
         .ps-overpay-failed { background-color: #efecff !important; color: #3f2f8f !important; font-weight: 700 !important; box-shadow: inset 0 0 0 2px #8b7cf0 !important; }
         .ps-overpay-badge {
             display: block; width: fit-content; margin-top: 4px; padding: 2px 8px;
@@ -142,7 +149,8 @@
             <div class="ps-stats" id="ps-details"></div>
             <div class="ps-legend">
                 <div class="ps-legend-item"><span class="ps-swatch" style="background:#e3f0fd;box-shadow:inset 0 0 0 2px #2f6db3"></span>Completed, система с автоплатежами</div>
-                <div class="ps-legend-item"><span class="ps-swatch" style="background:#efecff;box-shadow:inset 0 0 0 2px #8b7cf0"></span>Failed через overpay → «Белорусский банк»</div>
+                <div class="ps-legend-item"><span class="ps-swatch" style="background:#efecff;box-shadow:inset 0 0 0 2px #8b7cf0"></span>Failed через Overpay</div>
+                <div class="ps-legend-item"><span class="ps-swatch" style="background:#eceff3;box-shadow:inset 0 0 0 2px #97a3b4"></span>Completed, система отключена</div>
                 <div class="ps-legend-item"><span class="ps-swatch" style="background:#ddf5e9;box-shadow:inset 0 0 0 1px #5fcf98"></span>Completed</div>
                 <div class="ps-legend-item"><span class="ps-swatch" style="background:#fde3e4;box-shadow:inset 0 0 0 2px #e05a60"></span>Failed</div>
                 <div class="ps-legend-item"><span class="ps-swatch" style="background:#ffead6;box-shadow:inset 0 0 0 2px #f2a65a"></span>Processing</div>
@@ -176,17 +184,37 @@
         el.title = text;
     }
 
-    function scanAndHighlight() {
-        clearHighlighting();
-        const stats = { recurrent: 0, completed: 0, failed: 0, processing: 0, overpay: 0 };
-
+    /** Строки с платежами: { row, statusCell, psCell, status, ps }. */
+    function readRows() {
+        const rows = [];
         document.querySelectorAll('table tbody tr').forEach((row) => {
             const cells = row.querySelectorAll('td');
             if (cells.length < 5) return;
-            const statusCell = cells[1];
-            const psCell = cells[4];
-            const status = statusCell.textContent.toLowerCase().trim();
-            const ps = psCell.textContent.trim();
+            const [statusCell, psCell] = [cells[1], cells[4]];
+            const status = statusCell.textContent.toLowerCase().replace(/\s+/g, ' ').trim();
+            if (!status) return;
+            // Нашу же плашку в ячейке за текст страницы не считаем
+            const ps = [...psCell.childNodes].filter((n) => !n.classList?.contains('ps-overpay-badge')).map((n) => n.textContent).join('').trim();
+            rows.push({ row, statusCell, psCell, status, ps });
+        });
+        return rows;
+    }
+
+    const signature = (rows) => rows.map((x) => `${x.status}|${x.ps}`).join('\n');
+
+    let active = false;       // подсветка включена
+    let lastSignature = '';   // по какой таблице она сделана
+
+    function scanAndHighlight() {
+        clearHighlighting();
+        const rows = readRows();
+        active = true;
+        lastSignature = signature(rows);
+        const stats = { recurrent: 0, disabled: 0, completed: 0, failed: 0, processing: 0, overpay: 0 };
+        const other = new Map();    // прочие статусы → сколько
+        const unlisted = new Set(); // системы завершённых платежей, которых нет в списке автоплатежей
+
+        rows.forEach(({ row, statusCell, psCell, status, ps }) => {
 
             if (status.includes('failed')) {
                 stats.failed++;
@@ -196,10 +224,10 @@
                 if (/overpay/i.test(ps)) {
                     stats.overpay++;
                     psCell.classList.add('ps-overpay-failed');
-                    setTitle(psCell, 'Ошибка overpay: предложите оплату через «Белорусский банк»');
+                    setTitle(psCell, 'Overpay отклонил платёж, причину банк не раскрывает. Предложите другую карту, другой банк или повторить позже');
                     const badge = document.createElement('div');
                     badge.className = 'ps-overpay-badge';
-                    badge.textContent = 'Предложить «Белорусский банк»';
+                    badge.textContent = 'Другая карта, банк или позже';
                     psCell.appendChild(badge);
                 }
             } else if (status.includes('processing')) {
@@ -216,37 +244,58 @@
                     stats.recurrent++;
                     psCell.classList.add('ps-recurrent');
                     setTitle(psCell, 'Эта платёжная система поддерживает автоплатежи');
-                }
-            }
+                } else if (DISABLED_RE.test(ps)) {
+                    stats.disabled++;
+                    psCell.classList.add('ps-disabled');
+                    setTitle(psCell, 'Система отключена, автоплатёж не сработает');
+                } else if (ps) unlisted.add(ps.replace(/\s+/g, ' ').slice(0, 60));
+            } else other.set(status, (other.get(status) || 0) + 1);
         });
 
-        const verdict = $('ps-verdict');
-        if (stats.recurrent) {
-            verdict.dataset.tone = 'ok';
-            verdict.textContent = `Платежей с возможным автоплатежом: ${stats.recurrent}`;
-        } else if (stats.failed && !stats.completed) {
-            verdict.dataset.tone = 'warn';
-            verdict.textContent = `Все платежи в статусе failed (${stats.failed})`;
-        } else if (stats.completed) {
-            verdict.dataset.tone = 'info';
-            verdict.textContent = `Завершено: ${stats.completed}. Автоплатежи для этих систем не предусмотрены`;
-        } else {
-            verdict.dataset.tone = '';
-            verdict.textContent = 'Платежи в таблице не найдены';
-        }
+        const [tone, text] = verdictOf(rows.length, stats);
+        $('ps-verdict').dataset.tone = tone;
+        $('ps-verdict').textContent = text;
 
-        $('ps-recommendation').innerHTML = stats.overpay
-            ? `<div class="ps-recommend"><b>Overpay с ошибкой: ${stats.overpay}.</b> Предложите клиенту оплатить через «Белорусский банк».</div>`
-            : '';
+        const notes = [];
+        if (stats.processing && stats.completed) notes.push(`<b>В обработке: ${stats.processing}.</b> Дождитесь результата этих платежей.`);
+        if (stats.overpay) notes.push(`<b>Overpay с ошибкой: ${stats.overpay}.</b> Причину банк не раскрывает. Предложите другую карту, другой банк или повторить попытку позже.`);
+        if (stats.disabled) notes.push(`<b>Через отключённую систему: ${stats.disabled}.</b> Автоплатёж по ним не сработает.`);
+        $('ps-recommendation').innerHTML = notes.map((n) => `<div class="ps-recommend">${n}</div>`).join('');
 
         const lines = [
             ['С автоплатежом', stats.recurrent], ['Completed', stats.completed], ['Failed', stats.failed],
-            ['из них overpay', stats.overpay], ['Processing', stats.processing]
+            ['из них Overpay', stats.overpay], ['Processing', stats.processing],
+            ...[...other].map(([status, n]) => [`Другой статус: ${status}`, n])
         ].filter(([, n]) => n);
-        $('ps-details').innerHTML = lines.map(([label, n]) => `<span>${label}</span><b>${n}</b>`).join('');
+        const details = $('ps-details');
+        details.textContent = '';
+        const add = (tag, value) => { const el = document.createElement(tag); el.textContent = value; details.append(el); }; // текст со страницы — не HTML
+        for (const [label, n] of lines) { add('span', label); add('b', String(n)); }
+        if (unlisted.size) { add('span', `Без автоплатежей: ${[...unlisted].join(', ')}`); add('b', ''); }
     }
 
+    /** Главная строка панели: [цвет, текст]. */
+    function verdictOf(total, s) {
+        if (!total) return ['', 'Платежи в таблице не найдены'];
+        if (s.recurrent) return ['ok', `Платежей с возможным автоплатежом: ${s.recurrent}`];
+        if (s.completed) return ['info', `Завершено: ${s.completed}. Автоплатежей через эти системы нет`];
+        if (s.processing) return ['warn', `Есть платёж в обработке: ${s.processing}. Дождитесь его результата`];
+        if (s.failed === total) return ['warn', `Все платежи в статусе failed (${s.failed})`];
+        return ['info', s.failed ? `Завершённых платежей нет. Failed: ${s.failed}, другие статусы: ${total - s.failed}` : `Завершённых платежей нет, другие статусы: ${total}`];
+    }
+
+    // Таблица обновилась без перезагрузки страницы — пересчитываем. Собственные правки сигнатуру не меняют.
+    let rescanTimer = 0;
+    new MutationObserver(() => {
+        if (!active) return;
+        clearTimeout(rescanTimer);
+        rescanTimer = setTimeout(() => {
+            if (active && signature(readRows()) !== lastSignature) scanAndHighlight();
+        }, 300);
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+
     function resetHighlight() {
+        active = false;
         clearHighlighting();
         $('ps-verdict').dataset.tone = '';
         $('ps-verdict').textContent = 'Подсветка снята';

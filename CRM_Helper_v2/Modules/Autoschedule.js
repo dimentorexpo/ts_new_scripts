@@ -1,12 +1,15 @@
 /**
- * Autoschedule.js — «Автоподбор»: для каждой услуги ученика показывает,
- * доступен ли автоподбор преподавателя и почему нет.
+ * Autoschedule.js — «Автоподбор»: для каждой рабочей услуги ученика показывает,
+ * доступен ли автоподбор преподавателя, ссылку на него или причину, почему нет.
+ * Закрытые услуги проверяются только по кнопке.
  */
 (function () {
     'use strict';
 
     // Услуги, для которых автоподбор не применяется.
     const SKIP_SERVICE_TYPES = new Set(['english_adult_self_study', 'english_adult_not_native_speaker_talks_15min', 'life_adult']);
+
+    const MAX_PARALLEL = 6; // одновременных запросов: услуг бывают десятки
 
     const html = `
         ${crmWinHeader({
@@ -25,7 +28,7 @@
 
     createWindowCRM('AF_Autoschedule', 'winTopAutoSchedule', 'winLeftAutoSchedule', html);
     const win = document.getElementById('AF_Autoschedule');
-    win.style.width = '680px';
+    win.style.width = '760px';
     hideWindowOnDoubleClick('AF_Autoschedule');
 
     const input = document.getElementById('studentAPSearch');
@@ -50,13 +53,81 @@
         return configsPromise;
     }
 
-    /** Причины недоступности бывают строками или объектами — приводим к тексту. */
+    /** Причины бывают строками или объектами — приводим к тексту, служебный номер («17: …») убираем. */
     function formatReasons(reasons) {
-        if (!Array.isArray(reasons) || !reasons.length) return '';
-        return reasons.map((r) => (typeof r === 'string' ? r : r?.message || r?.title || r?.code || JSON.stringify(r))).join('; ');
+        if (!Array.isArray(reasons)) return '';
+        return reasons
+            .map((r) => (typeof r === 'string' ? r : r?.message || r?.title || r?.code || JSON.stringify(r)))
+            .map((text) => String(text).replace(/^\d+:\s*/, ''))
+            .join('; ');
+    }
+
+    function errorText(e) {
+        if (e.status === 401 || e.status === 403 || /не JSON/.test(e.message)) return 'Войдите в CRM заново';
+        return e.message;
+    }
+
+    /** Закрытая услуга: потеряна или некорректна (как в полосе по ученику). */
+    const isClosed = (s) => s.stage === 'lost' || (Array.isArray(s.incorrectnessReason) ? s.incorrectnessReason.length > 0 : !!s.incorrectnessReason);
+
+    /** Ссылка на автоподбор из ответа сервера; принимаем только https. */
+    function safeLink(raw) {
+        try {
+            const url = new URL(String(raw));
+            return url.protocol === 'https:' ? url.href : '';
+        } catch (_) { return ''; }
     }
 
     let requestSeq = 0;
+
+    /** Проверяет услуги, не больше MAX_PARALLEL запросов сразу. Результат — как у Promise.allSettled. */
+    async function checkServices(items, seq) {
+        const results = new Array(items.length);
+        let next = 0;
+        const worker = async () => {
+            while (next < items.length && seq === requestSeq) {
+                const i = next++;
+                try {
+                    const value = await crmRequestJson(`https://teachers-schedule.skyeng.ru/api/education-services/${items[i].id}/auto-schedule/is-available/`, { method: 'GET' });
+                    results[i] = { data: value?.data || {} };
+                } catch (error) {
+                    results[i] = { error };
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL, items.length) }, worker));
+        return results;
+    }
+
+    function rowsHtml(items, results, names) {
+        return items.map((s, i) => {
+            const { data, error } = results[i];
+            let status;
+            let note;
+            if (error) {
+                status = '<span class="crm-pill">нет ответа</span>';
+                note = `<span class="is-muted">${crmEsc(errorText(error))}</span>`;
+            } else if (data.isAvailable === true) {
+                const link = safeLink(data.linkToTas);
+                status = '<span class="crm-pill" data-tone="ok"><span class="crm-dot"></span>Доступен</span>';
+                note = link
+                    ? `<button type="button" class="crm-btn crm-btn-sm" data-link="${crmEsc(link)}" title="${crmEsc(link)}">${crmIcon('copy', 14)} Скопировать ссылку</button>`
+                    : '—';
+            } else {
+                status = '<span class="crm-pill" data-tone="bad"><span class="crm-dot"></span>Недоступен</span>';
+                note = crmEsc(formatReasons(data.reasons) || '—');
+            }
+            return `<tr${isClosed(s) ? ' style="opacity:.6"' : ''}>
+                <td class="crm-mono">${crmEsc(s.id)}</td>
+                <td title="${crmEsc(s.serviceTypeKey)}">${crmEsc(names.get(s.serviceTypeKey) || s.serviceTypeKey)}${isClosed(s) ? ' <span class="crm-pill">закрыта</span>' : ''}</td>
+                <td>${status}</td>
+                <td class="is-wrap">${note}</td>
+            </tr>`;
+        }).join('');
+    }
+
+    let closedServices = []; // закрытые услуги показанного ученика, ещё не проверенные
+    let serviceNames = new Map();
 
     async function check() {
         const studentId = input.value.replace(/\D/g, '');
@@ -64,7 +135,7 @@
         if (studentId.length < 3) { input.focus(); return; }
 
         const seq = ++requestSeq;
-        crmSetBusy(btn, true);
+        closedServices = [];
         out.innerHTML = '<div class="crm-loading"><span class="crm-spinner"></span>Загружаю услуги ученика…</div>';
 
         try {
@@ -74,58 +145,63 @@
             ]);
             if (seq !== requestSeq) return;
 
-            const items = (services.data || []).filter((s) => !SKIP_SERVICE_TYPES.has(s.serviceTypeKey));
-            if (!items.length) {
-                out.innerHTML = '<div class="crm-empty">У ученика нет услуг, для которых работает автоподбор.</div>';
-                return;
-            }
-
-            const results = await Promise.allSettled(items.map((s) =>
-                crmRequestJson(`https://teachers-schedule.skyeng.ru/api/education-services/${s.id}/auto-schedule/is-available/`, { method: 'GET' })
-            ));
+            const all = (services.data || []).filter((s) => !SKIP_SERVICE_TYPES.has(s.serviceTypeKey));
+            const open = all.filter((s) => !isClosed(s));
+            const results = await checkServices(open, seq);
             if (seq !== requestSeq) return;
 
-            const rows = items.map((s, i) => {
-                const title = names.get(s.serviceTypeKey) || s.serviceTypeKey;
-                const r = results[i];
-                let status;
-                let reason;
-                if (r.status === 'rejected') {
-                    status = '<span class="crm-pill">нет ответа</span>';
-                    reason = `<span class="is-muted">${crmEsc(r.reason.message)}</span>`;
-                } else {
-                    const available = r.value?.data?.isAvailable === true;
-                    status = available
-                        ? '<span class="crm-pill" data-tone="ok"><span class="crm-dot"></span>Доступен</span>'
-                        : '<span class="crm-pill" data-tone="bad"><span class="crm-dot"></span>Недоступен</span>';
-                    reason = crmEsc(formatReasons(r.value?.data?.reasons) || '—');
-                }
-                return `<tr>
-                    <td class="crm-mono">${crmEsc(s.id)}</td>
-                    <td title="${crmEsc(s.serviceTypeKey)}">${crmEsc(title)}</td>
-                    <td>${status}</td>
-                    <td class="is-wrap">${reason}</td>
-                </tr>`;
-            }).join('');
-
-            out.innerHTML = `
+            closedServices = all.filter(isClosed);
+            serviceNames = names;
+            const table = `
                 <div class="crm-table-wrap">
                     <table class="crm-table">
-                        <thead><tr><th>ID услуги</th><th>Услуга</th><th>Автоподбор</th><th>Причина</th></tr></thead>
-                        <tbody>${rows}</tbody>
+                        <thead><tr><th>ID услуги</th><th>Услуга</th><th>Автоподбор</th><th>Ссылка или причина</th></tr></thead>
+                        <tbody>${rowsHtml(open, results, names)}</tbody>
                     </table>
                 </div>`;
+            const empty = `<div class="crm-empty">${all.length ? 'Рабочих услуг нет.' : 'У ученика нет услуг, для которых работает автоподбор.'}</div>`;
+            out.innerHTML = (open.length ? table : empty) + (closedServices.length
+                ? `<button type="button" class="crm-btn crm-btn-sm" data-closed style="margin-top:8px">Показать закрытые услуги: ${closedServices.length}</button>` : '');
         } catch (e) {
             if (seq !== requestSeq) return;
-            out.innerHTML = `<div class="crm-empty is-error">Не удалось получить услуги: ${crmEsc(e.message)}. Проверьте ID и вход в CRM.</div>`;
-        } finally {
-            if (seq === requestSeq) crmSetBusy(btn, false);
+            const text = e.status === 404 ? 'Ученик с таким ID не найден' : errorText(e);
+            out.innerHTML = `<div class="crm-empty is-error">Не удалось получить услуги: ${crmEsc(text)}.</div>`;
         }
     }
 
+    /** Закрытые услуги добавляем к таблице, рабочие заново не запрашиваем. */
+    async function showClosed(button) {
+        const seq = requestSeq;
+        const items = closedServices;
+        button.disabled = true;
+        button.textContent = 'Проверяю…';
+        const results = await checkServices(items, seq);
+        if (seq !== requestSeq) return;
+        const rows = rowsHtml(items, results, serviceNames);
+        const body = out.querySelector('tbody');
+        if (body) body.insertAdjacentHTML('beforeend', rows);
+        else {
+            out.innerHTML = `<div class="crm-table-wrap"><table class="crm-table">
+                <thead><tr><th>ID услуги</th><th>Услуга</th><th>Автоподбор</th><th>Ссылка или причина</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        }
+        button.remove();
+    }
+
+    out.addEventListener('click', async (e) => {
+        const closed = e.target.closest('[data-closed]');
+        if (closed) { showClosed(closed); return; }
+        const link = e.target.closest('[data-link]');
+        if (!link) return;
+        if (await crmCopy(link.dataset.link)) crmToast('Ссылка на автоподбор скопирована', 'success', { duration: 2000 });
+        else crmToast('Не удалось скопировать ссылку', 'error');
+    });
+
+    let lastPerson = ''; // чья карточка была открыта при прошлом показе окна
+
     function clear() {
         requestSeq++;
-        crmSetBusy(btn, false);
+        lastPerson = '';
+        closedServices = [];
         input.value = '';
         input.classList.remove('is-invalid');
         out.innerHTML = EMPTY;
@@ -140,8 +216,16 @@
     document.getElementById('butAutoschedule').onclick = () => {
         if (!crmToggleWindow(win)) return;
         loadConfigs();
-        const personId = crmPersonIdFromUrl();
-        if (personId && !input.value) input.value = personId;
         input.focus();
+
+        const personId = crmPersonIdFromUrl();
+        if (!personId || personId === lastPerson) return; // тот же человек — оставляем как было
+        const roles = [...document.querySelectorAll('h1')].map((h) => h.textContent.trim().toLowerCase());
+        const teacher = roles.includes('преподаватель') || !!document.querySelector('div[data-qa="is-teacher-badge"]');
+        clear();
+        lastPerson = personId;
+        if (teacher) return; // автоподбор — только для учеников
+        input.value = personId;
+        if (roles.includes('ученик')) check();
     };
 })();

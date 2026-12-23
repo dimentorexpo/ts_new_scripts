@@ -336,6 +336,14 @@ themesCSS.textContent = `
     border-color: rgba(var(--bad), .6);
 }
 
+/* === Уже стоит в чате === */
+#AF_Themes :is(.theme-main-btn, .searchSubthemes, .af-recent button)[data-on], #AF_Themes .af-tag-row:has([data-on]) { border-color: rgba(var(--good), .65); }
+#AF_Themes :is(.theme-page, #foundSubthemes) .searchSubthemes[data-on]:not([data-state]), #AF_Themes .af-tag-row:has([data-on]):not(:has([data-state], :checked)) { background: rgba(var(--good), .12); }
+#AF_Themes :is(.theme-page, #foundSubthemes) .searchSubthemes[data-on]:not([data-state])::after { content: 'Стоит ✓'; color: #86efac; opacity: 1; }
+#AF_Themes #tags_body .searchSubthemes[data-on]:not([data-state])::after { content: '✓'; margin-left: auto; color: #86efac; font-weight: 700; }
+#AF_Themes #tags_body .searchSubthemes[data-on]:not([data-state]):hover::after { content: 'Снять'; color: #fca5a5; font-size: 12px; font-weight: 600; }
+#AF_Themes .theme-main-btn[data-on]::after { content: '✓'; margin-left: auto; color: #86efac; font-weight: 700; }
+
 #AF_Themes .af-empty { padding: 22px 12px; color: var(--muted); font-size: 13px; text-align: center; }
 
 /* === Теги === */
@@ -458,7 +466,7 @@ const win_Themes = `
         <div class="af-column">
             <div class="af-section-title">
                 <span>Теги</span>
-                <span class="af-section-note thonlyfortp">название ставит сразу, галочка отмечает</span>
+                <span class="af-section-note thonlyfortp">название ставит и снимает, галочка отмечает</span>
             </div>
             <div id="tags_body" class="af-grid-tags"></div>
             <div id="multitag_body" class="thonlyfortp">
@@ -507,6 +515,7 @@ window.getThemesButtonPress = function () {
     } else {
         afThemes.style.display = '';
         if (themesBtn) themesBtn.classList.add('active');
+        themesSyncChat(true);
     }
 };
 
@@ -515,7 +524,7 @@ function getThemesButtonPress() {
 }
 
 document.getElementById('AF_Themes').addEventListener('dblclick', e => {
-    if (checkelementtype(e)) document.getElementById('hideMeThemes').click();
+    if (checkelementtype(e) && readLocalStorage('dblhidewindow', '0') === '0') document.getElementById('hideMeThemes').click();
 });
 
 document.getElementById('hideMeThemes').addEventListener('click', () => {
@@ -532,7 +541,7 @@ document.getElementById('hideMeThemes').addEventListener('click', () => {
 });
 
 document.getElementById('themesinstr').addEventListener('click', () => {
-    window.open('https://confluence.skyeng.tech/pages/viewpage.action?pageId=140564971#id-%F0%9F%A7%A9...');
+    window.open('https://confluence.skyeng.tech/pages/viewpage.action?pageId=140564971#id-%F0%9F%A7%A9%D0%A0%D0%B0%D1%81%D1%88%D0%B8%D1%80%D0%B5%D0%BD%D0%B8%D0%B5ChatMasterAutoFaq-themes');
 });
 
 const THEMES_CACHE_KEY = 'chmafThemesCache:';
@@ -608,6 +617,72 @@ async function runThemeAction(btn, action) {
     return ok;
 }
 
+// ===== ЧТО УЖЕ СТОИТ В ЧАТЕ =====
+let themesChat = '';                 // чат, к которому относятся отмеченные галочки
+let chatMarks = null;                // { chatId, theme, tags: Set } — тема и теги этого чата
+let marksLoading = '';
+
+/** Сменился чат — снимаем галочки, чтобы не поставить их другому клиенту, и узнаём, что в нём стоит. */
+async function themesSyncChat(reload = false) {
+    let chatId = '';
+    try { chatId = getChatId() || ''; } catch { /* чат не выбран */ }
+    if (chatId && chatId !== themesChat) {
+        if (themesChat) clearTagSelection();
+        themesChat = chatId;
+    }
+    if (chatMarks && chatMarks.chatId !== chatId) { chatMarks = null; paintChatMarks(); }
+    if (!chatId || themesEl('AF_Themes').style.display === 'none') return;
+    if (marksLoading === chatId || (chatMarks && !reload)) return;
+
+    marksLoading = chatId;
+    try {
+        const payload = (await doOperationsWithConversations(chatId))?.payload;
+        if (marksLoading !== chatId || getChatId() !== chatId) return; // пока ждали, открыли другой чат
+        chatMarks = { chatId, theme: String(payload?.topicId?.value ?? ''), tags: new Set(parseChatTags(payload).map((tag) => tag.trim())) };
+        paintChatMarks();
+    } catch (error) {
+        console.warn('[ChMAF] Темы и теги чата не прочитаны:', error);
+        chatMarks ??= { chatId, theme: '', tags: new Set() }; // не повторяем запрос каждую секунду
+    } finally {
+        if (marksLoading === chatId) marksLoading = '';
+    }
+}
+window.themesSyncChat = themesSyncChat;
+
+function setMark(btn, on) {
+    if (on) btn.dataset.on = ''; else delete btn.dataset.on;
+}
+
+function paintChatMarks() {
+    const theme = chatMarks?.theme || '';
+    let section = null;
+    document.querySelectorAll('#themes_body .searchSubthemes, #foundSubthemes .searchSubthemes, #themesRecent button').forEach((btn) => {
+        const on = Boolean(theme) && btn.value === theme;
+        setMark(btn, on);
+        if (on && btn.dataset.theme) section = btn.dataset.theme;
+    });
+    document.querySelectorAll('.theme-main-btn').forEach((btn) => setMark(btn, btn.dataset.pageId === section));
+    document.querySelectorAll('#tags_body .searchSubthemes').forEach((btn) => {
+        const on = Boolean(chatMarks?.tags.has(btn.value.trim()));
+        setMark(btn, on);
+        btn.setAttribute('aria-pressed', String(on));
+        btn.title = `${btn.dataset.hint ? `${btn.dataset.hint}. ` : ''}${on ? 'Стоит в чате, нажмите, чтобы снять' : 'Нажмите, чтобы добавить к тегам чата'}`;
+    });
+}
+
+// Тему или теги поставили отсюда, шаблоном или быстрой кнопкой
+window.addEventListener('chmafPayloadSaved', ({ detail: { chatId, elements } }) => {
+    if (chatMarks?.chatId !== chatId) return;
+    for (const { name, value } of elements) {
+        if (name === 'topicId') chatMarks.theme = String(value);
+        if (name === 'tags') chatMarks.tags = new Set([].concat(value).map((tag) => String(tag).trim()));
+    }
+    paintChatMarks();
+});
+
+// Чат могли сменить только что: сверяемся до того, как сработает нажатие
+['pointerdown', 'keydown'].forEach((type) => themesEl('AF_Themes').addEventListener(type, () => themesSyncChat(), true));
+
 // ===== ЧАСТЫЕ ТЕМЫ =====
 // Свой счётчик у каждого отдела: ID тем у ТП и КЦ разные
 const themesUsageKey = () => `chmafThemeUsage:${KCThemesFlag ? 'KC' : 'TP'}`;
@@ -658,6 +733,7 @@ function renderRecentThemes() {
         return btn;
     }));
     box.dataset.count = String(top.length);
+    paintChatMarks();
     syncThemesView();
 }
 
@@ -755,10 +831,11 @@ function createTagButton(name, value, hint) {
     btn.className = 'searchSubthemes';
     btn.textContent = name;
     btn.value = value;
-    btn.title = `${hint ? `${hint}. ` : ''}Нажмите, чтобы сразу поставить только этот тег`;
+    btn.dataset.hint = hint || '';
     btn.addEventListener('click', async () => {
-        const ok = await runThemeAction(btn, () => newTaggg(value));
-        if (ok && value === 'smartroom') openSmartroomForm();
+        const remove = 'on' in btn.dataset;
+        const ok = await runThemeAction(btn, (chatId) => changeChatTags(chatId, { [remove ? 'remove' : 'add']: [String(value)] }));
+        if (ok && !remove && value === 'smartroom') openSmartroomForm();
     });
     return btn;
 }
@@ -892,13 +969,14 @@ function clearTagSelection() {
 themesEl('tags_body').addEventListener('change', updateMultitagButton);
 
 themesEl('multitag').addEventListener('click', async (e) => {
+    themesSyncChat(); // чат сменился — галочки уже не для него
     const btn = e.currentTarget;
     const tags = checkedTags();
     if (!tags.length || btn.dataset.state) return;
 
     btn.textContent = 'Ставлю теги…';
     const ok = await runThemeAction(btn, (chatId) =>
-        setChatPayload(chatId, [{ name: 'tags', value: tags }], 'Теги не поставлены, выбор сохранён'));
+        changeChatTags(chatId, { add: tags }));
 
     if (ok) {
         if (tags.includes('smartroom')) openSmartroomForm();
@@ -910,17 +988,20 @@ themesEl('multitag').addEventListener('click', async (e) => {
 });
 
 // ===== ПОИСК =====
+const searchForm = (text) => text.toLowerCase().replace(/ё/g, 'е');
+
 function renderFoundThemes() {
-    const query = themesEl('search4Theme').value.toLowerCase().trim();
+    const words = searchForm(themesEl('search4Theme').value).split(/\s+/).filter(Boolean);
     const found = themesEl('foundSubthemes');
     found.replaceChildren();
-    if (!query) return;
+    if (!words.length) return;
 
     let lastSection = null;
     document.querySelectorAll('#themes_body .searchSubthemes').forEach((source) => {
         const section = sectionNameOf(source);
-        // Ищем и по разделу: «оплата» покажет все темы оплаты
-        if (!`${section} ${source.textContent}`.toLowerCase().includes(query)) return;
+        // Слова в любом порядке, ищем и по разделу: «оплата» покажет все темы оплаты
+        const text = searchForm(`${section} ${source.textContent}`);
+        if (!words.every((word) => text.includes(word))) return;
 
         if (section !== lastSection) {
             const group = document.createElement('div');
@@ -962,9 +1043,11 @@ async function sendJiraLink() {
         input.focus();
         return;
     }
-    const ok = await runThemeAction(themesEl('linktojirasend'), (chatId) => {
-        if (window.location.href.includes('tickets/assigned')) sendCommentQuiet(link, chatId);
-        return setChatPayload(chatId, [{ name: 'taskUrl', value: link }], 'Ссылка на задачу не записана в чат');
+    const ok = await runThemeAction(themesEl('linktojirasend'), async (chatId) => {
+        const withNote = window.location.href.includes('tickets/assigned');
+        // Заметка — только после записи ссылки, иначе повтор после сбоя создаёт вторую такую же
+        if (!await setChatPayload(chatId, [{ name: 'taskUrl', value: link }], 'Ссылка на задачу не записана в чат')) return false;
+        return withNote ? sendCommentQuiet(link, chatId) : true;
     });
     if (ok) input.value = '';
 }

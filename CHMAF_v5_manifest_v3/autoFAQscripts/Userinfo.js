@@ -625,6 +625,7 @@ const win_serviceinfo = `
             <button title="Vimbot" id="openVimbotWindowsUserinfo" class="af-gl-btn af-gl-btn-icon" style="min-width: 34px;">${GLI.play}</button>
         </div>
 
+        <button type="button" id="cardOtherId" hidden title="Загрузить набранный ID" style="width:100%; margin-bottom:8px; padding:7px 10px; border:1px solid rgba(253,224,71,.4); border-radius:9px; background:rgba(253,224,71,.1); color:#fde047; font:600 12.5px/1.35 inherit; font-family:inherit; cursor:pointer;"></button>
         <div id="basicInfo" class="af-gl-info-container af-gl-info-compact">
             <div class="af-gl-info-main">
                 <div id="avatarWrapper" class="af-gl-avatar-wrapper-compact" style="display:none;">
@@ -706,7 +707,7 @@ const win_Timetable = `
 <div class="af-gl-wrapper" style="width: 440px;">
     <div class="af-gl-panel">
         <div class="af-gl-header chmaf-drag-handle" id="HeadTimetable" style="cursor: grab; justify-content: space-between;">
-            <span style="font-weight: 700; font-size: 15px;">${GLI.calendar} Расписание</span>
+            <span style="font-weight: 700; font-size: 15px;">${GLI.calendar} Расписание<span id="timetableOwner" style="display:block; margin-top:2px; color:#94a3b8; font-size:12px; font-weight:500;"></span></span>
             <button class="af-gl-btn af-gl-btn-icon" id="hideMeTT" style="color: #ef4444; min-width: 34px;">${GLI.close}</button>
         </div>
         <div class="af-gl-row" style="justify-content: center; gap: 10px;">
@@ -754,6 +755,19 @@ const getStudentId = () => {
  * с ним, а не с полем ввода: там уже может быть набран следующий ID.
  */
 const getCardUserId = () => stid || getStudentId();
+
+/** В поле набран другой ID, а карточка ещё от прежнего: приглушаем её и говорим, чья она. */
+function syncCardOwner() {
+    const typed = document.getElementById('idstudent')?.value.trim() || '';
+    const other = Boolean(stid && typed && typed !== stid);
+    const note = document.getElementById('cardOtherId');
+    note.hidden = !other;
+    note.textContent = other ? `Открыт ${stid}, нажмите поиск, чтобы открыть ${typed}` : '';
+    ['basicInfo', 'serviceList', 'complektList'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.style.opacity = other ? '.45' : '';
+    });
+}
 
 /**
  * Номер текущей загрузки. Новый поиск и «Очистить» его увеличивают, и ответы
@@ -832,6 +846,7 @@ function resetUserCard() {
     userUtcOffset = null;
     renderUserTime();
     resetOtp();
+    syncCardOwner();
 }
 
 const openLinkInNewTab = (userId, url) => {
@@ -1010,6 +1025,7 @@ function getUserStatus(sid, seq) {
                 if (!lnkToAddStatus) return reject(new Error('Элемент #usrType не найден'));
 
                 let lnkForStatus = document.getElementById('userStatusBadge');
+                if (lnkForStatus?.matches('button')) { lnkForStatus.remove(); lnkForStatus = null; } // была кнопка «статус ?»
                 if (!lnkForStatus) {
                     lnkForStatus = document.createElement('span');
                     lnkForStatus.id = 'userStatusBadge';
@@ -1030,6 +1046,24 @@ function getUserStatus(sid, seq) {
             }
         });
     });
+}
+
+/** Статус аккаунта не прочитался — говорим об этом и даём повторить. */
+function showUnknownStatus(userId, seq) {
+    if (!isCurrentLoad(seq)) return;
+    document.getElementById('userStatusBadge')?.remove();
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.id = 'userStatusBadge';
+    badge.textContent = 'статус ?';
+    badge.title = 'Не удалось узнать статус аккаунта. Нажмите, чтобы проверить ещё раз';
+    badge.style.cssText = 'margin-left:8px; padding:2px 8px; border:0; border-radius:6px; background:#64748b; color:#fff; font:700 11px/1.4 inherit; font-family:inherit; cursor:pointer;';
+    badge.onclick = () => {
+        badge.disabled = true;
+        badge.textContent = 'проверяем…';
+        getUserStatus(userId, seq).catch(() => showUnknownStatus(userId, seq));
+    };
+    document.getElementById('usrType').append(badge);
 }
 
 async function checkEmailAndPhoneIdentity(userId, seq) {
@@ -1127,6 +1161,8 @@ async function fetchAndDisplayLessons(type) {
     const userId = getStudentId();
     if (!userId || !btn || !out) return;
     const seq = ++lessonsSeq;
+    const name = userId === stid ? document.getElementById('usrName').textContent.trim() : '';
+    document.getElementById('timetableOwner').textContent = [name, userId].filter(Boolean).join(' · ');
 
     btn.disabled = true;
     out.innerHTML = '<div style="padding:20px; color:#94a3b8;">Загрузка...</div>';
@@ -1150,8 +1186,12 @@ document.getElementById('getlessonfuture')?.addEventListener('click', () => fetc
 document.getElementById('getlessonpast')?.addEventListener('click', () => fetchAndDisplayLessons('past'));
 
 document.getElementById('changeLocaleLng')?.addEventListener('click', async function () {
-    const userId = getStudentId();
-    if (!userId) return;
+    // Только открытая карточка: в поле уже может быть набран другой человек
+    const userId = stid;
+    if (!userId) {
+        userinfoNotify('Сначала откройте карточку: введите ID и нажмите поиск', 'warning');
+        return;
+    }
     this.disabled = true; this.innerHTML = GLI.loader;
     try {
         await sendMessageAsync({
@@ -1159,7 +1199,7 @@ document.getElementById('changeLocaleLng')?.addEventListener('click', async func
             fetchURL: `https://backend.skyeng.ru/api/persons/general/${userId}`,
             requestOptions: { method: 'PUT', body: JSON.stringify({ serviceLocale: 'ru' }), headers: { 'Content-Type': 'application/json' } }
         });
-        userinfoNotify('Язык изменён на русский');
+        userinfoNotify(`Язык изменён на русский: ${userId}`, 'success');
         this.innerHTML = GLI.check;
         if (stid === userId) document.getElementById('usrServLang').textContent = 'ru';
     } catch (e) {
@@ -1304,6 +1344,7 @@ async function crmstatus(userId, seq) {
     statusEl.style.display = 'none';
     statusEl.title = '';
     crmEl.style.display = 'none';
+    crmEl.onclick = null;
 
     try {
         const res = await sendMessageAsync({
@@ -1349,6 +1390,16 @@ async function crmstatus(userId, seq) {
         crmEl.innerHTML = icon;
     } catch (e) {
         console.error('crmstatus error:', e);
+        if (!isCurrentLoad(seq)) return;
+        // Пропавший значок было не отличить от «ещё грузится»
+        crmEl.title = 'Не удалось узнать о задачах. Нажмите, чтобы проверить ещё раз';
+        crmEl.style.display = '';
+        crmEl.innerHTML = GLI.question;
+        crmEl.onclick = () => {
+            crmEl.innerHTML = GLI.loader;
+            crmEl.onclick = null;
+            crmstatus(userId, seq);
+        };
     }
 }
 
@@ -1384,25 +1435,28 @@ async function getservices(stidNew, seq) {
             });
 
             complectData.data.forEach(service => {
+                // Данные об ученике или наборе бывают пустыми: из-за одной такой раньше не показывались все
+                const kitTitle = escapeUserinfoHtml(service.productKit?.title || 'Без названия');
+                const ownerId = service.student?.general?.id ?? stidNew;
                 if (service.incorrectnessReason == null) {
                     let sHtml = `<table class="af-gl-complect-table">`;
-                    service.educationServices.forEach(el => {
-                        let formattedText = typeof formatServiceType === 'function' ? formatServiceType(el.serviceTypeKey).formattedText : el.serviceTypeKey;
+                    (service.educationServices || []).forEach(el => {
+                        let formattedText = typeof formatServiceType === 'function' ? formatServiceType(String(el.serviceTypeKey || '')).formattedText : el.serviceTypeKey;
                         sHtml += `<tr>
-                            <td><a href="https://crm2.skyeng.ru/persons/${service.student.general.id}/services/${el.id}" target="_blank" style="color:inherit; text-decoration:none;">${el.id}</a></td>
+                            <td><a href="https://crm2.skyeng.ru/persons/${ownerId}/services/${el.id}" target="_blank" style="color:inherit; text-decoration:none;">${el.id}</a></td>
                             <td>${formattedText}</td>
-                            <td style="color: #fde047; font-weight: 700;">${el.balance}</td>
+                            <td style="color: #fde047; font-weight: 700;">${el.balance ?? '—'}</td>
                             <td><span class="af-gl-sync-btn" data-srvid="${el.id}" title="Синхронизировать">${GLI.refresh}</span></td>
                         </tr>`;
                     });
                     sHtml += `</table>`;
 
-                    let opNote = service.operatorNote ? `title="${service.operatorNote.replace(/"/g, '&quot;')}"` : "";
+                    let opNote = service.operatorNote ? `title="${String(service.operatorNote).replace(/"/g, '&quot;')}"` : "";
                     const stageClass = service.stage === "regular_lessons" ? "af-gl-bg-regular" : service.stage === "lost" ? "af-gl-bg-lost" : "af-gl-bg-success";
 
                     compTable.innerHTML += `<div class="af-gl-complect-card" style="margin-bottom:10px;">
                         <div class="af-gl-complect-header ${stageClass}" ${opNote}>
-                            ${GLI.cube} [${service.id}] ${escapeUserinfoHtml(service.productKit.title)}
+                            ${GLI.cube} [${service.id}] ${kitTitle}
                             <div style="font-size: 11px; opacity: 0.8; margin-top: 4px; font-weight: 500;">
                                 ${service.stage === "regular_lessons" ? "Регулярные занятия" : service.stage === "lost" ? "Потерянная" : service.stage}
                             </div>
@@ -1411,7 +1465,7 @@ async function getservices(stidNew, seq) {
                     </div>`;
                 } else {
                     compTable.innerHTML += `<div class="af-gl-complect-card" style="margin-bottom:10px; text-align:center; border: 1px solid rgba(220, 20, 60, 0.3); background: linear-gradient(145deg, rgba(220, 20, 60, 0.1), rgba(220, 20, 60, 0.05));">
-                        <div style="color: #fca5a5; font-weight: 600; font-size: 13px;">${GLI.alert} [${service.id}] '${escapeUserinfoHtml(service.productKit.title)}' — некорректна</div>
+                        <div style="color: #fca5a5; font-weight: 600; font-size: 13px;">${GLI.alert} [${service.id}] '${kitTitle}' — некорректна</div>
                     </div>`;
                 }
             });
@@ -1553,6 +1607,7 @@ async function getuserinfo() {
 
     resetUserCard();
     stid = userId;
+    syncCardOwner();
     const seq = userLoadSeq;
     const servTable = document.getElementById('servicetable');
     servTable.innerHTML = '<div class="af-gl-empty-state">Загрузка...</div>';
@@ -1572,6 +1627,7 @@ async function getuserinfo() {
         ]);
         if (statusResult.status === 'rejected') {
             console.warn('Статус пользователя не получен:', statusResult.reason);
+            showUnknownStatus(userId, seq);
         }
     } catch (err) {
         console.error('Ошибка загрузки данных пользователя:', err);
@@ -1583,6 +1639,7 @@ async function getuserinfo() {
 }
 
 document.getElementById('getidstudent')?.addEventListener('click', () => getuserinfo());
+document.getElementById('cardOtherId')?.addEventListener('click', () => getuserinfo());
 
 idstudentField?.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
@@ -1607,6 +1664,7 @@ idstudentField?.addEventListener('paste', (e) => {
 idstudentField?.addEventListener('input', () => {
     const digits = idstudentField.value.replace(/\D/g, '');
     if (digits !== idstudentField.value) idstudentField.value = digits;
+    syncCardOwner();
 });
 
 document.getElementById('clearservinfo')?.addEventListener('click', () => {

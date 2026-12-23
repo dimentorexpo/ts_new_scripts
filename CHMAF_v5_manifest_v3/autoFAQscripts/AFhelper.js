@@ -183,33 +183,100 @@ msg1Btn.addEventListener('click', function () {
 // ============================================================
 // Свой черновик ответа у каждого чата
 // ============================================================
-const afDrafts = new Map(); // chatId → текст
+// chatId → { text, tpl, phone, email }. tpl — из какого шаблона текст (уходит в AutoFAQ вместе с ответом).
+// Текст переживает обновление страницы, телефон и почта клиента — нет: их в хранилище не пишем.
+const AF_DRAFTS_KEY = 'afAnswerDrafts';
+const afDrafts = afReadDrafts();
 let afDraftChat = '';
 
-/** Открыли другой чат — прячем набранный текст и показываем черновик этого чата. */
+function afReadDrafts() {
+    try { return new Map(JSON.parse(sessionStorage.getItem(AF_DRAFTS_KEY) || '[]')); } catch { return new Map(); }
+}
+
+function afStoreDrafts() {
+    const list = [...afDrafts].filter(([, d]) => d.text).slice(-30).map(([id, d]) => [id, { text: d.text, tpl: d.tpl }]);
+    try { sessionStorage.setItem(AF_DRAFTS_KEY, JSON.stringify(list)); } catch { /* останутся до перезагрузки страницы */ }
+}
+
+/** Запоминает поля для чата, который был открыт. */
+function afKeepDraft() {
+    if (!afDraftChat) return;
+    const text = $af('inp').value;
+    const draft = {
+        text: text.trim() ? text : '',
+        tpl: text.trim() && template_flag === 1 ? { flag2: template_flag2, template: template_text, word: word_text } : null,
+        phone: $af('phone_tr')?.value || '',
+        email: $af('email_tr')?.value || ''
+    };
+    if (draft.text || draft.phone || draft.email) afDrafts.set(afDraftChat, draft); else afDrafts.delete(afDraftChat);
+    afStoreDrafts();
+}
+
+function afShowDraft(chatId) {
+    const draft = afDrafts.get(chatId);
+    $af('inp').value = draft?.text || '';
+    resetFlags();
+    if (draft?.tpl) {
+        template_flag = 1;
+        template_flag2 = draft.tpl.flag2;
+        template_text = draft.tpl.template;
+        word_text = draft.tpl.word;
+    }
+}
+
+/** Открыли другой чат — прячем набранное и показываем то, что относится к этому чату. */
 function afSyncDraft() {
     const inp = $af('inp');
     let chatId = '';
     try { chatId = getChatId() || ''; } catch { /* чат не выбран */ }
     if (!inp || !chatId || chatId === afDraftChat) return;
-    const text = inp.value;
     if (afDraftChat) {
-        if (text.trim()) afDrafts.set(afDraftChat, text); else afDrafts.delete(afDraftChat);
-        inp.value = afDrafts.get(chatId) || '';
-    } else if (!text.trim()) {
-        // Текст, набранный до выбора чата, остаётся в поле и достаётся первому открытому чату
-        inp.value = afDrafts.get(chatId) || '';
+        afKeepDraft();
+        afShowDraft(chatId);
+        const draft = afDrafts.get(chatId);
+        for (const [id, key] of [['phone_tr', 'phone'], ['email_tr', 'email']]) {
+            const field = $af(id);
+            if (field) field.value = draft?.[key] || '';
+        }
+    } else if (!inp.value.trim()) {
+        // Набранное до выбора чата остаётся в полях и достаётся первому открытому чату
+        afShowDraft(chatId);
     }
     afDraftChat = chatId;
 }
 window.afSyncDraft = afSyncDraft;
 
-/** Ответ ушёл: чистим поле, а если уже открыт другой чат — черновик того, куда отправляли. */
+/** Ответ ушёл: чистим поле, а если уже открыт другой чат — черновик того, куда отправляли. Телефон и почта остаются. */
 function afAnswerSent(text, chatId = '') {
     const inp = $af('inp');
-    if (inp.value === text && (!chatId || chatId === afDraftChat)) inp.value = '';
-    for (const [id, draft] of afDrafts) if (draft === text && (!chatId || id === chatId)) afDrafts.delete(id);
+    if (inp.value === text && (!chatId || chatId === afDraftChat)) {
+        inp.value = '';
+        resetFlags();
+    }
+    for (const [id, draft] of afDrafts) {
+        if (draft.text === text && (!chatId || id === chatId)) Object.assign(draft, { text: '', tpl: null });
+    }
+    if (chatId === afDraftChat) afKeepDraft(); else afStoreDrafts();
 }
+
+/**
+ * Осталось ли в тексте что-то от вставленного шаблона. Если его стёрли и написали своё,
+ * ответ не должен уйти в AutoFAQ с пометкой этого шаблона.
+ */
+function afStillTemplate(text) {
+    const source = templatesAF.find((entry) => entry[0] === template_text)?.[5];
+    if (!source) return true; // исходный текст неизвестен — верим пометке
+    const words = (value) => String(value).toLowerCase().replace(/<[^>]*>/g, ' ').match(/[\p{L}\d]{4,}/gu) || [];
+    const original = new Set(words(source));
+    if (!original.size) return true;
+    const now = new Set(words(text));
+    return [...original].filter((word) => now.has(word)).length / original.size >= 0.3;
+}
+
+$af('inp').addEventListener('input', function () {
+    if (!this.value.trim()) resetFlags(); // шаблон стёрли полностью
+    afKeepDraft();
+});
 
 // Чат могли сменить только что: сверяемся до того, как текст отправят, вставят или начнут набирать
 ['pointerdown', 'keydown', 'focusin'].forEach((type) => $af('AF_helper').addEventListener(type, afSyncDraft, true));
@@ -232,6 +299,7 @@ $af('snd').addEventListener('click', function () {
     afWithLock(this, async () => {
         try {
             if (msgBtn.textContent === 'Чат') {
+                if (template_flag === 1 && template_flag2 !== 1 && !afStillTemplate(textVal)) resetFlags();
                 if (template_flag === 1) {
                     if (template_flag2 === 1) await sendAnswerTemplate2(textVal, 1, ctx);
                     else await sendAnswerTemplate('', '', 1, textVal, 1, ctx);
@@ -250,10 +318,6 @@ $af('snd').addEventListener('click', function () {
 
         // Чистим, только если за время отправки текст не меняли
         afAnswerSent(textVal, ctx.chatId);
-        const phoneTr = $af('phone_tr');
-        const emailTr = $af('email_tr');
-        if (phoneTr) phoneTr.value = '';
-        if (emailTr) emailTr.value = '';
     });
 });
 
@@ -339,7 +403,7 @@ $af('sndbot').addEventListener('click', function () {
         const payload = {
             sessionId,
             conversationId,
-            text: textVal.split('\n')
+            text: escapeUnknownTags(textVal).split('\n')
                 .map((line) => (line.trim() ? `<p>${line}</p>` : '<p><br></p>'))
                 .join(''),
             suggestedAnswerDocId: 0

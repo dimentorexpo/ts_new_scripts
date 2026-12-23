@@ -158,43 +158,22 @@ async function getStats() {
         const [dateFrom, dateTo] = getDateRangeStata(dF.value, dT.value);
         console.log('📅 Запрос:', { opSection, dateFrom, dateTo });
 
-        const [activityData, staticData] = await Promise.all([
-            apiFetch(`${CONFIGSTAT.API.OPERATOR_ACTIVITY}?dateFrom=${dateFrom}&dateTo=${dateTo}`),
-            fetchStaticDataStat()
-        ]);
+        const activityData = await apiFetch(`${CONFIGSTAT.API.OPERATOR_ACTIVITY}?dateFrom=${dateFrom}&dateTo=${dateTo}`);
         if (runId !== statRunId) return; // запущен новый расчёт
 
         const rows = activityData.rows ?? activityData.data?.rows ?? activityData.result?.rows ?? [];
         if (!rows.length) { showError('📭 Нет данных за период'); return; }
 
         // Точное сравнение отдела. Раньше было includes(): отдел «ТП» захватывал
-        // и «ТПPrem-…», «ТП2Л-…» — в таблицу попадали чужие операторы.
+        // и «ТП ОС-…», «ТП2Л-…» — в таблицу попадали чужие операторы.
         const filteredOperators = rows.filter(r => getSectionOf(r.operator) === opSection).sort((a, b) => (b.conversationClosed || 0) - (a.conversationClosed || 0));
         if (!filteredOperators.length) { showError(`⚠️ Не найдено операторов "${opSection}"`); return; }
 
         window.activeopersId = filteredOperators.map(o => o.operatorId || o.id);
 
-        const availableOperators = (staticData.onOperator || [])
-            .filter(k => k.operator?.fullName)
-            .filter(k => {
-                if (getSectionOf(k.operator.fullName) !== opSection) return false;
-                if (k.operator.kbs?.length) return CONFIGSTAT.PRIORITY_KBS.some(x => k.operator.kbs.includes(x));
-                return true;
-            })
-            .map(k => ({ id: k.operator.id, fullName: k.operator.fullName }));
-
-        const chatCountPromises = availableOperators.map(op => {
-            const body = { serviceId: CONFIGSTAT.SERVICE_ID, mode: "Json", participatingOperatorsIds: [op.id], tsFrom: dateFrom, tsTo: dateTo, orderBy: "ts", orderDirection: "Asc", page: 1, limit: 1 };
-            return doOperationsWithHistory(body).then(res => res.total ?? 0).catch(err => { console.warn(`⚠️ chatCount ${op.fullName}:`, err.message); return 0; });
-        });
-
-        const chatCounts = await Promise.all(chatCountPromises);
-        if (runId !== statRunId) return;
-        const chatCountMap = new Map(availableOperators.map((op, i) => [op.fullName, chatCounts[i]]));
-
         // Раньше сюда передавался отдел («ТП»), а сравнивался он с полным именем —
         // ⭐ и подсветка «это я» не срабатывали никогда.
-        const rowRefs = renderStatsTable(filteredOperators, chatCountMap, myFullName);
+        const rowRefs = renderStatsTable(filteredOperators, myFullName);
         await getopersSLA(dateFrom, dateTo, window.activeopersId, progressBar, { rowRefs, runId });
 
     } catch (e) {
@@ -208,7 +187,7 @@ async function getStats() {
 // 🎨 РЕНДЕР ТАБЛИЦЫ
 // ============================================================================
 
-function renderStatsTable(operators, chatCountMap, currentOperator) {
+function renderStatsTable(operators, currentOperator) {
     const table = Object.assign(document.createElement('table'), {
         id: 'tableStats',
         style: `
@@ -251,12 +230,7 @@ function renderStatsTable(operators, chatCountMap, currentOperator) {
             position: relative;
         `;
 
-        if (text === 'AHT') {
-            th.innerHTML = `<span style="cursor:pointer;border-bottom:1px dashed #94a3b8;padding-bottom:2px;display:inline-flex;align-items:center;gap:6px;" class="aht-sort-btn" data-sort="asc" title="Сортировать по AHT">${(KCL_ICONS.timer || '').replace('class="kcl-ic"', 'class="kcl-ic" style="width:14px;height:14px"')}AHT ▲</span>`;
-            th.style.cursor = 'pointer';
-        } else {
-            th.innerHTML = thInner(text);
-        }
+        th.innerHTML = `<button type="button" class="stat-sort" data-col="${colIdx}" title="Сортировать: ${text}">${thInner(text)}<i></i></button>`;
 
         headerRow.appendChild(th);
     });
@@ -323,6 +297,7 @@ function renderStatsTable(operators, chatCountMap, currentOperator) {
             tdName.appendChild(badge);
         }
 
+        tdName.dataset.value = String(op.operator ?? ''); // без звёздочки: по нему сортируем
         tr.appendChild(tdName);
 
         ['chtclosed', 'chtcnt', 'sladata', 'csatdata', 'aclosedchatsdata', 'ahtdata'].forEach((attr, i) => {
@@ -335,7 +310,7 @@ function renderStatsTable(operators, chatCountMap, currentOperator) {
             `;
 
             if (attr === 'chtcnt') {
-                td.textContent = chatCountMap.get(op.operator) ?? 0;
+                td.textContent = '⏳';
                 td.className = 'chtcnt';
                 td.style.color = '#a9c0ff';
                 td.style.textShadow = '0 0 8px rgba(66, 104, 201, 0.5)';
@@ -355,6 +330,12 @@ function renderStatsTable(operators, chatCountMap, currentOperator) {
 
     // Добавляем CSS анимации (один раз)
     ensureStatStyle('chmaf-stat-table-anim', `
+        #tableStats .stat-sort { all: unset; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+        #tableStats .stat-sort:hover, #tableStats .stat-sort[data-dir] { color: #dbe5ff; }
+        #tableStats .stat-sort:focus-visible { outline: 2px solid #9ab5ff; outline-offset: 3px; border-radius: 4px; }
+        #tableStats .stat-sort i { width: 9px; font-style: normal; font-size: 9px; }
+        #tableStats .stat-sort[data-dir="desc"] i::before { content: '▼'; }
+        #tableStats .stat-sort[data-dir="asc"] i::before { content: '▲'; }
         @keyframes tableEntrance {
             from { opacity: 0; transform: translateY(20px) scale(0.95); }
             to { opacity: 1; transform: translateY(0) scale(1); }
@@ -378,15 +359,13 @@ function renderStatsTable(operators, chatCountMap, currentOperator) {
         output.innerHTML = '';
         output.appendChild(table);
     }
-    renderSummaryStats(operators, chatCountMap);
+    renderSummaryStats();
     return rowRefs;
 }
 
-function renderSummaryStats(operators, chatCountMap) {
+function renderSummaryStats() {
     const output = document.getElementById('outputstatafield');
     if (!output) return;
-
-    const totalTouched = operators.reduce((s, o) => s + (chatCountMap.get(o.operator) ?? 0), 0);
 
     const summary = Object.assign(document.createElement('div'), {
         style: `
@@ -402,7 +381,7 @@ function renderSummaryStats(operators, chatCountMap) {
 
     const stats = [
         { label: 'Закрыто чатов:', value: '<span id="allChatsClsd" class="stat-loading">⏳</span>', icon: 'check', accent: '#4ade80', color: '#a9c0ff', compact: true },
-        { label: 'Пощупано чатов:', value: totalTouched, icon: 'inbox', accent: '#6b8cff', color: '#a9c0ff', compact: true },
+        { label: 'Пощупано чатов:', value: '<span id="allChatsTouched" class="stat-loading">⏳</span>', icon: 'inbox', accent: '#6b8cff', color: '#a9c0ff', compact: true },
         { label: 'Средний %АЗ:', value: '<span id="avgAutoClosedGroup" class="stat-loading">⏳</span>', icon: 'bot', accent: '#38bdf8', color: '#a9c0ff', compact: true },
         { label: 'Средний CSAT:', value: '<span id="avgCsatonGroup" class="stat-loading">⏳</span>', icon: 'star', accent: '#fbbf24', color: '#a9c0ff', compact: true },
         { label: 'Средний AHT:', value: '<span id="avgAHTGroup" class="stat-loading">⏳</span>', icon: 'timer', accent: '#a78bfa', color: '#a9c0ff', compact: true },
@@ -634,6 +613,26 @@ function renderSummaryStats(operators, chatCountMap) {
     output.appendChild(summary);
 }
 
+/** Сортировка таблицы по столбцу. Строки без данных всегда внизу. */
+function sortStatsTable(table, col, dir) {
+    table.querySelectorAll('.stat-sort').forEach((btn) => {
+        if (Number(btn.dataset.col) === col) btn.dataset.dir = dir; else delete btn.dataset.dir;
+    });
+    const sign = dir === 'asc' ? 1 : -1;
+    const value = (row) => row.cells[col].dataset.value ?? row.cells[col].textContent.trim();
+    const rows = [...table.tBodies[0].rows].map((row) => ({ row, text: value(row), num: parseFloat(value(row)) }));
+    rows.sort((a, b) => {
+        if (col === 0) return sign * a.text.localeCompare(b.text, 'ru');
+        if (isNaN(a.num) || isNaN(b.num)) return isNaN(a.num) - isNaN(b.num);
+        return sign * (a.num - b.num);
+    });
+    for (const { row } of rows) {
+        row.style.animation = 'none'; // иначе при перестановке строки появляются заново
+        row.style.opacity = '1';
+        table.tBodies[0].append(row);
+    }
+}
+
 // ============================================================================
 // 🎯 getopersSLA
 // ============================================================================
@@ -678,6 +677,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
 
     let failedChats = 0;
     let failedPages = 0;
+    let totalTouched = 0;
 
     resetRateCounts();
     window.filteredarray = [];
@@ -732,7 +732,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
 
         if (!operatorIds[i]) {
             console.warn('⚠️ getopersSLA: у оператора нет ID —', opName);
-            ['chtclosed', 'sladata', 'csatdata', 'aclosedchatsdata', 'ahtdata'].forEach(k => { if (cells[k]) cells[k].textContent = '-'; });
+            ['chtclosed', 'chtcnt', 'sladata', 'csatdata', 'aclosedchatsdata', 'ahtdata'].forEach(k => { if (cells[k]) cells[k].textContent = '-'; });
             continue;
         }
 
@@ -753,9 +753,13 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                 break;
             }
             if (isStale()) return;
+            if (page === 1) {
+                // Все чаты с участием оператора — это и есть «Пощупано»
+                totalChatsForOper = response?.total || 0;
+                totalTouched += totalChatsForOper;
+                if (cells.chtcnt) cells.chtcnt.textContent = totalChatsForOper;
+            }
             if (!response?.items?.length) break;
-
-            if (page === 1) totalChatsForOper = response.total || 0;
 
             // Чаты страницы загружаем параллельно (по CONFIGSTAT.CONCURRENCY),
             // а считаем — строго по порядку, как раньше.
@@ -802,7 +806,8 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                 }
 
                 // 🎯 СТРОГАЯ ПРОВЕРКА ПО ОПЕРАТОРУ (для %АЗ, CSAT, SLA)
-                if (fres.operatorId === operatorIds[i]) {
+                // Чат, который оператор ещё ведёт, в «Закрыто», SLA и %АЗ не входит
+                if (fres.operatorId === operatorIds[i] && chmafIsClosedChat(item)) {
                     operclschatcount++;
                     totalChatsClosed[i] = operclschatcount;
                     window.operatorAutoClosedDetails[i].totalClosed = operclschatcount;
@@ -841,9 +846,6 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
 
                 // 🕒 РАСЧЁТ AHT — по аналогии с %АЗ
                 // Время от последнего назначения оператора до закрытия (или выхода из группы)
-                const closeEventAHT = messages.find(msg => msg.eventTpe === 'CloseConversation');
-                const isClosedNotPauseAHT = closeEventAHT && (!closeEventAHT.payload?.src || closeEventAHT.payload.src !== 'pause');
-
                 // Все назначения этого оператора (без фильтра по group — AssignToOperator может не содержать group)
                 const assignEventsAHT = messages.filter(msg =>
                     msg.eventTpe === 'AssignToOperator' && msg.payload?.oid === operatorIds[i]
@@ -855,22 +857,20 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                         msg.eventTpe === 'ChangeGroup' && msg.payload?.group === CONFIGSTAT.TARGET_GROUP_ID
                     );
 
-                // Момент, когда чат покинул нашу группу (ChangeGroup → другая группа)
-                const groupLeaveEvents = messages.filter(msg =>
-                    msg.eventTpe === 'ChangeGroup' &&
+                // Считаем от последнего назначения до того, что случилось раньше: чат закрыли или он ушёл в другую группу.
+                // События до назначения не берём: чат мог уходить из ТП и возвращаться несколько раз.
+                const lastAssignAHT = assignEventsAHT[assignEventsAHT.length - 1];
+                const startTimeAHT = new Date(lastAssignAHT?.ts);
+                const afterAssign = (msg) => new Date(msg.ts) > startTimeAHT;
+                const closeEventAHT = messages.find(msg => msg.eventTpe === 'CloseConversation' && afterAssign(msg));
+                const isClosedNotPauseAHT = closeEventAHT && closeEventAHT.payload?.src !== 'pause';
+                const leaveEventAHT = messages.find(msg =>
+                    msg.eventTpe === 'ChangeGroup' && afterAssign(msg) &&
                     msg.payload?.group && msg.payload.group !== CONFIGSTAT.TARGET_GROUP_ID
                 );
-                const groupTransferTime = groupLeaveEvents.length > 0
-                    ? new Date(groupLeaveEvents[0].ts)
-                    : null;
 
                 if (assignEventsAHT.length > 0 && isClosedNotPauseAHT && wasInOurGroup) {
-                    const lastAssignAHT = assignEventsAHT[assignEventsAHT.length - 1];
-                    const startTimeAHT = new Date(lastAssignAHT.ts);
-                    // Конец = минимум из (время закрытия, время выхода из группы)
-                    const endTimeAHT = groupTransferTime && groupTransferTime > startTimeAHT
-                        ? groupTransferTime
-                        : new Date(closeEventAHT.ts);
+                    const endTimeAHT = Math.min(new Date(closeEventAHT.ts), leaveEventAHT ? new Date(leaveEventAHT.ts) : Infinity);
                     const durationSecondsAHT = (endTimeAHT - startTimeAHT) / 1000;
 
                     if (durationSecondsAHT > 0) {
@@ -891,7 +891,8 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
         } while (page <= maxpage);
 
         // ОБНОВЛЕНИЕ ЯЧЕЕК ТАБЛИЦЫ
-        if (cells.sladata) cells.sladata.textContent = operclschatcount > 0 ? (100 - ((operatorOverdueChats[i] || 0) / operclschatcount * 100)).toFixed(1) + '%' : '100%';
+        if (cells.chtcnt?.textContent === '⏳') cells.chtcnt.textContent = '-'; // список не загрузился
+        if (cells.sladata) cells.sladata.textContent = operclschatcount > 0 ? (100 - ((operatorOverdueChats[i] || 0) / operclschatcount * 100)).toFixed(1) + '%' : '-';
         if (cells.chtclosed) cells.chtclosed.textContent = operclschatcount > 0 ? operclschatcount : '0';
         if (cells.csatdata) cells.csatdata.textContent = (arraycsatcount[i] && arraycsatsumma[i]) ? (arraycsatsumma[i] / arraycsatcount[i]).toFixed(2) : '-';
 
@@ -949,6 +950,10 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
 
     if (isStale()) return;
 
+    // Пока шла загрузка, выбрали сортировку — применяем её к готовым цифрам
+    const sorted = document.querySelector('#tableStats .stat-sort[data-dir]');
+    if (sorted) sortStatsTable(document.getElementById('tableStats'), Number(sorted.dataset.col), sorted.dataset.dir);
+
     // Подсчет оценок
     window.filteredarray.forEach(item => {
         if (item.Rate !== null) rateCounts[item.Rate] = (rateCounts[item.Rate] || 0) + 1;
@@ -966,6 +971,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
     setHTML('CSATDetails', renderCSATBreakdown(window.filteredarray));
 
     set('allChatsClsd', alloperChatsclsed);
+    set('allChatsTouched', totalTouched);
 
     // Добавляем вычисление Среднего %АЗ по всему отделу
     const avgAclsPct = alloperChatsclsed > 0 ? ((totalGroupAutoClosed / alloperChatsclsed) * 100).toFixed(1) + '%' : '0.0%';
@@ -2231,6 +2237,8 @@ function resetRateCounts() { rateCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }; }
 // 🎬 ИНИЦИАЛИЗАЦИЯ
 // ============================================================================
 
+let statAutoDate = ''; // сегодняшняя дата, которую окно поставило само
+
 function getbuttonGetStatButtonPress() {
     const win = document.getElementById('AF_StataAF');
     if (!win) return;
@@ -2251,36 +2259,33 @@ function getbuttonGetStatButtonPress() {
     const today = now.toISOString().split('T')[0];
 
     const f = document.getElementById("dateFromStat"), t = document.getElementById("dateToStat");
-    if (f && !f.value) f.value = today; if (t && !t.value) t.value = today;
+    // Страница открыта со вчера, а даты не меняли — ставим сегодня
+    const untouched = f?.value === statAutoDate && t?.value === statAutoDate;
+    if (f && (!f.value || untouched)) f.value = today;
+    if (t && (!t.value || untouched)) t.value = today;
+    if (f?.value === today && t?.value === today) statAutoDate = today;
 }
 
 // ============================================================================
 // 📊 checkload
 // ============================================================================
 
-async function checkload(department, flag) {
-    const time = document.getElementById("timeoutput"); if (time) time.value = new Date().toLocaleTimeString('ru-RU');KCL_TABS.forEach(id => document.getElementById(id)?.classList.remove('active-stat-tab'));
-
-    if (flag === 'КЦ') document.getElementById('buttonKCpower')?.classList.add('active-stat-tab');
-    if (flag === 'ТП') document.getElementById('buttonTPpower')?.classList.add('active-stat-tab');
-
-    const out = document.getElementById('outputstatafield'), load = document.getElementById('loadkctp'), loader = document.getElementById('msgloader');
-    if (out) out.style.display = 'none';
-    ['mystatfield', 'line2field', 'favfield'].forEach(id => document.getElementById(id)?.style.setProperty('display', 'none'));
-    if (load) { load.innerHTML = ''; load.style.display = ''; }
-    if (loader) {
-        loader.style.display = '';
-        document.getElementById('loader-text').textContent = '⏳ Анализ загрузки...';
-        document.getElementById('loader-progress').style.width = '100%';
-    }
+async function checkload(flag) {
+    const tab = flag === 'КЦ' ? 'buttonKCpower' : 'buttonTPpower';
+    const request = kclActivate(tab, 'loadkctp');
+    const load = document.getElementById('loadkctp');
+    if (load) load.innerHTML = '';
+    kclLoader(tab, '⏳ Анализ загрузки...', 100);
 
     try {
         const stat = await fetchStaticDataStat();
-        const sec = document.querySelector('.user_menu-dropdown-user_name')?.textContent.split('-')[0];
-        const deptPat = (sec === 'Prem' || sec === 'ТПPrem') ? 'Prem' : department;
+        if (request !== kclRequest) return; // пока ждали, открыли другую вкладку
+        kclSetTime(Date.now());
+        const sec = getSectionOf(document.querySelector('.user_menu-dropdown-user_name')?.textContent);
+        const dept = sec === 'Prem' ? 'Prem' : flag;
 
         const ops = (stat.onOperator || [])
-            .filter(o => o.operator?.fullName?.match(deptPat) && o.operator.status !== 'Offline')
+            .filter(o => getSectionOf(o.operator?.fullName) === dept && o.operator.status !== 'Offline')
             .map(o => ({ name: o.operator.fullName, status: { Online: '🟢', Busy: '🟡', Pause: '🔴' }[o.operator.status] || '⚪', chats: o.aCnt || 0 }))
             // Сначала онлайн, затем занят, в конце перерыв; внутри статуса — у кого меньше чатов, затем по имени
             .sort((a, b) => ({ '🟢': 0, '🟡': 1, '🔴': 2 }[a.status] ?? 3) - ({ '🟢': 0, '🟡': 1, '🔴': 2 }[b.status] ?? 3)
@@ -2296,7 +2301,7 @@ async function checkload(department, flag) {
             'КЦ': ['b6f7f34d-2f08-fc19-3661-29ac00842898'],
             'ТП': ['c7bbb211-a217-4ed3-8112-98728dc382d8', '8266dbb1-db44-4910-8b5f-a140deeec5c0']
         };
-        const queueIds = (sec === 'Prem' || sec === 'ТПPrem') ? ['c1262bdf-444a-41e1-974e-03d754dcff25'] : (QUEUE_GROUPS[flag] || []);
+        const queueIds = sec === 'Prem' ? ['c1262bdf-444a-41e1-974e-03d754dcff25'] : (QUEUE_GROUPS[flag] || []);
         const queueCnt = (stat.unAssigned || []).filter(i => queueIds.includes(i.groupId)).reduce((sum, i) => sum + Number(i.count || 0), 0);
         const queueColor = queueCnt === 0 ? '#86efac' : queueCnt <= 5 ? '#fcd34d' : '#fca5a5';
 
@@ -2361,9 +2366,10 @@ async function checkload(department, flag) {
             `;
         }
     } catch (e) {
+        if (request !== kclRequest) return;
         if (load) load.innerHTML = `<span style="color:red; padding-left:50px">Ошибка: ${escapeStatHtml(e.message)}</span>`;
     } finally {
-        if (loader) loader.style.display = 'none';
+        kclLoader(tab, null);
     }
 }
 
@@ -2380,17 +2386,39 @@ const statFavSave = () => {
 const KCL_PANES = ['outputstatafield', 'loadkctp', 'mystatfield', 'line2field', 'favfield'];
 const KCL_TABS = ['retreivestata', 'buttonMyChats', 'buttonLine2', 'buttonFav', 'buttonKCpower', 'buttonTPpower'];
 
+let kclTab = '';     // открытая вкладка: индикатор загрузки один на всех
+let kclRequest = 0;  // номер последнего открытия: опоздавшие ответы не показываем
+
 function kclActivate(tabId, paneId) {
     KCL_TABS.forEach(id => document.getElementById(id)?.classList.toggle('active-stat-tab', id === tabId));
     KCL_PANES.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = id === paneId ? '' : 'none'; });
-    const t = document.getElementById('timeoutput');
-    if (t) t.value = new Date().toLocaleTimeString('ru-RU');
+    kclTab = tabId;
+    kclLoader(tabId, null);
+    kclSetTime(null);
     ensureStatStyle('kcl-css', KCL_CSS);
+    return ++kclRequest;
 }
 
-// ---------- Скан архива за период: мои чаты, передачи на 2ЛТП, мои оценки ----------
+/** Время, когда данные действительно загружены: из памяти показываем прежнее, а не текущее. */
+function kclSetTime(at) {
+    const field = document.getElementById('timeoutput');
+    if (field) field.value = at ? new Date(at).toLocaleTimeString('ru-RU') : '';
+}
+
+/** Индикатор загрузки вкладки. text = null — скрыть. */
+function kclLoader(tabId, text, pct = 0) {
+    if (kclTab !== tabId) return;
+    document.getElementById('msgloader').style.display = text === null ? 'none' : '';
+    if (text === null) return;
+    document.getElementById('loader-text').textContent = text;
+    document.getElementById('loader-progress').style.width = `${pct}%`;
+}
+
+// ---------- Чаты за период ----------
+// «Мои чаты» читают только чаты с моим участием, «2ЛТП» — весь архив: там есть режим «Все»
 const KCL_L2_MARKERS = ['техподдержка 2-я линия', 'техподдержка 2 линия', '2-я линия crm2'];
-let kclScanState = { key: '', data: null, promise: null };
+const KCL_SCAN_TAB = { my: 'buttonMyChats', line2: 'buttonLine2' };
+const kclScans = { my: { key: '', data: null, promise: null }, line2: { key: '', data: null, promise: null } };
 
 function kclAnalyzeChat(item, conv, res) {
     const myId = res.myId;
@@ -2454,46 +2482,52 @@ function kclAnalyzeChat(item, conv, res) {
     }
 }
 
-async function kclScan(force = false) {
+async function kclScan(what, force = false) {
     const f = document.getElementById('dateFromStat')?.value;
     const t = document.getElementById('dateToStat')?.value;
     if (!f || !t) throw new Error('Выберите даты');
     const myId = typeof operatorId !== 'undefined' ? String(operatorId || '') : '';
     const key = `${f}|${t}|${myId}`;
-    if (!force && kclScanState.key === key) {
-        if (kclScanState.data) return kclScanState.data;
-        if (kclScanState.promise) return kclScanState.promise;
-    }
+    if (!force && kclScans[what].key === key) return kclScans[what].data || kclScans[what].promise;
 
     const [from, to] = getDateRangeStata(f, t);
-    const loader = document.getElementById('msgloader');
-    const loaderText = document.getElementById('loader-text');
-    const loaderBar = document.getElementById('loader-progress');
-    if (loader) loader.style.display = '';
+    const scan = kclScans[what] = { key, data: null, promise: null };
+    const current = () => kclScans[what] === scan; // выбрали другой период — прежний скан останавливаем
+    const progress = (done, total) => {
+        const pct = total ? Math.min(100, Math.round(done * 100 / total)) : 0;
+        if (current()) kclLoader(KCL_SCAN_TAB[what], `Анализ чатов: ${done} из ${total} (${pct}%)`, pct);
+    };
 
     const job = (async () => {
         const res = { key, myId, from: f, to: t, touched: 0, closed: 0, line2Mine: 0, rates: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, csatSum: 0, csatCnt: 0, line2: [], failed: 0, total: 0, mineTotal: 0, auto: [], slaBad: [], noTopic: [], byRate: { 1: [], 2: [], 3: [], 4: [], 5: [] } };
         let page = 1, done = 0;
-        while (true) {
-            const data = await apiFetch(CONFIGSTAT.API.QUEUES_ARCHIVE, {
+        res.at = Date.now();
+        while (current() && (myId || what === 'line2')) {
+            const query = {
                 serviceId: CONFIGSTAT.SERVICE_ID, mode: 'Json', tsFrom: from, tsTo: to,
                 orderBy: 'ts', orderDirection: 'Asc', page, limit: CONFIGSTAT.PAGE_LIMIT
-            }, 'POST');
+            };
+            const data = what === 'my'
+                ? await doOperationsWithHistory({ ...query, participatingOperatorsIds: [myId] })
+                : await apiFetch(CONFIGSTAT.API.QUEUES_ARCHIVE, query, 'POST');
             const items = data?.items || [];
             if (!items.length) break;
             if (page === 1) res.total = data.total || items.length;
 
             const convs = await mapWithConcurrency(items, 12, async (item) => {
+                if (!current()) return null;
                 try { return await doOperationsWithConversations(item.conversationId); }
                 catch (err) { res.failed++; return null; }
                 finally {
                     done++;
-                    const pct = res.total ? Math.min(100, Math.round(done * 100 / res.total)) : 0;
-                    if (loaderText) loaderText.textContent = `Анализ чатов: ${done} из ${res.total} (${pct}%)`;
-                    if (loaderBar) loaderBar.style.width = pct + '%';
+                    progress(done, res.total);
                 }
             });
-            items.forEach((item, i) => kclAnalyzeChat(item, convs[i] || {}, res));
+            items.forEach((item, i) => {
+                // В history есть и открытые чаты: в «закрыто», SLA и «без тематики» им рано
+                if (what === 'my' && !chmafIsClosedChat(item)) return;
+                kclAnalyzeChat(item, convs[i] || {}, res);
+            });
 
             if (page * CONFIGSTAT.PAGE_LIMIT >= (data.total || 0)) break;
             page++;
@@ -2502,16 +2536,15 @@ async function kclScan(force = false) {
         return res;
     })();
 
-    kclScanState = { key, data: null, promise: job };
+    scan.promise = job;
+    progress(0, 0);
     try {
-        const res = await job;
-        kclScanState = { key, data: res, promise: null };
-        return res;
+        return scan.data = await job;
     } catch (e) {
-        kclScanState = { key: '', data: null, promise: null };
+        scan.key = ''; // следующее открытие попробует снова
         throw e;
     } finally {
-        if (loader) loader.style.display = 'none';
+        scan.promise = null;
     }
 }
 
@@ -2592,17 +2625,19 @@ function kclMyDetails(res) {
 
 // ---------- Вкладка «Мои чаты» ----------
 async function kclOpenMy(force = false) {
-    kclActivate('buttonMyChats', 'mystatfield');
+    const request = kclActivate('buttonMyChats', 'mystatfield');
     const pane = document.getElementById('mystatfield');
     if (!pane) return;
     pane.innerHTML = '';
     try {
-        const res = await kclScan(force);
+        const res = await kclScan('my', force);
+        if (request !== kclRequest) return; // открыли другую вкладку или период
+        kclSetTime(res.at);
         const avg = res.csatCnt ? res.csatSum / res.csatCnt : null;
         const avgLvl = avg === null ? '' : avg >= 4.5 ? 'kcl-lvl-ok' : avg >= 4 ? 'kcl-lvl-busy' : 'kcl-lvl-alert';
         pane.innerHTML = `<div class="kcl">
             ${kclWarnings(res)}
-            <div class="kcl-tools"><span class="kcl-note" style="margin:0;flex:1">Мои чаты за ${escapeStatHtml(kclPeriod(res))} · всего в пуле: ${res.total}</span>${kclRefreshBtn('my')}</div>
+            <div class="kcl-tools"><span class="kcl-note" style="margin:0;flex:1">Мои чаты за ${escapeStatHtml(kclPeriod(res))}</span>${kclRefreshBtn('my')}</div>
             <div class="kcl-grid">
                 <div class="kcl-card kcl-blue">
                     <div class="kcl-head">${KCL_ICONS.inbox}<span>В работе</span></div>
@@ -2625,7 +2660,9 @@ async function kclOpenMy(force = false) {
         </div>`;
     } catch (e) {
         console.error('❌ Мои чаты:', e);
-        pane.innerHTML = kclErr(e);
+        if (request === kclRequest) pane.innerHTML = kclErr(e);
+    } finally {
+        if (request === kclRequest) kclLoader(kclTab, null);
     }
 }
 
@@ -2649,12 +2686,14 @@ function kclFmtTs(ts) {
 }
 
 async function kclOpenLine2(force = false) {
-    kclActivate('buttonLine2', 'line2field');
+    const request = kclActivate('buttonLine2', 'line2field');
     const pane = document.getElementById('line2field');
     if (!pane) return;
     pane.innerHTML = '';
     try {
-        const res = await kclScan(force);
+        const res = await kclScan('line2', force);
+        if (request !== kclRequest) return; // открыли другую вкладку или период
+        kclSetTime(res.at);
         pane.innerHTML = `<div class="kcl">
             ${kclWarnings(res)}
             <div class="kcl-tools">
@@ -2671,13 +2710,15 @@ async function kclOpenLine2(force = false) {
         kclFillLine2();
     } catch (e) {
         console.error('❌ 2ЛТП:', e);
-        pane.innerHTML = kclErr(e);
+        if (request === kclRequest) pane.innerHTML = kclErr(e);
+    } finally {
+        if (request === kclRequest) kclLoader(kclTab, null);
     }
 }
 
 function kclFillLine2() {
     const list = document.getElementById('kcl-l2-list');
-    const res = kclScanState.data;
+    const res = kclScans.line2.data;
     if (!list || !res) return;
     const q = (document.getElementById('kcl-l2-q')?.value || '').trim().toLowerCase();
     const rows = res.line2.filter(x => (kclL2Scope === 'all' || x.mine) && (!q || x.id.toLowerCase().includes(q) || (x.snippet || '').toLowerCase().includes(q) || (statFavs[x.id]?.comment || '').toLowerCase().includes(q)));
@@ -2818,11 +2859,11 @@ document.addEventListener('click', async (e) => {
     }
 
     const rateBtn = e.target.closest('[data-kcl-rate]');
-    if (rateBtn && kclScanState.data) {
+    if (rateBtn && kclScans.my.data) {
         kclRateSel = Number(rateBtn.dataset.kclRate);
         win.querySelectorAll('[data-kcl-rate]').forEach(b => b.classList.toggle('on', Number(b.dataset.kclRate) === kclRateSel));
         const list = document.getElementById('kcl-rate-list');
-        if (list) list.innerHTML = kclRateListHtml(kclScanState.data, kclRateSel);
+        if (list) list.innerHTML = kclRateListHtml(kclScans.my.data, kclRateSel);
         document.getElementById('kcl-rate-seg')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         return;
     }
@@ -2870,29 +2911,13 @@ document.addEventListener('click', (e) => {
         return;
     }
 
-    // 1.6. Сортировка AHT в таблице
-    const ahtSortBtn = e.target.closest('.aht-sort-btn');
-    if (ahtSortBtn) {
-        const currentSort = ahtSortBtn.getAttribute('data-sort');
-        const newSort = currentSort === 'asc' ? 'desc' : 'asc';
-        ahtSortBtn.setAttribute('data-sort', newSort);
-        ahtSortBtn.innerHTML = `${(KCL_ICONS.timer || '').replace('class="kcl-ic"', 'class="kcl-ic" style="width:14px;height:14px"')}${newSort === 'asc' ? 'AHT ▲' : 'AHT ▼'}`;
-
-        const table = document.getElementById('tableStats');
-        if (!table) return;
-
-        const tbody = table.querySelector('tbody');
-        const rows = Array.from(tbody.querySelectorAll('tr'));
-
-        rows.sort((a, b) => {
-            const ahtA = a.querySelector('[name="ahtdata"]')?.textContent || '-';
-            const ahtB = b.querySelector('[name="ahtdata"]')?.textContent || '-';
-            const valA = ahtA === '-' ? -1 : parseInt(ahtA);
-            const valB = ahtB === '-' ? -1 : parseInt(ahtB);
-            return newSort === 'asc' ? valA - valB : valB - valA;
-        });
-
-        rows.forEach(row => tbody.appendChild(row));
+    // 1.6. Сортировка таблицы: сначала по убыванию, фамилии — по алфавиту
+    const sortBtn = e.target.closest('.stat-sort');
+    if (sortBtn) {
+        const col = Number(sortBtn.dataset.col);
+        const first = col === 0 ? 'asc' : 'desc';
+        const second = col === 0 ? 'desc' : 'asc';
+        sortStatsTable(sortBtn.closest('table'), col, sortBtn.dataset.dir === first ? second : first);
         return;
     }
 
@@ -2988,36 +3013,23 @@ document.addEventListener('click', (e) => {
             break;
 
         case 'retreivestata':
-            ['loadkctp', 'mystatfield', 'line2field', 'favfield'].forEach(id => {
-                const el = document.getElementById(id);
-                if (el) el.style.display = "none";
-            });
-
-            const out = document.getElementById('outputstatafield');
-            if (out) out.style.display = "";
-
-            KCL_TABS
-                .forEach(id => document.getElementById(id)?.classList.remove('active-stat-tab'));
-
-            document.getElementById('retreivestata')?.classList.add('active-stat-tab');
+            kclActivate('retreivestata', 'outputstatafield');
+            kclSetTime(Date.now());
 
             showLoader();
 
             const progBar = document.getElementById('progress-bar');
             if (progBar) { progBar.style.width = '0%'; progBar.textContent = ''; }
 
-            const tOut = document.getElementById("timeoutput");
-            if (tOut) tOut.value = new Date().toLocaleTimeString('ru-RU');
-
             getStats();
             break;
 
         case 'buttonKCpower':
-            checkload(/КЦ/, 'КЦ');
+            checkload('КЦ');
             break;
 
         case 'buttonTPpower':
-            checkload(/ТП/, 'ТП');
+            checkload('ТП');
             break;
     }
 });

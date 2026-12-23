@@ -57,13 +57,15 @@
 
     // Бренд по serviceTypeKey (KC.html): есть adult → Skyeng; иначе kids/junior/klp/… → Skysmart; иначе Skyeng
     const KIDS_MARKERS = ['kids', 'junior', 'klp', 'preschool', 'homeschool', 'skysmart', 'chess_kids', 'mini_course_kids', 'f2g_kids', 'computer_courses'];
+    // КМ снято: «снят с КМ», «не на КМ», «КМ завершён». «Не снят с КМ» и «КМ не завершён» сюда не попадают.
+    const KM_OFF_RE = /(?<!(?:^|[^а-яё])не[ \t]+)(?<![а-яё])(?:снят[аоы]?|снял[аи]?)[ \t]+с[ \t]+(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)(?![а-яё])|(?<![а-яё])не[ \t]+на[ \t]+(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)(?![а-яё])|(?<![а-яё])(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)[ \t]*[-–—:]?[ \t]*заверш[её]н[аоы]?(?![а-яё])/gi;
     const KM_NOTE_RE = /(?<![а-яёa-z])км(?![а-яёa-z])|кризис|работе км/i;
 
     // ── Кеш по пользователю ─────────────────────────────────────────────────
     // Ключ — ID из адреса /persons/{id}. Переход между страницами одного пользователя запросов не повторяет.
     const cache = new Map();
     const readExpanded = () => { try { return localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; } };
-    const newEntry = () => ({ id: null, role: null, data: null, loading: false, pending: false, error: null, collapsed: !readExpanded(), reqToken: 0, tplBrand: null, tplOpen: null, tplFloat: false, tblOpen: null, mode: 'full', loadedAt: 0 });
+    const newEntry = () => ({ id: null, role: null, data: null, loading: false, pending: false, error: null, collapsed: !readExpanded(), reqToken: 0, tplFloat: false, tplOpened: new Map(), openTasks: new Set(), tblOpen: null, mode: 'full', loadedAt: 0 });
     let state = newEntry();
     let curMode = 'crm'; // для loadAll: полная загрузка + задачи + уроки сегодня
     // Режим по отделу оператора. Отдел задаётся в расширении (crmGetDepartment из content.js:
@@ -110,14 +112,15 @@
     }
 
     // На подстраницах (семья, услуги…) заголовка с ролью нет — берём тип пользователя из API (кеш по id)
-    const apiRole = new Map(), apiRoleReq = new Set();
+    const ROLE_RETRY_MS = 30000;
+    const apiRole = new Map(), apiRoleReq = new Map(); // id → не запрашивать раньше этого времени
     function roleFor(id) {
         const r = readRole();
         if (r) return r;
         if (apiRole.has(id)) return apiRole.get(id);
-        if (!apiRoleReq.has(id)) {
-            apiRoleReq.add(id);
-            getJson(SOURCES.person(id)).then((j) => { apiRole.set(id, String(j?.data?.type || 'unknown').toLowerCase()); }).catch(() => apiRoleReq.delete(id));
+        if (Date.now() >= (apiRoleReq.get(id) || 0)) {
+            apiRoleReq.set(id, Infinity); // ждём ответ
+            getJson(SOURCES.person(id)).then((j) => { apiRole.set(id, String(j?.data?.type || 'unknown').toLowerCase()); }).catch(() => apiRoleReq.set(id, Date.now() + ROLE_RETRY_MS));
         }
         return '';
     }
@@ -131,12 +134,16 @@
 
     // Запрос через bg.js (crmRequest из content.js): со страницы CRM внутренние API режет CORS,
     // а service worker ходит с правами расширения (host_permissions *.skyeng.ru).
+    const LOGIN_ERROR = 'Войдите в CRM заново';
     async function apiGet(url) {
         const opts = { method: 'GET', credentials: 'include', headers: { accept: 'application/json, text/plain, */*' } };
         await takeSlot();
         try {
-            return await crmRequest(url, opts);
+            const res = await crmRequestFull(url, opts);
+            if (/^\s*</.test(res.text)) throw new Error(crmIsLoginPage(res) ? LOGIN_ERROR : 'сервер вернул страницу вместо данных');
+            return res.text;
         } catch (e) {
+            if (e?.status === 401) throw new Error(LOGIN_ERROR);
             if (/Пустой ответ/.test(String(e?.message))) return ''; // пустое тело = «нет данных»
             throw e;
         } finally {
@@ -198,16 +205,6 @@
     // Услуги без преподавателя по определению (life_adult, self_study и т.п.)
     const NO_TEACHER_RE = /life_adult|self_study|(^|_)self($|_)|(^|_)talks(_|$)/i;
 
-    function typeTitle(key) {
-        try {
-            if (typeof formatServiceType === 'function') {
-                const r = formatServiceType(key);
-                return r?.formattedText || key;
-            }
-        } catch { /* ignore */ }
-        return key;
-    }
-
     // GET → JSON. 404 даёт null («нет данных / нет сущности»), прочие ошибки пробрасываются
     async function getJson(url) {
         try {
@@ -250,6 +247,26 @@
         };
     }
 
+    /** КМ: флаг из CRM, а без него — отметка в заметке оператора (кроме «снят с КМ» и подобных). */
+    function kmOf(src) {
+        const kmReason = src.isOnCrisisSupport === true ? 'флаг «Кризисное сопровождение»'
+            : KM_NOTE_RE.test(String(src.operatorNote || '').replace(KM_OFF_RE, ' ')) ? 'отметка в заметке оператора' : '';
+        return { km: !!kmReason, kmReason };
+    }
+    /** Услуги сверх MAX_SERVICES в таблицу не попадают, но КМ проверяем и по ним. */
+    async function loadKmOnly(studentId, base) {
+        const known = kmOf(base);
+        if (known.km) return { id: base.id, readOk: true, ...known };
+        try {
+            const v = await getJson(SOURCES.general(studentId, base.id));
+            return { id: base.id, readOk: true, ...kmOf({ ...base, ...(v?.data ?? v ?? {}) }) };
+        } catch { return { id: base.id, readOk: false, ...known }; }
+    }
+    // Сводка КМ по всем открытым услугам. unknown — подробности не загрузились, и признака КМ не видно
+    const kmAll = (d) => [...(d?.services || []), ...(d?.kmRest || [])];
+    const kmList = (d) => kmAll(d).filter((x) => x.km);
+    const kmUnknown = (d) => kmAll(d).filter((x) => !x.km && x.readOk === false);
+
     async function loadService(studentId, base, light = false, details = true) {
         const sid = base.id;
         // Краткий режим (ТП): промокод и отпуск не нужны — не запрашиваем.
@@ -268,8 +285,7 @@
         const g = gen.ok ? (gen.v?.data ?? gen.v ?? {}) : {};
         const src = { ...base, ...g }; // general полнее списка (operatorNote, isTeacherReplacementInProgress …)
         const note = String(src.operatorNote || '');
-        const km = src.isOnCrisisSupport === true || KM_NOTE_RE.test(note);
-        const kmReason = src.isOnCrisisSupport === true ? 'флаг «Кризисное сопровождение»' : (KM_NOTE_RE.test(note) ? 'отметка в заметке оператора' : '');
+        const { km, kmReason } = kmOf(src);
         // Корпоративная услуга: general.corporate не пустой ИЛИ paymentAgreement.companyContract не пустой
         // и/или договор компании в paymentAgreement (в «обычной» услуге оба поля пустые)
         const corp = !isEmpty(src.corporate) || !isEmpty(src.paymentAgreement?.companyContract) || !isEmpty(base.paymentAgreement?.companyContract);
@@ -475,12 +491,20 @@
             const sid = s.student?.general?.id;
             return sid === undefined || sid === null || String(sid) === String(id);
         });
-        const foreign = everything.length - all.length;
         // «Закрытые»: lost или некорректные — по ним ничего не считаем (KC.html)
         const isClosed = (s) => s.stage === 'lost' || !isEmpty(s.incorrectnessReason);
         const open = all.filter((s) => !isClosed(s));
+        // Чьи открытые услуги оплачивает этот человек
+        const mineSet = new Set(all), payeeMap = new Map();
+        for (const s of everything) {
+            if (!mineSet.has(s) && !isClosed(s)) payeeMap.set(String(s.student.general.id), personName(s.student));
+        }
+        const payees = [...payeeMap].map(([pid, name]) => ({ id: pid, name }));
         const take = open.slice(0, MAX_SERVICES);
-        const services = await Promise.all(take.map((b) => loadService(id, b, light, details)));
+        const [services, kmRest] = await Promise.all([
+            Promise.all(take.map((b) => loadService(id, b, light, details))),
+            Promise.all(open.slice(MAX_SERVICES).map((b) => loadKmOnly(id, b)))
+        ]);
         // Комплектации (education-service-kits): код продукта-комплектации нужен для охвата кросселла (домашний лицей, самоподготовка и т.п.)
         const kits = await kitsP;
         if (kits.status === 'fulfilled') { // не критично: без комплектаций охват считаем только по ключу услуги
@@ -522,24 +546,22 @@
         return {
             details, today, tasks, age,
             totalCount: all.length,
-            foreignCount: foreign,
+            foreignCount: everything.length - all.length,
             closedCount: all.length - open.length,
             skipped: open.length - take.length,
-            services,
+            services, kmRest, payees,
             crosssell: crossSellOf(services, open.length - take.length),
             brand: brandOf(services.map((x) => x.key))
         };
     }
 
     // ── Отрисовка ───────────────────────────────────────────────────────────
+    // Все даты полосы — по Москве, как и время уроков
     const fmtDate = (iso) => {
         const t = Date.parse(iso);
-        return isNaN(t) ? '' : new Date(t).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' });
+        return isNaN(t) ? '' : new Date(t).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: '2-digit' });
     };
     const chip = (text, cls = '') => `<span class="sth-chip ${cls}">${esc(text)}</span>`;
-    const svcHead = (r) => `#${esc(r.id)} ${esc(r.title)}`;
-    const details = (rows) => rows.length ? `<details class="sth-more"><summary>по услугам</summary><ul class="sth-list">${rows.join('')}</ul></details>` : '';
-    const li = (r, right, cls = '', extraChips = '') => `<li title="${esc(r.title)}"><span>${svcHead(r)}${extraChips}</span><b class="${cls}">${right}</b></li>`;
     const card = (cls, icon, label, val, sub = '', extra = '') => `<div class="sth-card ${cls}"><div class="sth-lbl">${ico(icon)}${label}</div><div class="sth-val">${val}</div>${sub ? `<div class="sth-sub">${sub}</div>` : ''}${extra}</div>`;
 
     // ── Шаблоны ученику (из KC.html) ────────────────────────────────────────
@@ -554,14 +576,14 @@
     function buildTemplates(d) {
         const sv = d.services || [];
         const out = [];
-        const km = sv.find((x) => x.km);
-        if (km) { // на КМ — только эта плашка
+        if (kmList(d).length) { // на КМ — только эта плашка
             out.push({ title: 'На КМ', tone: 'bad', svc: '', op: 'Ученик на КМ. Ничего не решай сам: собери, что сказал ученик, и передай КМ. Акции и подбор не предлагай.',
                 text: { skyeng: 'Ваш вопрос уже в работе старшего менеджера. Я передам ему ваше сообщение, и он вернётся с ответом.', skysmart: 'Вопрос по занятиям ребёнка уже в работе старшего менеджера. Я передам ему ваше сообщение, и он вернётся с ответом.' } });
             return out;
         }
         const rank = (t) => /Чёрная пятница/.test(t) ? 0 : /отпуск|Каникулы/i.test(t) ? 1 : /Мало уроков|Баланс кончился/.test(t) ? 2 : /преподавател|подбор/i.test(t) ? 3 : 4;
         for (const x of sv) {
+            if (x.readOk === false) continue; // подробности не загрузились — советовать не по чему
             if (x.noTeacherNeeded) continue; // life_adult / self_study / talks шаблонами не обслуживаем
             const from = out.length;
             const svc = `#${x.id} ${x.title}`;
@@ -607,7 +629,7 @@
                     const tail = `дарю вам промокод «${code}». Он даёт до {сколько уроков в подарок} уроков за оплату от {за сколько оплаченных занятий} занятий, промо нужно активировать до оплаты, в окне промокодов. Промо активен до ${dt} включительно, не упустите выгоду.`;
                     out.push({ title: 'Мало уроков', tone: 'act', svc, op: `На балансе ${b} ур. Напомни пополнить заранее. Размер бонуса${pr?.name ? '' : ', промокод и срок'} спросим перед копированием.`,
                         text: { skyeng: `На балансе осталось ${b} ${plural(b)}. Чтобы занятия шли без перерыва, баланс можно пополнить заранее, ${tail}`, skysmart: `На балансе у ребёнка осталось ${b} ${plural(b)}. Чтобы занятия шли без перерыва, баланс можно пополнить заранее, ${tail}` } });
-                } else if (b === 0 && !creditOn && x.firstPaid !== false) { // оплаты ещё не было → «Оплаты нет», а не «Баланс кончился»
+                } else if (b === 0 && !creditOn && !x.credit?.unknown && x.firstPaid !== false) { // оплаты ещё не было → «Оплаты нет», а не «Баланс кончился»
                     out.push({ title: 'Баланс кончился', tone: 'act', svc, op: 'На балансе 0 уроков. Не ставь занятие. Предложи оплату. Промокод корпоративным не предлагай.',
                         text: { skyeng: `На балансе сейчас 0 уроков. Успейте пополнить до следующего занятия${nl}. Если возникнут вопросы, пишите.`, skysmart: `На балансе у ребёнка сейчас 0 уроков. Успейте пополнить до следующего занятия${nl}. Если возникнут вопросы, пишите.` } });
                 }
@@ -654,6 +676,7 @@
         }
         return { br, list: [...groups.values()] };
     }
+    const tplKey = (t) => `${t.title}|${t.svcs.join()}`;
     function tplCards(list, br, openAll) {
         const chipsOf = (g) => g.svcs.map((x) => {
             const m = /^#(\S+)\s+(.*)$/.exec(x) || [];
@@ -661,8 +684,8 @@
             const kind = /adult/i.test(key) ? 'ad' : /kids|junior|klp|preschool|homeschool|skysmart/i.test(key) ? 'kd' : '';
             return `<span class="sth-svc ${kind}" title="${esc(x)}">${m[1] ? `<i>#${esc(m[1])}</i>` : ''}<b>${esc(key)}</b></span>`;
         }).join('');
-        if (!list.length) return '<div class="sth-sub">Сейчас нет применимых шаблонов (по услугам нет событий).</div>';
-        return list.map((t, i) => `<div class="sth-tpl ${t.tone}${openAll ? ' open' : ''}">
+        if (!list.length) return `<div class="sth-sub">${state.data?.services?.some((x) => x.readOk === false) ? 'Данные по услугам не загрузились, поэтому шаблоны не подобраны.' : 'Сейчас нет применимых шаблонов (по услугам нет событий).'}</div>`;
+        return list.map((t, i) => `<div class="sth-tpl ${t.tone}${(state.tplOpened.get(tplKey(t)) ?? openAll) ? ' open' : ''}" data-key="${esc(tplKey(t))}">
                 <div class="sth-tpl-h"><b>${esc(t.title)}</b>
                     <span class="sth-tpl-act">${t.docs ? `<a href="${DOCS_URL}" target="_blank" rel="noopener">Подробнее</a>` : ''}
                     <button type="button" class="sth-tpl-toggle">Текст</button>
@@ -670,16 +693,6 @@
                 ${t.svcs.length ? `<div class="sth-tpl-svcs">${chipsOf(t)}</div>` : ''}
                 <div class="sth-tpl-body"><div class="sth-tpl-op">${esc(g_op(t))}</div>
                 <div class="sth-tpl-say">${esc(t.text[br])}</div></div></div>`).join('');
-    }
-    function renderTemplates(d) {
-        const { br, list } = tplGroups(d);
-        state.tpl = list; // для кнопок «Копировать»
-        const km = list.length && list[0].title === 'На КМ';
-        const hot = km ? 'tpl-km' : list.length ? 'tpl-hot' : 'mute';
-        // По умолчанию раскрыт; оператор может свернуть, выбор запоминается для чата
-        return `<div class="sth-card wide sth-tplbox ${hot}"><details class="sth-fold" data-k="tplOpen"${state.tplOpen !== false ? ' open' : ''}><summary class="sth-lbl">${ico('tag')}Шаблоны ученику (${list.length})</summary>
-            <div class="sth-tpl-bar"><span class="sth-chip">${esc(d.brand)}</span><span class="sth-sub">бренд определён по услугам</span><button type="button" class="sth-float-btn">Поверх всего ⤢</button></div>
-            <div class="sth-tpl-list">${tplCards(list, br, list.length <= 2)}</div></details></div>`;
     }
     // Отдельный блок шаблонов убран: шаблоны по услугам — кнопки в таблице, все вместе — окно «Шаблоны».
     // Для КМ шаблон относится ко всему ученику и в таблице места не имеет, поэтому показываем одну красную строку.
@@ -745,10 +758,6 @@
         return `<span class="sth-hchip info" title="${esc(tipAll)}">Уроки сегодня: ${d.today.length}</span>`;
     }
     const LESSON_LVL_CLASS = { live: 'bad live', soon: 'warn soonp', later: 'warn', done: 'mute' };
-    function lessonRowInfo(l) {
-        return `${LESSON_TYPES[l.type] || l.type || ''} · ${l.sid || l.key ? `${l.sid ? '#' + l.sid + ' ' : ''}${l.key || ''}`.trim() : 'услуга не указана'} · ${l.teacher || 'без преподавателя'}${l.tid ? ' (ID ' + l.tid + ')' : ''}`;
-    }
-
     const liveNow = (d) => !!(d && d.today && d.today.length && lessonsLevel(d.today).live.length); // у ученика прямо сейчас идёт урок
     // ---- Ссылка-логинер (ключик у ID ученика и преподавателя) ----
     const keyBtn = (id, who) => /^\d+$/.test(String(id || ''))
@@ -816,11 +825,12 @@
             const raw = String(t.extra?.comment || '').trim();
             const cm = raw.replace(/\s+/g, ' ');
             const long = cm.length > 140 || raw.includes('\n');
-            return `<li class="sth-task ${groupKind(t)}" style="display:block"><div><span class="sth-grp ${groupKind(t)}">${groupKind(t) === 'out' ? ico('phoneOut') : groupKind(t) === 'l2' ? ico('layers2') : ''}${esc(t.operatorGroup?.title || t.operatorGroup?.name || '')}</span> <a class="sth-tlink" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(t.userId || state.id || '')}/customer-support/task/${encodeURIComponent(t.id)}" target="_blank" rel="noopener" title="Открыть задачу в CRM"><b>#${esc(t.id)}</b></a> · ${esc(t.type?.label || t.type?.name || '')}</div>
+            const opened = state.openTasks.has(String(t.id));
+            return `<li class="sth-task ${groupKind(t)}${opened ? ' open' : ''}" data-task="${esc(t.id)}" style="display:block"><div><span class="sth-grp ${groupKind(t)}">${groupKind(t) === 'out' ? ico('phoneOut') : groupKind(t) === 'l2' ? ico('layers2') : ''}${esc(t.operatorGroup?.title || t.operatorGroup?.name || '')}</span> <a class="sth-tlink" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(t.userId || state.id || '')}/customer-support/task/${encodeURIComponent(t.id)}" target="_blank" rel="noopener" title="Открыть задачу в CRM"><b>#${esc(t.id)}</b></a> · ${esc(t.type?.label || t.type?.name || '')}</div>
                 <div class="sth-tmeta">${t.status === 'waiting' ? '<span class="sth-wait">не взята в работу</span>' : t.status === 'processing' ? 'В работе у' : esc(t.status || '')}${t.operator?.name ? (t.status === 'processing' ? ' ' : ' · ') + esc(t.operator.name) : ''}${when ? ' · на ' + esc(when) : ''}${t.extra?.requestSubtopicLabel ? ' · ' + esc(t.extra.requestSubtopicLabel) : ''}</div>
                 ${cm ? `<div class="sth-cm-short" style="color:var(--mut)">${esc(cm.length > 140 ? cm.slice(0, 138) + '…' : cm)}</div>
                     <div class="sth-cm-full">${linkify(raw)}</div>
-                    ${long ? '<button type="button" class="sth-cm-toggle" data-more="Показать полностью" data-less="Свернуть">Показать полностью</button>' : ''}` : ''}</li>`;
+                    ${long ? `<button type="button" class="sth-cm-toggle" data-more="Показать полностью" data-less="Свернуть">${opened ? 'Свернуть' : 'Показать полностью'}</button>` : ''}` : ''}</li>`;
         });
         return card('wide ' + (waiting ? 'bad' : 'warn'), 'tag', 'Задачи ТП Исход / 2ЛТП', waiting ? `Не взято в работу: ${waiting} из ${mine.length}` : `Активных: ${mine.length}`, '', `<ul class="sth-list">${rows.join('')}</ul>`);
     }
@@ -837,17 +847,22 @@
     function renderData(d) {
         const sv = d.services;
         if (!sv.length) {
-            return card('mute', 'info', 'Услуги', 'Рабочих услуг нет', `всего: ${d.totalCount}, закрытых (lost / некорректных): ${d.closedCount}`)
+            const payeeLinks = d.payees.map((p) => `<a class="sth-open" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(p.id)}" target="_blank" rel="noopener" title="Открыть ученика в CRM">${ico('ext')}${esc(p.name ? `${p.name} · ${p.id}` : p.id)}</a>`).join(' ');
+            return (d.payees.length
+                ? card('wide mute', 'users', 'Услуги', `Оплачивает услуги ${d.payees.length > 1 ? 'других учеников' : 'другого ученика'}`, '', `<div>${payeeLinks}</div>`)
+                : card('mute', 'info', 'Услуги', 'Рабочих услуг нет', `всего: ${d.totalCount}, закрытых (lost / некорректных): ${d.closedCount}`))
                 + (state.mode === 'tp' ? lessonsCard(d) + tasksCard(d) : '');
         }
         const unk = (x) => x && x.unknown;
         const foot = `всего услуг: ${d.totalCount}${d.closedCount ? `, закрытых: ${d.closedCount}` : ''}${d.skipped ? `, не показано: ${d.skipped}` : ''}${d.foreignCount ? `, чужих (оплачивает): ${d.foreignCount}` : ''}`;
 
         // 1. Кризисное сопровождение (сводка; по каждой услуге — в таблице)
-        const km = sv.filter((x) => x.km);
+        const km = kmList(d), kmUnk = kmUnknown(d);
         const kmCard = km.length
-            ? card('bad km', 'shield', 'Кризисное сопровождение', `Да — на КМ: ${km.length} из ${sv.length}`, km.map((x) => `#${esc(x.id)}: ${esc(x.kmReason)}`).join('<br>'))
-            : card('ok', 'shield', 'Кризисное сопровождение', 'Нет');
+            ? card('bad km', 'shield', 'Кризисное сопровождение', `Да — на КМ: ${km.length} из ${kmAll(d).length}`, km.map((x) => `#${esc(x.id)}: ${esc(x.kmReason)}`).join('<br>'))
+            : kmUnk.length
+                ? card('mute', 'shield', 'Кризисное сопровождение', 'Нет данных', `не загрузились: ${kmUnk.map((x) => '#' + esc(x.id)).join(', ')}`)
+                : card('ok', 'shield', 'Кризисное сопровождение', 'Нет');
 
         // 2. Отпуск / каникулы
         const vac = sv.filter((x) => !unk(x.vacation) && x.vacation.active);
@@ -891,9 +906,10 @@
         // 5. Баланс (сводка)
         // 6. Преподаватели (сводка)
         const needT = sv.filter((x) => !x.noTeacherNeeded);
-        const noT = needT.filter((x) => !x.hasTeacher);
-        const tCard = card(noT.length ? 'warn' : 'ok', 'teacher', 'Преподаватели по услугам',
-            noT.length ? `Не закреплен: ${noT.length} из ${needT.length}` : 'Закреплен по всем услугам',
+        const tUnk = needT.filter((x) => !x.hasTeacher && x.readOk === false);
+        const noT = needT.filter((x) => !x.hasTeacher && x.readOk !== false);
+        const tCard = card(noT.length ? 'warn' : tUnk.length ? 'mute' : 'ok', 'teacher', 'Преподаватели по услугам',
+            noT.length ? `Не закреплен: ${noT.length} из ${needT.length}` : tUnk.length ? `Нет данных: ${tUnk.length} из ${needT.length}` : 'Закреплен по всем услугам',
             noT.some((x) => x.replacement) ? 'по части услуг подбор уже идёт' : '');
 
         // Таблица по каждой рабочей (не lost и не некорректной) услуге
@@ -912,10 +928,12 @@
                 .map(({ t, j }) => `<button type="button" class="sth-evbtn" data-j="${j}" title="${esc(t.op)}">${esc(t.title)}</button>`).join('') || '<span class="sth-pill mute">—</span>';
             const bCls = x.balance === null ? 'zero' : x.balance <= 0 ? 'neg' : (x.balance < 5 && !x.corp) ? 'warn' : 'pos';
             const cat = categoryOf(x.key);
-            const kmCell = x.km ? `<span class="sth-pill bad" title="${esc(x.kmReason)}">КМ</span>` : '<span class="sth-pill ok">нет</span>';
+            const kmCell = x.km ? `<span class="sth-pill bad" title="${esc(x.kmReason)}">КМ</span>`
+                : x.readOk === false ? '<span class="sth-pill mute" title="Подробности услуги не загрузились">?</span>' : '<span class="sth-pill ok">нет</span>';
             let tCell;
             if (x.noTeacherNeeded && !x.hasTeacher) tCell = '<span class="sth-pill mute">не требуется</span>';
             else if (x.hasTeacher) tCell = `<span class="sth-pill ok">${esc(x.teacherName || (x.tempName ? 'врем.: ' + x.tempName : 'есть'))}</span>`;
+            else if (x.readOk === false) tCell = '<span class="sth-pill mute" title="Подробности услуги не загрузились">?</span>';
             else if (x.replacement) tCell = '<span class="sth-pill warn">в подборе</span>';
             else tCell = '<span class="sth-pill bad">нет</span>';
             let vCell = '<span class="sth-pill mute">—</span>';
@@ -939,7 +957,7 @@
                 <td class="svc"><div class="svc-name" title="${esc(x.title)}"><a class="sth-lnk" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(state.id || '')}/services/${encodeURIComponent(x.id)}" target="_blank" rel="noopener" title="Открыть услугу в CRM"><b>#${esc(x.id)}</b></a> ${esc(x.title)}<a class="sth-open" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(state.id || '')}/services/${encodeURIComponent(x.id)}" target="_blank" rel="noopener" title="Открыть услугу в новой вкладке">${ico('ext')}Услуга</a></div>
                     <div class="svc-tags">${chip(brandOf([x.key]), 'brand')}${cat ? chip(cat) : ''}${x.corp ? chip('корп', 'corp') : ''}${x.stage ? chip(x.stage) : ''}</div></td>
                 ${cell(x.balance === null ? '—' : esc(x.balance) + (x.balance === 0 && !unk(x.credit) && x.credit ? ' · рассрочка' : ''), 'bal ' + bCls)}
-                ${cell(kmCell)}${cell(tCell)}${cell(vCell)}${cell(pCell)}${cell(cCell, 'cr')}${cell(apCell)}${showLast ? cell(x.lessons?.last ? `<span class="sth-pill ${new Date(x.lessons.last).getFullYear() < new Date().getFullYear() ? 'mute' : x.lessons.lastStatus === 'success' ? 'ok' : 'warn'}" title="Последний урок: ${x.lessons.lastStatus === 'success' ? 'проведён' : 'пропущен студентом'} (МСК)">${fmtDate(x.lessons.last)} ${esc(hhmm(x.lessons.last))} · ${x.lessons.lastStatus === 'success' ? 'Прошёл' : 'Пропущен студентом'}</span>` : '<span class="sth-pill mute">—</span>') : ''}${cell(evCell, 'ev')}
+                ${cell(kmCell)}${cell(tCell)}${cell(vCell)}${cell(pCell)}${cell(cCell, 'cr')}${cell(apCell)}${showLast ? cell(x.lessons?.last ? `<span class="sth-pill ${mskDay(x.lessons.last).slice(0, 4) < mskDay(Date.now()).slice(0, 4) ? 'mute' : x.lessons.lastStatus === 'success' ? 'ok' : 'warn'}" title="Последний урок: ${x.lessons.lastStatus === 'success' ? 'проведён' : 'пропущен студентом'} (МСК)">${fmtDate(x.lessons.last)} ${esc(hhmm(x.lessons.last))} · ${x.lessons.lastStatus === 'success' ? 'Прошёл' : 'Пропущен студентом'}</span>` : '<span class="sth-pill mute">—</span>') : ''}${cell(evCell, 'ev')}
             </tr>`;
         }).join('');
         const table = `<div class="sth-card wide mute"><details class="sth-fold" data-k="tblOpen"${state.tblOpen !== false ? ' open' : ''}><summary class="sth-lbl">${ico('info')}По каждой рабочей услуге (${esc(foot)}${hiddenN ? esc(', скрыто (life/self/talks): ' + hiddenN) : ''})</summary>
@@ -951,10 +969,17 @@
     /** Копирует и отмечает кнопку. Если буфер недоступен — говорит об этом, а не показывает «Скопировано». */
     async function copyFrom(btn, text, label) {
         if (!(await crmCopy(text))) { crmToast('Не удалось скопировать', 'error'); return false; }
+        // Повторный клик, пока висит «Скопировано»: исходную надпись берём из первого клика
+        const old = btn._copyTimer ? btn._copyText : btn.textContent;
+        clearTimeout(btn._copyTimer);
+        btn._copyText = old;
         btn.classList.add('done');
-        const old = btn.textContent;
         if (label) btn.textContent = label;
-        setTimeout(() => { btn.classList.remove('done'); if (label) btn.textContent = old; }, 1200);
+        btn._copyTimer = setTimeout(() => {
+            btn._copyTimer = 0;
+            btn.classList.remove('done');
+            if (label) btn.textContent = old;
+        }, 1200);
         return true;
     }
 
@@ -1020,8 +1045,9 @@
         const sv = d.services;
         const gu = growUp(d);
         if (gu.length) out.push(`<span class="sth-hchip warn" title="Возраст ${d.age}: услуги ${esc(gu.map((x) => x.key).join(', '))}">Нужно взросление</span>`);
-        const km = sv.filter((x) => x.km);
+        const km = kmList(d), kmUnk = kmUnknown(d);
         if (km.length) out.push(`<span class="sth-hchip bad" title="Кризисное сопровождение">КМ · ${km.length}</span>`);
+        else if (kmUnk.length) out.push(`<span class="sth-hchip info" title="Не загрузились услуги: ${esc(kmUnk.map((x) => '#' + x.id).join(', '))}">КМ: нет данных</span>`);
         const cr = sv.filter((x) => x.credit && !x.credit.unknown);
         if (cr.length) out.push(cr.some(creditLate) ? '<span class="sth-hchip bad" title="Есть просроченный этап рассрочки">Рассрочка: просрочка</span>' : '<span class="sth-hchip warn" title="Есть активная рассрочка">Рассрочка</span>');
         const vac = sv.filter((x) => x.vacation && !x.vacation.unknown && x.vacation.active);
@@ -1051,12 +1077,14 @@
                 const cmt = e.target.closest('.sth-cm-toggle');
                 if (cmt) {
                     const li = cmt.closest('li'); li.classList.toggle('open');
-                    cmt.textContent = li.classList.contains('open') ? cmt.dataset.less : cmt.dataset.more;
+                    const isOpen = li.classList.contains('open');
+                    cmt.textContent = isOpen ? cmt.dataset.less : cmt.dataset.more;
+                    state.openTasks[isOpen ? 'add' : 'delete'](li.dataset.task); // полоса перерисуется — останется раскрытым
                     return;
                 }
                 if (e.target.closest('a')) return; // клик по ссылке ничего не сворачивает
                 if (e.target.closest('.sth-refresh')) { refresh(); return; }
-                if (e.target.closest('.sth-float-btn, .sth-tplbtn')) { e.stopPropagation(); state.tplFloat = true; renderBlock(doc); loadDetails(); return; }
+                if (e.target.closest('.sth-tplbtn')) { e.stopPropagation(); state.tplFloat = true; renderBlock(doc); loadDetails(); return; }
                 if (e.target.closest('.sth-ov-close') || e.target.classList.contains('sth-ov')) { state.tplFloat = false; renderBlock(doc); return; }
                 const po = e.target.closest('.sth-promoopen');
                 if (po) {
@@ -1078,7 +1106,7 @@
                     return;
                 }
                 const tg = e.target.closest('.sth-tpl-toggle');
-                if (tg) { tg.closest('.sth-tpl').classList.toggle('open'); return; }
+                if (tg) { const el = tg.closest('.sth-tpl'); state.tplOpened.set(el.dataset.key, el.classList.toggle('open')); return; }
                 const cp = e.target.closest('.sth-copy');
                 if (cp) {
                     const t = state.tpl?.[+cp.dataset.i];
@@ -1109,7 +1137,7 @@
             if (shared?.kind === 'tp') {
                 const d = state.data;
                 const tasks = (d?.tasks || []).filter((t) => (TASK_GROUPS.test(t.operatorGroup?.name || '') || TASK_GROUP_TITLES.test(t.operatorGroup?.title || '')) && !TASK_DONE.test(t.status || ''));
-                state.collapsed = !(tasks.length || d?.services?.some((x) => x.km) || liveNow(d)); // и когда идёт урок
+                state.collapsed = !(tasks.length || kmList(d).length || liveNow(d)); // и когда идёт урок
             } else state.collapsed = pk !== 'profile';
         }
         block.classList.toggle('collapsed', state.collapsed);
@@ -1193,11 +1221,13 @@
         if (!id || !header) { block?.remove(); return; }
         if (!claimLock()) { block?.remove(); return; } // полосу уже рисует соседнее расширение
 
+        // Полоса выключена или отдел не выбран — выходим до запроса роли
+        syncShared();
+        if (!shared || shared.mode === 'off') { block?.remove(); return; }
+
         // Только ученик и родитель; у преподавателя и при неизвестной роли полосы нет
         const role = roleFor(id);
         if (role !== 'student' && role !== 'parent') { block?.remove(); return; }
-        syncShared();
-        if (!shared || shared.mode === 'off') { block?.remove(); return; }
         block?.classList.toggle('light', shared.theme === 'light');
         curMode = shared?.mode === 'tp' ? 'tp' : 'full';
         if (state.id && state.mode && state.mode !== curMode && !state.loading) { state.id = null; state.data = null; state.error = null; state.reqToken++; state.pending = true; }

@@ -29,7 +29,7 @@
     // Считаем по словам клиента в чате: сами сообщения и так загружаются, чтобы узнать,
     // ответил ли оператор. Чтобы научить категорию новому слову, допишите его корень в words.
     const TOPICS = [
-        { id: 'av', icon: 'mic', label: 'Звук и видео', words: /звук|микрофон|камер|наушник|(не|плохо|никто)[а-яё ]{0,12}(слыш|слышн)|(не|меня|друг друга)[а-яё ]{0,14}(видно|видит)|видеосвяз|эхо/g },
+        { id: 'av', icon: 'mic', label: 'Звук и видео', words: /звук|микрофон|камер|наушник|(не|плохо|никто)[а-яё ]{0,12}(слыш|слышн)|(не|меня|друг друга)[а-яё ]{0,14}(видно|видит)|видеосвяз|эхо|связ[а-яё]*[а-яё ]{0,20}(пропа|прерв|прерыв|оборв|обрыв|плох|нестаб|потеря)|(пропа|прерв|прерыв|оборв|обрыв|плох|нестаб|потеря)[а-яё]*[а-яё ]{0,14}связ/g },
         { id: 'join', icon: 'door', label: 'Вход в урок', words: /(зайти|войти|попасть|подключ|вход)[а-яё]*[а-яё ]{0,14}(урок|заняти|класс|комнат)|(урок|заняти|класс)[а-яё]*[а-яё ]{0,10}не (откр|нач|груз|запуск)|не откр[а-яё]*[а-яё ]{0,10}(урок|заняти|класс)|ссылк[а-яё]* на (урок|заняти)/g },
         { id: 'hw', icon: 'book', label: 'Домашка и материалы', words: /домашн|домашк|(^|[^а-яё])дз([^а-яё]|$)|задани|упражнен|словар|тетрад|материал|слайд/g },
         { id: 'plan', icon: 'cal', label: 'Расписание и переносы', words: /перен[её]с|перенос|расписани|отмен(ит|ен|а|я)|замен[а-яё]* преподават|отпуск|заморо|на паузу|время (урок|заняти)/g },
@@ -49,20 +49,50 @@
     };
     const GREETING = /^(здравствуйте|добр(ый|ое|ого) (день|вечер|утро|дня)|привет|hello|hi|ау|алло)[\s!.,)]*$/i;
 
-    /** Категория — та, чьих слов в сообщениях клиента больше; при равенстве выше в списке. */
-    function detectTopic(messages) {
-        const texts = (messages || []).filter((m) => m?.tpe === 'Question').slice(-12).reverse()
-            .map((m) => plainText(m.txt)).filter((t) => t && !GREETING.test(t));
-        if (!texts.length) return { id: 'none', text: '' };
+    /**
+     * Разговор с ботом приходит одним сообщением: «Assistant: … User: … Assistant: …».
+     * Возвращаем только реплики клиента; null — это обычное сообщение, не выгрузка.
+     */
+    const clientLines = (text) => {
+        const parts = text.split(/(?:^|\s)(User|Assistant|System|Bot):\s*/);
+        if (parts.length < 3) return null;
+        const lines = parts[0].trim() ? [parts[0].trim()] : [];
+        for (let i = 1; i < parts.length; i += 2) if (parts[i] === 'User') lines.push(parts[i + 1].trim());
+        return lines.filter(Boolean);
+    };
+    // Нажатие кнопки в меню бота («Уроки / Расписание») — это выбор раздела, а не описание проблемы
+    const isMenuChoice = (text) => /^[^/.!?,]{2,40}( \/ [^/.!?,]{2,40})+$/.test(text);
+    const cleanLine = (text) => text.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+    const useful = (text) => text && !GREETING.test(text);
+
+    const topicOf = (texts) => {
         const all = texts.join(' . ').slice(0, 2000).toLowerCase();
         let best = { id: 'other', n: 0 };
         for (const topic of TOPICS) {
             const n = topic.words ? new Set(all.match(topic.words) || []).size : 0;
             if (n > best.n) best = { id: topic.id, n };
         }
+        return best.id;
+    };
+
+    /** Категория — та, чьих слов в сообщениях клиента больше; при равенстве выше в списке. */
+    function detectTopic(messages) {
+        const typed = [], toBot = [], menu = [];
+        for (const m of (messages || []).filter((m) => m?.tpe === 'Question').slice(-12).reverse()) {
+            const text = plainText(m.txt);
+            const lines = clientLines(text);
+            for (const line of (lines || [text]).map(cleanLine).filter(useful)) {
+                (isMenuChoice(line) ? menu : lines ? toBot : typed).push(line);
+            }
+        }
+        // Верим сначала тому, что клиент написал оператору, потом — что писал боту.
+        // Кнопки меню смотрим, только если своими словами он ничего не написал
+        const written = [typed, toBot].filter((list) => list.length);
+        const texts = written.find((list) => topicOf(list) !== 'other') || written[0] || menu;
+        if (!texts.length) return { id: 'none', text: '' };
         // Для подписи берём самое содержательное из первых сообщений
         const text = texts.slice(0, 4).sort((a, b) => b.length - a.length)[0].slice(0, 220);
-        return { id: best.id, text };
+        return { id: topicOf(texts), text };
     }
 
     const normalizeUserType = (type) => {
@@ -74,6 +104,9 @@
         #AF_Queue .qg5-item { cursor: pointer; transition: background-color .15s, border-color .15s; }
         #AF_Queue .qg5-item:hover { background: #17243b; border-color: #6685be; }
         #AF_Queue .qg5-usr-name { font-weight: 600; }
+        #AF_Queue .qg5-item.fresh { border-color: rgba(52, 211, 153, .5); }
+        #AF_Queue .qg5-part { padding: 4px 2px 0; color: #a9b8d0; font-size: 13px; font-weight: 600; }
+        #AF_Queue .qg5-part.fresh { color: #6ee7b7; }
         #AF_Queue .qg5-timer { font-variant-numeric: tabular-nums; }
         #AF_Queue .qg5-quote { color: #c3cfe4; font-size: 13px; }
         #AF_Queue .qg5-topics { gap: 6px; }
@@ -133,6 +166,36 @@
         return allData;
     }
 
+    /**
+     * Очередь длиннее страницы: первой берём страницу с самыми свежими (успеть ответить за минуту),
+     * дальше идём с конца — там те, кто ждёт дольше всех. «Загрузить ещё» закрывает середину.
+     */
+    async function fetchQueueEnds(url, body, portions) {
+        const load = async (page) => {
+            const resp = await afApiFetch(url, {
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ ...body, page, limit: 100 }),
+                method: "POST"
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            return resp.json();
+        };
+        const first = await load(1);
+        const total = Number(first.total) || (first.items || []).length;
+        const last = Math.ceil(total / 100);
+        const rest = [];
+        for (let page = last; page > 1; page--) rest.push(page);
+        // На последней странице может быть всего пара чатов — тогда сразу берём и соседнюю
+        const count = portions + (total % 100 && total % 100 < 50 ? 1 : 0);
+        const chosen = rest.slice(0, count);
+        const pages = await Promise.all(chosen.map(load));
+        const unique = new Map();
+        for (const el of [first, ...pages].flatMap((d) => d.items || [])) unique.set(el.conversationId, el);
+        const all = [...unique.values()];
+        all.total = chosen.length === rest.length ? all.length : total;
+        return all;
+    }
+
     const getDates = () => {
         const now = new Date();
         const MSK_OFFSET = 3 * 60 * 60 * 1000;
@@ -169,9 +232,11 @@
 
     // Признак «оператор ответил». В выдаче history поля firstOperatorAnswerTime больше нет (проверено по ответам API),
     // поэтому для чатов «в очереди / в работе» (их единицы) смотрим сообщения чата: есть ли AnswerOperator / AnswerOperatorWithBot.
-    // Ответил — запоминаем навсегда; не ответил — перепроверяем не чаще раза в 30 с. Для закрытых лишних запросов не делаем.
+    // Ответил — запоминаем навсегда; не ответил — перепроверяем: чат у оператора при каждом обновлении (первый ответ
+    // дают в течение минуты, с редкой проверкой крестик висел после ответа), чат без оператора — раз в 30 с. Для закрытых лишних запросов не делаем.
     const answeredCache = new Map(); // conversationId → { v: boolean, at: ms }
     const ANSWER_RECHECK_MS = 30_000;
+    const ASSIGNED_RECHECK_MS = 2_000; // защита от повторных запросов при частых перерисовках
     const isLiveStatus = (el) => el?.status === 'AssignedToOperator' || el?.status === 'OnOperator';
     async function loadAnswerFlags(items, everything = false) {
         const now = Date.now();
@@ -179,9 +244,11 @@
             // Категории ещё нет или клиент так и не описал вопрос — чат нужно прочитать
             const topic = topicCache.get(el.conversationId);
             if (!topic) return true;
+            // Вопрос пока не описан: перечитываем, даже если оператор уже ответил
+            if (topic.id === 'none' && isLiveStatus(el) && now - (answeredCache.get(el.conversationId)?.at || 0) > ANSWER_RECHECK_MS) return true;
             if (everything || el.stats?.firstOperatorAnswerTime) return false;
             const c = answeredCache.get(el.conversationId);
-            return !c || (c.v === false && now - c.at > ANSWER_RECHECK_MS);
+            return !c || (c.v === false && now - c.at > (el.status === 'AssignedToOperator' ? ASSIGNED_RECHECK_MS : ANSWER_RECHECK_MS));
         })());
         let changed = false;
         const queue = todo.slice();
@@ -196,7 +263,7 @@
                     const known = topicCache.get(el.conversationId);
                     if (known?.id !== topic.id || known?.text !== topic.text) changed = true;
                     topicCache.set(el.conversationId, topic);
-                    const v = (conv?.messages || []).some(m => /^AnswerOperator/.test(m?.tpe || '')); // AnswerOperator и AnswerOperatorWithBot (ответ оператора от имени бота)
+                    const v = (conv?.messages || []).some(chmafIsOperatorAnswer); // вручную, шаблоном или быстрым ответом
                     const prev = answeredCache.get(el.conversationId);
                     answeredCache.set(el.conversationId, { v, at: Date.now() });
                     if (!prev || prev.v !== v) changed = true;
@@ -213,6 +280,26 @@
         if (c?.v === false) return getFirstAnswerFlag(el.stats);
         return isLiveStatus(el) ? 'wait' : 'unknown';
     }
+
+    // ─── У кого чат ───────────────────────────────────────────────
+    const operatorNames = new Map(); // ID → имя
+    let namesAt = 0;
+    const operatorIdOf = (el) => {
+        const id = String(el?.operatorId ?? '');
+        return ['autoFAQ', 'null'].includes(id) ? '' : id;
+    };
+    /** Имена берём из списка операторов; запрашиваем, только если встретился незнакомый ID, и не чаще раза в минуту. */
+    async function loadOperatorNames(items) {
+        const unknown = items.some((el) => el.status === 'AssignedToOperator' && operatorIdOf(el) && !operatorNames.has(operatorIdOf(el)));
+        if (!unknown || Date.now() - namesAt < 60_000) return false;
+        namesAt = Date.now();
+        try {
+            const before = operatorNames.size;
+            (await fetchOnlineOperators()).forEach((op) => operatorNames.set(String(op.id), op.fullName));
+            return operatorNames.size !== before;
+        } catch { return false; }
+    }
+    const knownMyId = () => (typeof operatorId !== 'undefined' && operatorId ? String(operatorId) : String(readCachedOperator()?.id || ''));
 
     // ─── Определение своего ID оператора ───────────────────────────
     // Глобальный operatorId есть не всегда: например, у учётки без префикса
@@ -492,6 +579,13 @@
     const parseTs = (el) => new Date(String(el?.ts ?? '').replace(/\[.*?\]/g, '').trim());
     const currentStatus = () => document.getElementById('qg5-status-type')?.value;
 
+    // Закрытый чат переоткрыть нельзя, можно только начать новый диалог: «Забрать» для него не показываем
+    const CLOSED_STATUSES = new Set(['ClosedByOperator', 'ClosedByOperatorWithBot', 'ClosedByBot']);
+    // AFRT считается от начала чата: 60 секунд на первый ответ
+    const AFRT_MS = 60_000;
+    const isAfrtOpen = (el) => getFlag(el) !== 'yes' && Date.now() - parseTs(el).getTime() < AFRT_MS;
+    const canTake = (el) => !CLOSED_STATUSES.has(currentStatus()) && !CLOSED_STATUSES.has(el?.status);
+
     /** Строка категорий: сколько чатов с каким вопросом. Самую частую подсвечиваем, если она заметно впереди. */
     const renderTopics = (items) => {
         const box = document.getElementById('qg5-topics');
@@ -530,7 +624,13 @@
         const visibleItems = byType.filter(({ el }) => !state.topic || topicCache.get(el.conversationId)?.id === state.topic);
 
         const waiting = currentStatus() === 'OnOperator';
-        if (waiting) visibleItems.sort((a, b) => parseTs(a.el) - parseTs(b.el)); // кто дольше ждёт — выше
+        const isFresh = ({ el }) => waiting && isAfrtOpen(el);
+        if (waiting) {
+            // Сверху чаты, где ещё можно успеть ответить за минуту, под ними — кто дольше ждёт
+            visibleItems.sort((a, b) => isFresh(b) - isFresh(a) || parseTs(a.el) - parseTs(b.el));
+        }
+        const freshCount = visibleItems.filter(isFresh).length;
+        const myId = knownMyId();
 
         if (countEl) {
             const truncated = dataChts.total > dataChts.length;
@@ -542,23 +642,30 @@
         if (visibleItems.length === 0) {
             list.innerHTML = warning + (state.error && !dataChts.length ? '' : cxEmpty(dataChts.length ? 'По этому фильтру чатов нет' : waiting ? 'Очередь пуста' : 'Чатов нет'));
         } else {
-            list.innerHTML = warning + visibleItems.map(({ el, originalIndex }) => {
+            list.innerHTML = warning + visibleItems.map(({ el, originalIndex }, i) => {
+                const fresh = i < freshCount;
+                const head = !freshCount ? '' : i === 0 ? '<div class="qg5-part fresh">Успеть ответить за минуту</div>'
+                    : i === freshCount ? '<div class="qg5-part">Ждут дольше</div>' : '';
+                const mine = el.status === 'AssignedToOperator' && myId && operatorIdOf(el) === myId;
+                const owner = el.status === 'AssignedToOperator' && !mine ? operatorNames.get(operatorIdOf(el)) : '';
                 const ts = parseTs(el);
                 const topic = topicCache.get(el.conversationId);
                 const t = topic && TOPIC_BY_ID.get(topic.id);
                 const [icon, tone, tip] = FLAGS[getFlag(el)];
                 const country = el.channelUser?.payload?.country;
-                return `
-                <div class="cx-c qg5-item" name="prosmChat" data-index="${originalIndex}" title="Открыть переписку">
+                return `${head}
+                <div class="cx-c qg5-item${fresh ? ' fresh' : ''}" name="prosmChat" data-index="${originalIndex}" title="Открыть переписку">
                     <div class="cx-r nw">
                         ${cxWho(el.channelUser?.payload?.userType)}
                         <span class="qg5-usr-name cx-el">${esc(el.channelUser?.fullName || 'Без имени')}</span>
-                        <span class="cx-t qg5-timer" data-start="${ts.getTime()}" data-wait="${waiting ? 1 : ''}" title="Начат в ${ts.toLocaleTimeString('ru-RU')}">—</span>
+                        <span class="cx-t qg5-timer" data-start="${ts.getTime()}" data-wait="${waiting ? 1 : ''}" data-left="${fresh ? 1 : ''}" title="Начат в ${ts.toLocaleTimeString('ru-RU')}">—</span>
                         ${tone ? `<span class="cx-t ${tone}" title="${tip}">${cxIcon(icon)}</span>` : ''}
                         ${country ? `<span class="cx-m cx-sm cx-el" title="Страна">${esc(country)}</span>` : ''}
                         <span class="cx-g"></span>
-                        <button type="button" class="cx-b p s" name="assignToMe" ${state.takingChats.has(el.conversationId) ? 'disabled' : ''}
-                            title="Вернуть чат в очередь и сразу назначить на себя">${state.takingChats.has(el.conversationId) ? 'Забираю…' : 'Забрать'}</button>
+                        ${owner ? `<span class="cx-m cx-sm cx-el" title="Чат у оператора ${esc(owner)}">${esc(owner)}</span>` : ''}
+                        ${mine ? '<span class="cx-t ok">Ваш</span>' : ''}
+                        ${canTake(el) && !mine ? `<button type="button" class="cx-b p s" name="assignToMe" ${state.takingChats.has(el.conversationId) ? 'disabled' : ''}
+                            title="Вернуть чат в очередь и сразу назначить на себя">${state.takingChats.has(el.conversationId) ? 'Забираю…' : 'Забрать'}</button>` : ''}
                     </div>
                     ${t ? `<div class="cx-r nw"><span class="cx-t bl">${cxIcon(t.icon)}${t.label}</span><span class="qg5-quote cx-el cx-g" title="${esc(topic.text)}">${esc(topic.text)}</span></div>` : ''}
                 </div>`;
@@ -571,7 +678,7 @@
             const portion = Math.min(PAGES_PER_PORTION * 100, remaining);
             list.insertAdjacentHTML('beforeend', `
                 <button type="button" class="cx-b w" id="qg5-load-more"
-                        title="Следующие чаты (более старые). Автообновление будет держать загруженный объём">
+                        title="${waiting ? 'Остальные чаты очереди' : 'Следующие чаты (более старые)'}. Автообновление будет держать загруженный объём">
                     ${cxIcon('down')}Загрузить ещё ${portion}
                 </button>`);
             document.getElementById('qg5-load-more').onclick = (e) => {
@@ -659,14 +766,18 @@
                 // «Закрытые с ботом» сервер отдаёт как просто закрытые, поэтому дополнительно отбираем по stats.usedStatuses
                 const onlyBot = statusToFetch === 'ClosedByOperatorWithBot'
                     ? (it) => [].concat(it?.stats?.usedStatuses || []).includes('ClosedByOperatorWithBot') : null;
-                const fresh = await fetchAllPages("https://skyeng.autofaq.ai/api/conversations/history", initialBodyContent, state.pageLimit, onlyBot);
+                const historyUrl = "https://skyeng.autofaq.ai/api/conversations/history";
+                const fresh = statusToFetch === 'OnOperator'
+                    ? await fetchQueueEnds(historyUrl, initialBodyContent, state.pageLimit)
+                    : await fetchAllPages(historyUrl, initialBodyContent, state.pageLimit, onlyBot);
                 if (currentStatus() !== statusToFetch || getSelectedGroupKey() !== group) return; // пока ждали, выбрали другое
                 dataChts = fresh;
                 state.loaded = true;
                 state.error = '';
                 renderChatList();
                 // Флаги ответа дозагружаем после показа списка, чтобы он не ждал лишних запросов
-                if (await loadAnswerFlags(dataChts)) renderChatList();
+                const [flags, names] = await Promise.all([loadAnswerFlags(dataChts), loadOperatorNames(dataChts)]);
+                if (flags || names) renderChatList();
             } catch (e) {
                 console.error('[Queue] Ошибка загрузки очереди:', e);
                 state.error = `Не удалось обновить (${e.message || 'нет связи'})${dataChts.length ? ', показан прошлый список' : ''}`;
@@ -702,15 +813,25 @@
 
         updateTimers: () => {
             const now = Date.now();
+            let expired = false;
             document.querySelectorAll('#AF_Queue .qg5-timer').forEach((el) => {
                 const start = Number(el.dataset.start);
                 if (!Number.isFinite(start)) { el.textContent = '—'; return; }
                 const sec = Math.max(0, Math.floor((now - start) / 1000));
+                if (el.dataset.left) {
+                    const left = AFRT_MS / 1000 - sec;
+                    if (left <= 0) { expired = true; return; }
+                    el.textContent = `ещё ${left} с`;
+                    el.title = 'Сколько осталось до первого ответа по AFRT';
+                    el.className = `cx-t qg5-timer ${left > 30 ? 'ok' : left > 15 ? 'wr' : 'bd'}`;
+                    return;
+                }
                 const [h, m, s] = [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60];
                 el.textContent = h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
                 // Цвет ожидания нужен только тем, кто сейчас в очереди
                 if (el.dataset.wait) el.className = `cx-t qg5-timer ${sec < 180 ? 'ok' : sec < 600 ? 'wr' : 'bd'}`;
             });
+            if (expired) renderChatList(); // минута вышла — чат переходит в общий список
         },
 
         attachEvents: () => {
@@ -721,6 +842,12 @@
             document.getElementById('qg5-manual-refresh').onclick = () => this.QueueModule.render();
             document.getElementById('qg5-whoami').onclick = () => pickOperator(true);
             refreshWhoAmI();
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden || !state.missed || !state.refreshInterval) return;
+                state.missed = false;
+                window.QueueModule.render();
+                window.QueueModule.startAutoRefresh();
+            });
 
             const intervalInput = document.getElementById('qg5-interval');
             intervalInput.value = localStorage.getItem("RefreshTimerSeconds") || 10;
@@ -790,7 +917,11 @@
                 if (current <= 0) current = sec;
                 if (bar) bar.style.width = `${Math.round((1 - current / sec) * 100)}%`;
             }, 1000);
-            state.refreshInterval = setInterval(() => this.QueueModule.render(), sec * 1000);
+            state.refreshInterval = setInterval(() => {
+                // Вкладка не на экране — не опрашиваем; обновим сразу, как вернётесь
+                if (document.hidden) state.missed = true;
+                else this.QueueModule.render();
+            }, sec * 1000);
         },
 
         takeChat: async (cid, button) => {
@@ -817,43 +948,44 @@
                 });
                 if (resp && resp.ok === false) throw new Error(`HTTP ${resp.status}`);
             };
-            // Чей чат сейчас: ID оператора, '' — ничей, null — узнать не удалось
-            const owner = async () => {
+            // Свежее состояние чата; null — узнать не удалось
+            const current = async () => {
                 try {
                     const resp = await afApiFetch(`https://skyeng.autofaq.ai/api/conversations/${cid}`, { method: 'GET' });
                     if (resp?.ok === false) return null;
                     const conv = await resp.json();
-                    if (!conv || !('operatorId' in conv)) return null;
-                    const id = String(conv.operatorId ?? '');
-                    return ['autoFAQ', 'null'].includes(id) ? '' : id;
+                    return conv && 'operatorId' in conv ? conv : null;
                 } catch { return null; }
             };
 
             if (button) { button.disabled = true; button.textContent = 'Забираю…'; }
             let returned = false;
             try {
-                const before = await owner();
-                if (before === myId) { notifyQ('Этот чат уже ваш', 'info'); return; }
+                const before = await current();
+                if (CLOSED_STATUSES.has(before?.status)) { notifyQ('Чат уже закрыт, забрать его нельзя', 'warning'); return; }
+                if (before?.status === 'AssignedToOperator' && operatorIdOf(before) === myId) { notifyQ('Этот чат уже ваш', 'info'); return; }
 
                 // Напрямую с оператора чат не перевести: сначала возвращаем его в очередь
-                // (API ждёт строку "null"), затем сразу и часто пробуем назначить на себя,
-                // чтобы успеть раньше остальных.
+                // (API ждёт строку "null"), затем сразу и часто пробуем назначить на себя.
+                // Если его успел получить другой оператор, повторяем: раз нажали «Забрать», чат нужен вам.
                 await assign("null");
                 returned = true;
                 let error = null;
-                for (const pause of [400, 500, 700, 900, 1200]) {
+                const pauses = [400, 500, 700, 900, 1200];
+                for (const [attempt, pause] of pauses.entries()) {
                     await delayMs(pause);
                     try { await assign(myId); error = null; } catch (e) { error = e; }
-                    const now = await owner();
-                    if (now === myId) break;
-                    if (now && now !== before) throw new Error('его уже взял другой оператор');
-                    if (now !== null) error = new Error('AutoFAQ не назначил чат на вас');
+                    const now = await current();
+                    const owner = now && operatorIdOf(now);
+                    if (owner === myId || (!now && !error)) { error = null; break; }
+                    error = error || new Error(owner ? 'его успел взять другой оператор' : 'AutoFAQ не назначил чат на вас');
+                    if (owner && attempt < pauses.length - 1) await assign("null");
                 }
                 if (error) throw error;
                 notifyQ('Чат назначен вам', 'success');
             } catch (e) {
                 console.error('[Queue] Не удалось забрать чат:', e);
-                notifyQ(returned ? `Чат вернулся в очередь, но забрать его не вышло: ${e.message || e}` : `Не удалось забрать чат: ${e.message || e}`, 'error');
+                notifyQ(returned ? `Не получилось забрать чат: ${e.message || e}. Проверьте, у кого он сейчас` : `Не удалось забрать чат: ${e.message || e}`, 'error');
             } finally {
                 state.takingChats.delete(cid);
                 // Автообновление могло пересоздать список — старую кнопку не оживляем

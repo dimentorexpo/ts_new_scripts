@@ -2,8 +2,8 @@
  * AlarmClock.js — модуль «Напоминания»: список напоминаний на время ЧЧ:ММ,
  * у каждого — опция повтора «каждый день».
  *
- * Работает, пока открыта хотя бы одна вкладка CRM. Каждая вкладка следит за временем, но
- * сработавшее напоминание bg.js показывает только в одной; пропущенное — при открытии CRM.
+ * Показывается, пока открыта хотя бы одна вкладка CRM. За временем следят
+ * сами вкладки, но показывает напоминание только одна; пропущенное — при открытии CRM.
  * Список хранит bg.js: правки уходят в bg.js операциями add / update / remove,
  * обновлённый список приходит через chrome.storage.onChanged (ключ crmReminders):
  *   [{ id, text, time: "ЧЧ:ММ", next: <мс с 1970>, daily: true|false }]
@@ -22,6 +22,31 @@
     let reminders = [];
 
     const byId = (id) => reminders.find((r) => r.id === id);
+
+    /** Кнопки в уведомлении: [[подпись, действие]]. Действие вернуло false — уведомление остаётся. */
+    function addToastButtons(toast, buttons) {
+        const row = document.createElement('div');
+        row.className = 'crm-row';
+        row.style.marginTop = '8px';
+        for (const [label, action] of buttons) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'crm-btn crm-btn-sm';
+            btn.textContent = label;
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                const all = [...row.children];
+                all.forEach((b) => { b.disabled = true; });
+                if (await action() === false) all.forEach((b) => { b.disabled = false; });
+                else toast.click(); // закрывает уведомление
+            };
+            row.append(btn);
+        }
+        toast.querySelector('.crm-toast-content').append(row);
+    }
+
+    const newId = () => `r${Date.now()}${Math.floor(Math.random() * 100)}`;
+    const hhmm = (ms) => { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 
     /* ---------- Связь с bg.js ---------- */
 
@@ -86,7 +111,7 @@
         </div>`, { className: 'ac-window' });
 
     const win = document.getElementById('winAlarmclock');
-    win.style.width = '360px';
+    win.style.width = '430px';
     hideWindowOnDoubleClick('winAlarmclock');
     hideWindowOnClick('winAlarmclock', 'hideAlarmclock');
 
@@ -133,10 +158,11 @@
 
         const applyTime = async () => {
             const time = timeEl.value;
-            const valid = /^\d{2}:\d{2}$/.test(time);
-            timeEl.classList.toggle('is-invalid', !valid);
-            if (!valid) return;
             clearTimeout(saveTimer);
+            if (!/^\d{2}:\d{2}$/.test(time)) { // время стёрли — напоминание не сработает
+                await patch({ time: '', next: 0, text: textEl.value });
+                return;
+            }
             const next = nextOccurrence(time);
             if (!(await patch({ time, next, text: textEl.value }))) return;
             const isToday = new Date(next).toDateString() === new Date().toDateString();
@@ -150,7 +176,10 @@
             saveTimer = setTimeout(saveText, SAVE_DELAY_MS);
         });
         textEl.addEventListener('change', saveText);
-        textEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyTime(); });
+        textEl.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return;
+            if (timeEl.value) applyTime();
+            else { saveText(); timeEl.focus(); }
+        });
         timeEl.addEventListener('change', applyTime);
         dailyEl.addEventListener('change', () => {
             if (dailyEl.checked && !timeEl.value) {
@@ -163,7 +192,14 @@
         });
         card.querySelector('.ac-del').onclick = async () => {
             clearTimeout(saveTimer);
-            if (await send('remove', { id })) crmToast('Напоминание удалено', 'info', { duration: 2000 });
+            const removed = { ...byId(id), text: textEl.value };
+            if (!(await send('remove', { id }))) return;
+            if (!removed.text.trim() && !removed.time) return; // пустую карточку возвращать незачем
+            const toast = crmToast(removed.text || removed.time, 'info', { title: 'Напоминание удалено', duration: 7000 });
+            addToastButtons(toast, [['Вернуть', () => {
+                if (removed.next && removed.next <= Date.now()) removed.next = nextOccurrence(removed.time);
+                return send('add', { reminder: removed });
+            }]]);
         };
         return card;
     }
@@ -193,15 +229,27 @@
             set('.ac-daily', 'checked', r.daily);
             renderCountdown(r);
         }
-        crmSetMenuIcon('btnAlarmclock', reminders.length ? '🔔' : '🔕');
+        sortCards();
+        crmSetMenuIcon('btnAlarmclock', reminders.some((r) => r.next) ? '🔔' : '🔕');
+    }
+
+    /** Ближайшие сверху, без времени — внизу. Пока оператор работает со списком, карточки не двигаем. */
+    function sortCards() {
+        if (listEl.contains(document.activeElement)) return;
+        [...reminders]
+            .sort((a, b) => (a.next || Infinity) - (b.next || Infinity) || 0)
+            .forEach((r, i) => {
+                const card = cards.get(r.id);
+                if (listEl.children[i] !== card) listEl.insertBefore(card, listEl.children[i] || null);
+            });
     }
 
     function renderCountdown(r) {
         const el = cards.get(r.id)?.querySelector('.ac-count');
         if (!el) return;
         if (!r.next || r.next <= Date.now()) {
-            el.textContent = '—';
-            el.dataset.tone = '';
+            el.textContent = r.time ? '—' : 'Время не указано';
+            el.dataset.tone = r.time ? '' : 'warn';
             return;
         }
         const left = Math.round((r.next - Date.now()) / 1000);
@@ -209,8 +257,24 @@
         el.dataset.tone = 'info';
     }
 
+    /**
+     * Окно закрыли — убираем карточки без текста и времени. Свежую карточку из другой вкладки не трогаем:
+     * там её, возможно, как раз заполняют.
+     */
+    const createdHere = new Set();
+    const HOUR_MS = 60 * 60 * 1000;
+    win.addEventListener('crm:hidden', () => {
+        for (const r of [...reminders]) {
+            const card = cards.get(r.id);
+            const filled = r.time || r.text.trim() || card?.querySelector('.ac-text').value.trim() || card?.querySelector('.ac-time').value;
+            const age = Date.now() - (Number(/^r(\d{13})/.exec(r.id)?.[1]) || 0);
+            if (!filled && (createdHere.has(r.id) || age > HOUR_MS)) send('remove', { id: r.id });
+        }
+    });
+
     document.getElementById('ac_add').onclick = async () => {
-        const id = `r${Date.now()}${Math.floor(Math.random() * 100)}`;
+        const id = newId();
+        createdHere.add(id);
         const reminder = { id, text: '', time: '', next: 0, daily: false };
         applyList([...reminders, reminder]); // сразу, чтобы первые буквы не потерялись
         cards.get(id).querySelector('.ac-text').focus();
@@ -240,7 +304,12 @@
         // Напоминание сработало: bg.js выбирает одну вкладку, показываем сообщение и звук в ней.
         chrome.runtime.onMessage.addListener((msg, sender) => {
             if (sender.id !== chrome.runtime.id || msg?.action !== 'reminderFired') return;
-            crmToast(msg.message, 'warning', { title: msg.title, sticky: true });
+            const toast = crmToast(msg.message, 'warning', { title: msg.title, sticky: true });
+            const snooze = (minutes) => () => {
+                const next = Date.now() + minutes * 60 * 1000;
+                return send('add', { reminder: { id: newId(), text: msg.text || '', time: hhmm(next), next, daily: false } });
+            };
+            addToastButtons(toast, [['Через 5 мин', snooze(5)], ['Через 15 мин', snooze(15)]]);
             crmPlaySound();
         });
     } catch (_) { /* контекст расширения недоступен — страницу нужно перезагрузить */ }
@@ -264,6 +333,6 @@
             `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
         reminders.forEach(renderCountdown);
     };
-    win.addEventListener('crm:shown', tick);
+    win.addEventListener('crm:shown', () => { sortCards(); tick(); });
     setInterval(tick, 1000);
 })();

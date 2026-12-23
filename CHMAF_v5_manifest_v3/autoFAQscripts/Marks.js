@@ -56,7 +56,7 @@ let marksData = null;   // последний результат: { id, name, ch
 let marksFilter = 0;    // показать чаты только с этой оценкой, 0 — все
 
 const marksDay = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-const marksMessage = (text, bad) => { marksUi.table.innerHTML = cxEmpty(text, bad ? 'bad' : ''); };
+const marksMessage = (text, bad) => { marksData = null; marksUi.table.innerHTML = cxEmpty(text, bad ? 'bad' : ''); };
 const marksChats = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'чат' : n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? 'чата' : 'чатов'}`;
 
 function marksSetPeriod(value) {
@@ -64,19 +64,24 @@ function marksSetPeriod(value) {
     marksUi.dates.hidden = value !== 'own';
     if (value === 'own') return;
     const from = new Date();
-    from.setDate(from.getDate() - Number(value));
+    from.setDate(from.getDate() - Number(value) + 1); // сегодняшний день тоже входит
     marksUi.from.value = marksDay(from);
     marksUi.to.value = marksDay(new Date());
 }
 
+/** Имя оператора, который вёл чат; если его нет в списке операторов — пусто. */
+function marksOperator(id) {
+    if (!id || typeof operatorsarray === 'undefined' || !Array.isArray(operatorsarray)) return '';
+    return operatorsarray.find((row) => String(row?.operator?.id) === String(id))?.operator?.fullName || '';
+}
+
 /** Ответ истории → чаты нужного человека. Поиск AutoFAQ ищет ID и внутри других полей, поэтому чужих отсеиваем. */
 function marksCollect(id, items) {
-    const own = /^\d+$/.test(id)
-        ? items.filter((item) => { const real = item?.channelUser?.payload?.id; return real == null || real === '' || String(real) === id; })
-        : items;
+    const own = items.filter((item) => { const real = item?.channelUser?.payload?.id; return real == null || real === '' || String(real) === id; });
     const chats = own.map((item) => ({
         chatId: item.conversationId || '',
         at: chmafParseTs(item.ts),
+        operator: marksOperator(item.operatorId),
         rate: Number.isInteger(Number(item?.stats?.rate?.rate)) ? Number(item?.stats?.rate?.rate ?? 0) : 0
     }));
     const rated = chats.filter((c) => c.rate >= 1 && c.rate <= 5).sort((a, b) => b.at - a.at);
@@ -89,7 +94,7 @@ function marksRender() {
     const person = `<div class="cx-r">${cxWho(d.type)}<b class="cx-el">${chmafEsc(d.name || 'Пользователь')}</b><span class="cx-m">${chmafEsc(d.id)}</span></div>`;
     const notes = [
         d.foreign && `Не посчитаны чужие чаты: ${d.foreign}`,
-        !d.complete && `Загружены не все обращения: ${d.loaded} из ${d.reported}`
+        !d.complete && `Загружены не все обращения: ${d.loaded} из ${d.reported}${d.failed ? ` (${chmafEsc(d.failed)})` : ''}`
     ].filter(Boolean).map((t) => `<span class="cx-m cx-sm">${t}</span>`).join('');
 
     if (!rated.length) {
@@ -109,7 +114,9 @@ function marksRender() {
     const list = marksFilter ? rated.filter((c) => c.rate === marksFilter) : rated;
     const chats = list.map((c) => `<div class="cx-row m${c.rate}"><span class="mk-badge">${c.rate}${markStar}</span>
         <span>${Number.isFinite(c.at) ? new Date(c.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}</span>
-        <span class="mk-hash cx-g cx-el" title="${chmafEsc(c.chatId)}">${chmafEsc(c.chatId.slice(0, 8))}…</span>
+        ${c.operator
+        ? `<span class="cx-g cx-el cx-sm" title="${chmafEsc(c.operator)}">${chmafEsc(c.operator)}</span>`
+        : `<span class="mk-hash cx-g cx-el" title="${chmafEsc(c.chatId)}">${chmafEsc(c.chatId.slice(0, 8))}…</span>`}
         <button type="button" class="cx-sq cx-mini" data-copy="${chmafEsc(c.chatId)}" title="Скопировать хеш чата" aria-label="Скопировать хеш чата">${cxIcon('copy')}</button>
         <button type="button" class="cx-b s" data-open="${chmafEsc(c.chatId)}" title="Открыть в «Истории чатов»">${cxIcon('chat')}Чат</button></div>`).join('');
 
@@ -127,7 +134,7 @@ function marksRender() {
 
 async function getUserMarks() {
     const isMine = marksGuard.next();
-    const id = marksUi.input.value.trim();
+    const id = marksUi.input.value.replace(/\D/g, '');
     const { from: { value: from }, to: { value: to } } = marksUi;
     if (!id) return marksMessage('Введите ID ученика или преподавателя', true);
     if (!from || !to) return marksMessage('Укажите обе даты', true);
@@ -136,36 +143,52 @@ async function getUserMarks() {
     const PAGE_SIZE = 100;
     const MAX_PAGES = 50; // защита от чрезмерной загрузки
     const items = [];
+    const seen = new Set(); // новые обращения сдвигают страницы — один чат может прийти дважды
     let reported = null;
     let complete = false;
+    let failed = '';
+    marksData = null;
     marksUi.table.innerHTML = chmafSkeletons(5);
 
     try {
         for (let page = 1; page <= MAX_PAGES && !complete; page++) {
-            const response = await doOperationsWithHistory(JSON.stringify({
-                serviceId: '361c681b-340a-4e47-9342-c7309e27e7b5',
-                mode: 'Json',
-                channelUserFullTextLike: id,
-                // Границы дня по времени оператора, а не по UTC
-                tsFrom: new Date(`${from}T00:00:00`).toISOString(),
-                tsTo: new Date(`${to}T23:59:59.999`).toISOString(),
-                orderBy: 'ts',
-                orderDirection: 'Desc',
-                limit: PAGE_SIZE,
-                page
-            }));
-            if (response?.ok === false) throw new Error(`HTTP ${response.status}`);
-            const data = typeof response?.json === 'function' ? await response.json() : response;
+            let data;
+            try {
+                const response = await doOperationsWithHistory(JSON.stringify({
+                    serviceId: '361c681b-340a-4e47-9342-c7309e27e7b5',
+                    mode: 'Json',
+                    channelUserFullTextLike: id,
+                    // Границы дня по времени оператора, а не по UTC
+                    tsFrom: new Date(`${from}T00:00:00`).toISOString(),
+                    tsTo: new Date(`${to}T23:59:59.999`).toISOString(),
+                    orderBy: 'ts',
+                    orderDirection: 'Desc',
+                    limit: PAGE_SIZE,
+                    page
+                }));
+                if (response?.ok === false) throw new Error(`HTTP ${response.status}`);
+                data = typeof response?.json === 'function' ? await response.json() : response;
+                if (!Array.isArray(data?.items)) throw new Error('непонятный ответ сервера');
+            } catch (error) {
+                if (!items.length) throw error;
+                if (!isMine()) return;
+                console.error('[Marks] Страница не загрузилась:', page, error);
+                failed = error?.message || 'сбой загрузки';
+                break; // показываем то, что успели загрузить
+            }
             if (!isMine()) return;
-            if (!Array.isArray(data?.items)) throw new Error('непонятный ответ сервера');
             if (page === 1 && Number(data.total) >= 0) reported = Number(data.total);
-            items.push(...data.items);
+            for (const item of data.items) {
+                if (item?.conversationId && seen.has(item.conversationId)) continue;
+                seen.add(item?.conversationId);
+                items.push(item);
+            }
             complete = data.items.length === 0 || (reported !== null && items.length >= reported) || (reported === null && data.items.length < PAGE_SIZE);
             if (data.items.length < PAGE_SIZE) break;
         }
         if (!items.length) return marksMessage('За этот период обращений нет');
         marksFilter = 0;
-        marksData = { ...marksCollect(id, items), loaded: items.length, reported: reported ?? items.length, complete };
+        marksData = { ...marksCollect(id, items), loaded: items.length, reported: reported ?? `${items.length}+`, complete, failed };
         if (!marksData.total) return marksMessage('За этот период обращений с таким ID нет');
         marksRender();
     } catch (error) {
@@ -182,6 +205,16 @@ document.getElementById('marksinstr').addEventListener('click', () => {
     );
 });
 document.getElementById('findmarksstat').addEventListener('click', getUserMarks);
+marksUi.input.addEventListener('input', () => {
+    const clean = marksUi.input.value.replace(/\D/g, '');
+    if (clean !== marksUi.input.value) marksUi.input.value = clean;
+});
+let marksDatesTimer = 0;
+[marksUi.from, marksUi.to].forEach((input) => input.addEventListener('change', () => {
+    clearTimeout(marksDatesTimer);
+    const ready = [marksUi.from, marksUi.to].every(({ value }) => Number(value.slice(0, 4)) >= 2000); // год ещё печатают
+    if (ready && marksUi.input.value) marksDatesTimer = setTimeout(getUserMarks, 600);
+}));
 marksUi.input.addEventListener('keydown', (event) => { if (event.key === 'Enter') getUserMarks(); });
 marksUi.period.addEventListener('click', (event) => {
     const value = event.target.closest('[data-v]')?.dataset.v;
@@ -211,16 +244,10 @@ function getbutMarksButtonPress() {
     if (!cxToggle('AF_Marks')) return;
     if (!marksUi.from.value) marksSetPeriod('30');
     cxAutofill(marksUi.input, cxChatUser().id);
+    // Клиент сменился — старые оценки не оставляем
+    if (marksUi.input.value && marksData?.id !== marksUi.input.value) getUserMarks();
 }
 window.getbutMarksButtonPress = getbutMarksButtonPress;
-
-/** Открыть оценки конкретного человека из другого окна. */
-async function marksstata(id) {
-    marksUi.window.style.display = 'block';
-    marksUi.input.value = String(id ?? '');
-    if (!marksUi.from.value) marksSetPeriod('30');
-    await getUserMarks();
-}
 
 marksSetPeriod('30');
 marksMessage('Введите ID и нажмите «Найти»');

@@ -5,6 +5,8 @@
     'use strict';
 
     const PAGE_SIZE = 50;
+    const MORE_PAGES = 10;          // сколько страниц «Загрузить ещё» проверит за один клик
+    const FRESH = 5 * 60 * 1000;    // старше — при открытии окна обновляем
     const TASK_DONE = 'customer_support.common.task_complete';
     // Группа в тексте записи → короткое имя в фильтре
     const GROUPS = [['Техподдержка Исход', 'ТП Исход'], ['Техподдержка 2-я линия', '2ЛТП']];
@@ -27,13 +29,16 @@
 
     const $ = (id) => document.getElementById(id);
     const guard = cxGuard();
-    const state = { id: '', page: 0, scanned: 0, end: false, items: [], group: GROUPS[0][1] };
+    const state = { id: '', page: 0, scanned: 0, end: false, items: [], group: GROUPS[0][1], auto: true, loadedAt: 0 };
+    let seen = new Set(); // новые записи сдвигают страницы — одна может прийти дважды
 
     function parse(item) {
         const text = String(item.displayValue || '').replace(/\\n/g, '\n');
         const part = (re) => text.match(re)?.[1].trim() || '';
         const full = text.match(/группой «([^»]+)»/)?.[1] || '';
+        const link = part(/Ссылка на задачу:?\s*(https:\/\/\S+)/);
         return {
+            link: /^https:\/\/([\w-]+\.)*skyeng\.ru\//.test(link) ? link : '',
             at: new Date(item.occurredAt),
             who: `${item.initiatorName || ''} ${item.initiatorSurname || ''}`.trim(),
             group: GROUPS.find(([name]) => text.includes(name))?.[1] || full || 'Без группы',
@@ -42,7 +47,18 @@
         };
     }
 
-    const resultTone = (result) => (/недозвон|не ответ|не взял|не дозвон|отказ|не реш/i.test(result) ? 'wr' : /реш|успеш|дозвон|выполн|помог/i.test(result) ? 'ok' : 'bl');
+    const resultTone = (result) => (/недозвон|нет ответ|отказ|безуспеш|неуспеш|неудач|(^|[^а-яё])не\s*(был[аои]?\s+)?(дозвон|ответ|взял|реш|выполн|помог|успеш|удал)/i.test(result) ? 'wr' : /реш|успеш|дозвон|выполн|помог/i.test(result) ? 'ok' : 'bl');
+
+    /** Текст с кликабельными ссылками. Знаки препинания в конце в ссылку не входят. */
+    const linkify = (text) => text.split(/(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]])/).map((part, i) => (i % 2
+        ? `<a href="${chmafEsc(part)}" target="_blank" rel="noopener noreferrer" style="color:#a9c0ff">${chmafEsc(part)}</a>` : chmafEsc(part))).join('');
+
+    /** Ответ CRM → записи. Вместо JSON пришла страница — это форма входа. */
+    function parseRecords(raw) {
+        let data;
+        try { data = JSON.parse(raw); } catch { throw new Error('нужно войти на crm2.skyeng.ru'); }
+        return Array.isArray(data) ? data : (data?.data || []);
+    }
 
     function whenText(date) {
         const zone = { timeZone: 'Europe/Moscow' };
@@ -55,6 +71,8 @@
 
     function render() {
         const count = (name) => state.items.filter((i) => i.group === name).length;
+        // У «ТП Исход» пусто, а у других задачи есть — показываем все, если группу не выбирали
+        if (state.auto && state.items.length && !count(state.group)) state.group = '';
         const names = [...new Set([...GROUPS.map(([, n]) => n), ...state.items.map((i) => i.group)])]
             .filter((n) => count(n) || n === GROUPS[0][1]);
         if (state.group && !names.includes(state.group)) state.group = '';
@@ -67,8 +85,10 @@
             <div class="cx-c" ${i.at > hourAgo ? 'style="border-color:#829fff"' : ''}>
                 <div class="cx-r">${i.result ? `<span class="cx-t ${resultTone(i.result)}">${chmafEsc(i.result)}</span>` : ''}<b>${chmafEsc(i.group)}</b>
                     <span class="cx-g"></span><span class="cx-m cx-sm" title="Время московское">${whenText(i.at)}</span></div>
-                ${i.comment ? `<span style="white-space:pre-line;overflow-wrap:anywhere">${chmafEsc(i.comment)}</span>` : '<span class="cx-m">Без комментария</span>'}
-                ${i.who ? `<span class="cx-m cx-sm">${chmafEsc(i.who)}</span>` : ''}
+                ${i.comment ? `<span style="white-space:pre-line;overflow-wrap:anywhere">${linkify(i.comment)}</span>` : '<span class="cx-m">Без комментария</span>'}
+                ${i.who || i.comment || i.link ? `<div class="cx-r"><span class="cx-m cx-sm cx-g">${chmafEsc(i.who)}</span>
+                    ${i.comment ? `<button type="button" class="cx-sq cx-mini" data-copy="${state.items.indexOf(i)}" title="Скопировать комментарий" aria-label="Скопировать комментарий">${cxIcon('copy')}</button>` : ''}
+                    ${i.link ? `<a class="cx-b s" href="${chmafEsc(i.link)}" target="_blank" rel="noopener noreferrer" title="Открыть задачу в CRM">${cxIcon('open')}Задача</a>` : ''}</div>` : ''}
             </div>`).join('') : cxEmpty(state.end
             ? `Закрытых задач${state.group ? ` «${state.group}»` : ''} нет`
             : `Среди последних ${state.scanned} записей закрытых задач${state.group ? ` «${state.group}»` : ''} нет. Нажмите «Загрузить ещё», чтобы посмотреть старее`);
@@ -87,36 +107,48 @@
             return;
         }
         if (!more) {
-            Object.assign(state, { id, page: 0, scanned: 0, end: false, items: [], group: GROUPS[0][1] });
+            Object.assign(state, { id, page: 0, scanned: 0, end: false, items: [], group: GROUPS[0][1], auto: true, loadedAt: 0 });
+            seen = new Set();
             $('gcrm-filter').replaceChildren();
             $('gcrm-foot').hidden = true;
             $('gcrm-result').innerHTML = chmafSkeletons(4);
         }
         $('gcrm-more').disabled = true;
         try {
-            const response = await chmafBgOk({
-                action: 'getFetchRequest',
-                fetchURL: `https://backend.skyeng.ru/api/records/${id}/?page=${state.page}&pageSize=${PAGE_SIZE}`,
-                requestOptions: {
-                    method: 'GET',
-                    headers: { accept: 'application/json, text/plain, */*', 'accept-language': 'ru' },
-                    referrer: 'https://crm2.skyeng.ru/',
-                    credentials: 'include'
-                }
-            }, 20_000);
-            if (!isMine()) return; // уже ищут другого человека
-            const data = JSON.parse(response.fetchansver);
-            const records = Array.isArray(data) ? data : (data.data || []);
-            state.page += 1;
-            state.scanned += records.length;
-            state.end = records.length < PAGE_SIZE;
-            state.items.push(...records.filter((r) => r.recordTypeCode === TASK_DONE).map(parse));
+            for (let n = 0, found = 0; n < (more ? MORE_PAGES : 1) && !found && !state.end; n++) {
+                if (n) $('gcrm-count').textContent = `Проверено записей: ${state.scanned}, ищу дальше…`;
+                const response = await chmafBgOk({
+                    action: 'getFetchRequest',
+                    fetchURL: `https://backend.skyeng.ru/api/records/${id}/?page=${state.page}&pageSize=${PAGE_SIZE}`,
+                    requestOptions: {
+                        method: 'GET',
+                        headers: { accept: 'application/json, text/plain, */*', 'accept-language': 'ru' },
+                        referrer: 'https://crm2.skyeng.ru/',
+                        credentials: 'include'
+                    }
+                }, 20_000);
+                if (!isMine()) return; // уже ищут другого человека
+                const records = parseRecords(response.fetchansver);
+                const fresh = records.filter((r) => {
+                    const key = String(r.id ?? `${r.occurredAt} ${r.displayValue}`);
+                    return !seen.has(key) && seen.add(key);
+                });
+                state.page += 1;
+                state.scanned += fresh.length;
+                state.end = records.length < PAGE_SIZE;
+                state.loadedAt = Date.now();
+                const items = fresh.filter((r) => r.recordTypeCode === TASK_DONE).map(parse);
+                state.items.push(...items);
+                found = items.filter((i) => state.auto || !state.group || i.group === state.group).length;
+            }
             render();
         } catch (error) {
             if (!isMine()) return;
             console.error('[CRM комментарии]', error);
-            if (more) notify(`Не удалось загрузить ещё: ${error.message}`, 'error');
-            else $('gcrm-result').innerHTML = cxEmpty(`Не удалось загрузить: ${error.message}`, 'bad');
+            const text = /HTTP 40[13]/.test(error.message) ? 'нужно войти на crm2.skyeng.ru' : error.message;
+            if (more) render(); // то, что успели проверить
+            if (more) notify(`Не удалось загрузить ещё: ${text}`, 'error');
+            else $('gcrm-result').innerHTML = cxEmpty(`Не удалось загрузить: ${text}`, 'bad');
         } finally {
             if (isMine()) $('gcrm-more').disabled = false;
         }
@@ -140,11 +172,24 @@
         const button = event.target.closest('[data-group]');
         if (!button) return;
         state.group = button.dataset.group;
+        state.auto = false;
         render();
+    });
+    $('gcrm-result').addEventListener('click', (event) => {
+        const button = event.target.closest('[data-copy]');
+        if (button) cxCopy(state.items[button.dataset.copy].comment, 'Комментарий скопирован');
+    });
+    $('gcrm-user-id').addEventListener('input', () => {
+        const clean = $('gcrm-user-id').value.replace(/\D/g, '');
+        if (clean !== $('gcrm-user-id').value) $('gcrm-user-id').value = clean;
     });
     $('gcrm-result').innerHTML = cxEmpty('Введите ID или возьмите его из открытого чата');
 
     window.getbutCRMCommentsButtonPress = () => {
-        if (cxToggle('AF_CRMComments')) cxAutofill($('gcrm-user-id'), cxChatUser().id);
+        if (!cxToggle('AF_CRMComments')) return;
+        cxAutofill($('gcrm-user-id'), cxChatUser().id);
+        const id = $('gcrm-user-id').value;
+        // Клиент сменился или данные устарели
+        if (id && (id !== state.id || Date.now() - state.loadedAt > FRESH)) load(false);
     };
 })();

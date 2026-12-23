@@ -8,7 +8,13 @@
     const MSK = 'Europe/Moscow';
     let guard = null;
     let lessons = null;   // последняя загрузка: из неё без запроса работают фильтры
-    let filter = '';      // выбранный статус
+    let filter = '';      // выбранный статус: сохраняется при смене дня, сбрасывается с новым преподавателем
+    let filterTone = '';
+    let shown = [];       // уроки на экране — их и копируем
+    let loadedAt = 0;
+    let loadedTeacher = '';
+    let autoDay = '';     // день, который окно поставило само
+    const FRESH = 5 * 60 * 1000;
 
     const $ = (id) => document.getElementById(`gls-${id}`);
     const dayValue = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -23,16 +29,32 @@
 
     function statusOf(item) {
         const code = item.classStatus?.status;
+        if (item.isVacation) return ['vac', 'Отпуск'];
         if (item.removedAt && !code) return ['gone', 'Удалён'];
         if (CX_LESSON_STATUS[code]) return CX_LESSON_STATUS[code];
         if (code) return ['none', code];
         const start = new Date(item.startAt).getTime();
         const end = item.endAt ? new Date(item.endAt).getTime() : start + 50 * 60 * 1000;
-        if (Date.now() < start) return ['plan', 'Запланирован'];
-        return Date.now() <= end ? ['live', 'Идёт сейчас'] : ['none', 'Нет статуса'];
+        if (Date.now() >= start && Date.now() <= end) return ['live', 'Идёт сейчас'];
+        if (isSubstitute(item)) return ['sub', 'Замена'];
+        return Date.now() < start ? ['plan', 'Запланирован'] : ['none', 'Нет статуса'];
     }
 
-    const message = (text, tone) => { $('totals').replaceChildren(); $('content').innerHTML = cxEmpty(text, tone); };
+    const isSubstitute = (item) => Boolean(item.isSubstituteTeacher) ||
+        (Array.isArray(item.classProperties) && item.classProperties.some((p) => p?.propertyId === 'is_substitute_teacher'));
+
+    /** Ответ API → уроки. Отказ сервера и форма входа — это ошибка, а не «уроков нет». */
+    function parseClasses(raw) {
+        let data;
+        try { data = JSON.parse(raw); } catch { throw new Error('нужно войти на timetable.skyeng.ru'); }
+        const answer = Array.isArray(data) ? data[0] : data;
+        const refused = answer?.error || answer?.errors;
+        if (refused) throw new Error(refused.message || (typeof refused === 'string' ? refused : 'сервер отказал'));
+        if (!Array.isArray(answer?.result)) throw new Error('непонятный ответ сервера');
+        return answer.result[0]?.classes || [];
+    }
+
+    const message = (text, tone) => { shown = []; $('totals').replaceChildren(); $('content').innerHTML = cxEmpty(text, tone); };
     const START = 'Введите ID преподавателя. Если открыт чат, ID подставится сам';
 
     function render() {
@@ -41,15 +63,18 @@
         const list = lessons.filter((l) => !student || l.id === student || l.groupId === student);
         const counts = new Map();
         for (const l of list) counts.set(l.status, { tone: l.tone, n: (counts.get(l.status)?.n || 0) + 1 });
-        if (filter && !counts.has(filter)) filter = '';
+        if (filter && !counts.has(filter)) counts.set(filter, { tone: filterTone, n: 0 });
         const groups = list.filter((l) => l.groupId).length;
         $('totals').innerHTML = [...counts].sort((a, b) => b[1].n - a[1].n).map(([label, c]) =>
             `<button type="button" class="cx-t cx-tb cx-ls s-${c.tone}" data-status="${chmafEsc(label)}" aria-pressed="${filter === label}">${chmafEsc(label)} ${c.n}</button>`).join('') +
-            (groups ? `<span class="cx-t">Групповых ${groups}</span>` : '');
+            (groups ? `<span class="cx-t">Групповых ${groups}</span>` : '') +
+            `<span class="cx-g"></span><button type="button" class="cx-b s" data-act="copy-list" title="Скопировать показанные уроки: дата, время по Москве, ID и статус — без имён">${cxIcon('copy')}Скопировать список</button>`;
 
-        const shown = list.filter((l) => !filter || l.status === filter);
+        shown = list.filter((l) => !filter || l.status === filter);
         if (!shown.length) {
-            $('content').innerHTML = cxEmpty(student ? `Уроков с ID ${student} за этот период нет` : 'Уроков нет');
+            $('totals').querySelector('[data-act]')?.remove();
+            $('content').innerHTML = cxEmpty(filter && list.length ? `Уроков со статусом «${filter}» за этот период нет`
+                : student ? `Уроков с ID ${student} за этот период нет` : 'Уроков нет');
             return;
         }
         let day = '';
@@ -60,6 +85,7 @@
             day = title;
             const s = l.item.classStatus;
             const facts = [
+                isSubstitute(l.item) && l.status !== 'Замена' && 'замена',
                 l.item.type === 'regular' ? 'регулярный' : l.item.type === 'single' ? 'разовый' : l.item.type,
                 s?.createdAt && `отметили ${stamp(s.createdAt)}`, s?.createdByUserId && `кто: ${s.createdByUserId}`,
                 l.item.removedAt && `удалили ${stamp(l.item.removedAt)}`
@@ -77,11 +103,21 @@
         }).join('');
     }
 
+    function copyList() {
+        const day = (value) => value.split('-').reverse().join('.');
+        const [from, to] = [day($('date-from').value), day($('date-to').value)];
+        const rows = shown.map((l) => `${msk(l.item.startAt, { day: '2-digit', month: '2-digit' })} ${msk(l.item.startAt, { hour: '2-digit', minute: '2-digit' })} — ` +
+            `${l.groupId ? `группа ${l.groupId} — ` : l.id ? `ученик ${l.id} — ` : ''}${l.status}`);
+        cxCopy([`Преподаватель ${loadedTeacher}, ${from === to ? from : `${from}–${to}`}, время московское`, ...rows].join('\n'), `Скопировано уроков: ${shown.length}`);
+    }
+
     async function load() {
+        clearTimeout(datesTimer);
         const teacher = $('teacher-id').value.trim();
         const [from, to] = [$('date-from').value, $('date-to').value];
         const isMine = guard.next();
         lessons = null;
+        loadedAt = 0;
         if (!/^\d+$/.test(teacher)) return message('Введите числовой ID преподавателя', 'bad');
         if (!from || !to || from > to) return message('Проверьте даты: начало не может быть позже конца', 'bad');
 
@@ -97,16 +133,18 @@
                 requestOptions: { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString(), credentials: 'include' }
             });
             if (!isMine()) return; // уже другой день или преподаватель
-            const classes = JSON.parse(response.fetchansver)?.[0]?.result?.[0]?.classes;
-            if (!classes?.length) return message('Уроков за этот период нет');
+            const classes = parseClasses(response.fetchansver);
+            if (loadedTeacher !== teacher) filter = '';
+            loadedTeacher = teacher;
+            loadedAt = Date.now();
+            if (!classes.length) return message('Уроков за этот период нет');
             lessons = classes.map((item) => {
                 const groupId = item.groupId ? String(item.groupId) : '';
                 const id = String(item.studentId || '');
                 const person = [item.student?.user?.name, item.student?.user?.surname].filter(Boolean).join(' ');
                 const [tone, status] = statusOf(item);
-                return { item, id, groupId, tone, status, name: groupId ? `${item.group?.name || 'Группа'} · ${groupId}` : id ? `${person || 'Ученик'} · ${id}` : 'Без ученика' };
+                return { item, id, groupId, tone, status, name: groupId ? `${item.group?.name || 'Группа'} · ${groupId}` : id ? `${person || 'Ученик'} · ${id}` : item.isVacation ? 'Отпуск' : 'Без ученика' };
             }).sort((a, b) => new Date(a.item.startAt) - new Date(b.item.startAt));
-            filter = '';
             render();
         } catch (error) {
             if (!isMine()) return;
@@ -123,11 +161,31 @@
         }
         if ($('teacher-id').value.trim()) load();
     }
-    const today = () => { $('date-from').value = $('date-to').value = dayValue(new Date()); };
+    const today = () => { autoDay = $('date-from').value = $('date-to').value = dayValue(new Date()); };
+    function week() {
+        const from = new Date();
+        from.setDate(from.getDate() - 6);
+        $('date-from').value = dayValue(from);
+        $('date-to').value = dayValue(new Date());
+    }
+
+    let datesTimer = 0;
+    /** Дату сменили: вторую подтягиваем, если период вывернулся, и ищем. */
+    function onDate(changed, other) {
+        clearTimeout(datesTimer);
+        if (!(Number($(changed).value.slice(0, 4)) >= 2000)) return; // год ещё печатают
+        datesTimer = setTimeout(() => {
+            if (!$(other).value || $('date-from').value > $('date-to').value) $(other).value = $(changed).value;
+            if ($('teacher-id').value) load();
+        }, 600);
+    }
 
     function clear() {
         guard.cancel();
+        clearTimeout(datesTimer);
         lessons = null;
+        loadedAt = 0;
+        filter = '';
         today();
         $('teacher-id').value = $('student-id').value = '';
         message(START);
@@ -143,6 +201,7 @@
                     ${cxField('', 'type="date" id="gls-date-from" aria-label="С"')}<span class="cx-m">–</span>${cxField('', 'type="date" id="gls-date-to" aria-label="По"')}
                     <button type="button" class="cx-sq" id="gls-next-day" title="День вперёд" aria-label="День вперёд">${cxIcon('right')}</button>
                     <button type="button" class="cx-b" id="gls-today">Сегодня</button>
+                    <button type="button" class="cx-b" id="gls-week" title="Последние 7 дней вместе с сегодняшним">Неделя</button>
                 </div>
                 <div class="cx-r">
                     ${cxField('alien', 'id="gls-teacher-id" inputmode="numeric" placeholder="ID преподавателя"')}
@@ -160,13 +219,22 @@
         $('prev-day').addEventListener('click', () => shift(-1));
         $('next-day').addEventListener('click', () => shift(1));
         $('today').addEventListener('click', () => { today(); if ($('teacher-id').value.trim()) load(); });
+        $('week').addEventListener('click', () => { week(); if ($('teacher-id').value) load(); });
+        $('date-from').addEventListener('change', () => onDate('date-from', 'date-to'));
+        $('date-to').addEventListener('change', () => onDate('date-to', 'date-from'));
+        for (const id of ['teacher-id', 'student-id']) $(id).addEventListener('input', () => { // до фильтра: он читает уже чистое поле
+            const clean = $(id).value.replace(/\D/g, '');
+            if (clean !== $(id).value) $(id).value = clean;
+        });
         $('teacher-id').addEventListener('keydown', (e) => { if (e.key === 'Enter') load(); });
         $('teacher-id').addEventListener('paste', () => requestAnimationFrame(() => { if ($('teacher-id').value.trim()) load(); }));
         $('student-id').addEventListener('input', render);
         $('totals').addEventListener('click', (e) => {
+            if (e.target.closest('[data-act="copy-list"]')) { copyList(); return; }
             const status = e.target.closest('[data-status]')?.dataset.status;
             if (!status) return;
             filter = filter === status ? '' : status;
+            filterTone = lessons?.find((l) => l.status === status)?.tone || filterTone;
             render();
         });
         $('content').addEventListener('click', (e) => {
@@ -184,10 +252,14 @@
         const open = cxToggle('AF_LessonStatus');
         if (!open) {
             // Настройка «Не очищать LessonInfo» выключена — при закрытии убираем результат
-            if (localStorage.getItem('clearlessoninfo') === '0') { guard.cancel(); lessons = null; message(START); }
+            if (localStorage.getItem('clearlessoninfo') === '0') { guard.cancel(); lessons = null; loadedAt = 0; message(START); }
             return;
         }
-        if (cxAutofill($('teacher-id'), cxChatUser().teacherId)) load();
+        // Окно открыли на следующий день, а дату не трогали — показываем уже новый
+        if (autoDay && autoDay !== dayValue(new Date()) && $('date-from').value === autoDay && $('date-to').value === autoDay) today();
+        cxAutofill($('teacher-id'), cxChatUser().teacherId);
+        const teacher = $('teacher-id').value;
+        if (teacher && (teacher !== loadedTeacher || Date.now() - loadedAt > FRESH)) load();
         else $('teacher-id').focus();
     }
     window.getbutLessonInfoButtonPress = toggle;

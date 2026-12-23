@@ -16,7 +16,7 @@
                 // Список мог прийти из чужого файла настроек — берём только ожидаемые поля.
                 const customButtons = parsed.customButtons
                     .filter((b) => b && b.id && b.title && normalizeUrl(b.url))
-                    .map((b) => ({ id: String(b.id), title: String(b.title).slice(0, 40), icon: String(b.icon || '🔗').slice(0, 8), url: normalizeUrl(b.url) }));
+                    .map((b) => ({ id: String(b.id), title: String(b.title).slice(0, 40), icon: cleanIcon(b.icon), url: normalizeUrl(b.url) }));
                 return { version: '1.0', customButtons };
             }
         } catch (_) { /* битый JSON — начинаем с пустого списка */ }
@@ -24,6 +24,8 @@
     }
 
     const custom = loadCustom();
+    /** Список мог измениться в другой вкладке — перед правкой берём свежий. */
+    const reloadCustom = () => { custom.customButtons = loadCustom().customButtons; };
     const saveCustom = () => localStorage.setItem(CUSTOM_KEY, JSON.stringify(custom));
 
     /** Разрешаем только http(s) — чтобы в кнопку нельзя было положить javascript:. */
@@ -34,6 +36,18 @@
         } catch (_) {
             return null;
         }
+    }
+
+    /** До четырёх знаков; составной эмодзи (семья, флаг) — один знак, на части не режем. */
+    function cleanIcon(raw) {
+        const chars = [...new Intl.Segmenter('ru', { granularity: 'grapheme' }).segment(String(raw || '').trim())];
+        return chars.slice(0, 4).map((c) => c.segment).join('').slice(0, 40) || '🔗';
+    }
+
+    /** Адрес, набранный руками: «site.ru/page» дополняем https://. */
+    function typedUrl(raw) {
+        const text = String(raw).trim();
+        return normalizeUrl(/^[^\s/:?#@]+\.[^\s/:?#@]{2,}(:\d+)?([/?#]|$)/.test(text) ? `https://${text}` : text);
     }
 
     /* ---------- Справочник ---------- */
@@ -87,19 +101,20 @@
     ];
 
     // Поле → действие. kind: open (открыть ссылку), copy (скопировать ссылку), otp (разовый пароль).
+    // id: person / service — только ID (можно вставить ссылку CRM), hash — хеш или ссылка с ?hash=; без id — любой текст.
     const LK_FIELDS = [
         { btn: 'benchmark', input: 'cpuname', ph: 'Процессор', kind: 'open', url: 'https://www.cpubenchmark.net/cpu_lookup.php?cpu=', title: 'Название процессора → рейтинг на cpubenchmark' },
-        { btn: 'credits', input: 'creditstatus', ph: 'ID У: рассрочки', kind: 'open', url: 'https://billing-api.skyeng.ru/installments?perPage=10&ownerId=', title: 'ID ученика → рассрочки' },
+        { btn: 'credits', id: 'person', input: 'creditstatus', ph: 'ID У: рассрочки', kind: 'open', url: 'https://billing-api.skyeng.ru/installments?perPage=10&ownerId=', title: 'ID ученика → рассрочки' },
         { btn: 'gotolookip', input: 'iplookup', ph: 'IP адрес', kind: 'open', url: 'https://check-host.net/ip-info?host=', title: 'IP → гео и хостинг' },
         { btn: 'getlgsinfo', input: 'lgssearch', ph: 'ID группы LGS/KGL', kind: 'open', url: 'https://learning-groups-storage.skyeng.ru/group/', suffix: '?cp=(section:participants)', title: 'ID группы → админка LGS' },
         { btn: 'cmsid', input: 'cmsstepid', ph: 'stepUUID в CMS', kind: 'open', url: 'https://content.vimbox.skyeng.ru/cms/step-store/update/id/', title: 'stepUUID → шаг в CMS' },
-        { btn: 'getschemes', input: 'schemesteacher', ph: 'ID П: схемы оплаты', kind: 'open', url: 'https://teacher-incentive.skyeng.ru/incentive/teacher/', title: 'ID преподавателя → схемы вознаграждения' },
-        { btn: 'getpushes', input: 'pushes', ph: 'ID У: пуши', kind: 'open', url: 'https://push-notifications.skyeng.ru/cms/logs?page=1&paginateBy=100&userId=', title: 'ID ученика → отправленные пуши' },
-        { btn: 'gettrshinfo', input: 'trshooterhash', ph: 'Хеш комнаты', kind: 'open', url: 'https://video-trouble-shooter.skyeng.ru/?hash=', title: 'Хеш комнаты → траблшутер' },
-        { btn: 'getmobpasscode', input: 'setidformobpass', ph: 'ID У/П: пароль МП', kind: 'otp', title: 'ID пользователя → разовый пароль для мобильного приложения (появится в поле на 15 с)' },
-        { btn: 'getenablerAP', input: 'enablerAP', ph: 'ID услуги: включить АП', kind: 'copy', build: (v) => `https://pcs.skyeng.ru/cabinet/teacher-selection?educationServiceId=${v}`, msg: 'Ссылка включения автоподбора скопирована', title: 'Копирует ссылку активации АП в ЛКУ' },
-        { btn: 'getskipAP', input: 'skipAP', ph: 'ID услуги: пропуск АП', kind: 'copy', build: (v) => `https://pcs.skyeng.ru/cabinet/teacher-selection?educationServiceId=${v}&skipAutoSelection=1`, msg: 'Ссылка пропуска автоподбора скопирована', title: 'Копирует ссылку пропуска АП в ЛКУ' },
-        { btn: 'doskiponboard', input: 'skiponboarding', ph: 'ID услуги: без онбординга', kind: 'copy', build: (v) => `https://learning.skyeng.ru/api/v1/education-service/${v}/skip-onboarding`, msg: 'Ссылка отключения онбординга скопирована', title: 'Копирует ссылку отключения онбординга в ЛКУ' }
+        { btn: 'getschemes', id: 'person', input: 'schemesteacher', ph: 'ID П: схемы оплаты', kind: 'open', url: 'https://teacher-incentive.skyeng.ru/incentive/teacher/', title: 'ID преподавателя → схемы вознаграждения' },
+        { btn: 'getpushes', id: 'person', input: 'pushes', ph: 'ID У: пуши', kind: 'open', url: 'https://push-notifications.skyeng.ru/cms/logs?page=1&paginateBy=100&userId=', title: 'ID ученика → отправленные пуши' },
+        { btn: 'gettrshinfo', id: 'hash', input: 'trshooterhash', ph: 'Хеш комнаты', kind: 'open', url: 'https://video-trouble-shooter.skyeng.ru/?hash=', title: 'Хеш комнаты → траблшутер' },
+        { btn: 'getmobpasscode', id: 'person', input: 'setidformobpass', ph: 'ID У/П: пароль МП', kind: 'otp', title: 'ID пользователя → разовый пароль для мобильного приложения (виден под полем 15 с)' },
+        { btn: 'getenablerAP', id: 'service', input: 'enablerAP', ph: 'ID услуги: включить АП', kind: 'copy', build: (v) => `https://pcs.skyeng.ru/cabinet/teacher-selection?educationServiceId=${v}`, msg: 'Ссылка включения автоподбора скопирована', title: 'Копирует ссылку активации АП в ЛКУ' },
+        { btn: 'getskipAP', id: 'service', input: 'skipAP', ph: 'ID услуги: пропуск АП', kind: 'copy', build: (v) => `https://pcs.skyeng.ru/cabinet/teacher-selection?educationServiceId=${v}&skipAutoSelection=1`, msg: 'Ссылка пропуска автоподбора скопирована', title: 'Копирует ссылку пропуска АП в ЛКУ' },
+        { btn: 'doskiponboard', id: 'service', input: 'skiponboarding', ph: 'ID услуги: без онбординга', kind: 'copy', build: (v) => `https://learning.skyeng.ru/api/v1/education-service/${v}/skip-onboarding`, msg: 'Ссылка отключения онбординга скопирована', title: 'Копирует ссылку отключения онбординга в ЛКУ' }
     ];
 
     const FIELD_ICONS = { open: crmIcon('external', 15), copy: crmIcon('copy', 15), otp: crmIcon('next', 15) };
@@ -171,13 +186,15 @@
         filterGrid();
     }
 
-    /** Поиск по названию и подсказке кнопки. */
+    /** Поиск по названию и подсказке кнопки: слова в любом порядке, «ё» равно «е». */
+    const searchable = (text) => String(text).toLowerCase().replace(/ё/g, 'е');
     const searchEl = document.getElementById('lk-search');
     function filterGrid() {
-        const q = searchEl.value.trim().toLowerCase();
+        const words = searchable(searchEl.value).split(/\s+/).filter(Boolean);
         let shown = 0;
         win.querySelectorAll('.lk-btn').forEach((b) => {
-            const match = !q || `${b.textContent} ${b.title}`.toLowerCase().includes(q);
+            const text = searchable(`${b.textContent} ${b.title}`);
+            const match = words.every((w) => text.includes(w));
             b.classList.toggle('crm-hidden', !match);
             if (match) shown++;
         });
@@ -213,6 +230,13 @@
         if (item) editCustomButton(item);
     });
 
+    // Кнопки изменили в другой вкладке — показываем их и здесь
+    window.addEventListener('storage', (e) => {
+        if (e.key !== CUSTOM_KEY) return;
+        reloadCustom();
+        renderGrid();
+    });
+
     document.getElementById('add-custom-btn').onclick = () => editCustomButton(null);
 
     /* ---------- Диалог своей кнопки ---------- */
@@ -227,7 +251,7 @@
                     <div class="crm-dialog-msg">Кнопка появится в разделе «Ссылки». Правый клик по ней — изменить.</div>
                     <div class="crm-dialog-fields">
                         <label><span class="crm-label">Название</span><input class="crm-input" id="lk-btn-title" maxlength="40" placeholder="Моя ссылка"></label>
-                        <label><span class="crm-label">Значок (эмодзи)</span><input class="crm-input" id="lk-btn-icon" maxlength="4" placeholder="🔗"></label>
+                        <label><span class="crm-label">Значок (эмодзи)</span><input class="crm-input" id="lk-btn-icon" maxlength="40" placeholder="🔗"></label>
                         <label><span class="crm-label">Адрес</span><input class="crm-input" id="lk-btn-url" placeholder="https://…"></label>
                     </div>
                 </div>
@@ -253,15 +277,17 @@
 
         $('#lk-btn-save').onclick = () => {
             const title = $('#lk-btn-title').value.trim();
-            const icon = $('#lk-btn-icon').value.trim() || '🔗';
-            const url = normalizeUrl($('#lk-btn-url').value);
+            const icon = cleanIcon($('#lk-btn-icon').value);
+            const url = typedUrl($('#lk-btn-url').value);
             $('#lk-btn-title').classList.toggle('is-invalid', !title);
             $('#lk-btn-url').classList.toggle('is-invalid', !url);
             if (!title || !url) {
-                crmToast('Нужны название и адрес, начинающийся с http:// или https://', 'warning');
+                crmToast('Нужны название и адрес сайта, например https://site.ru', 'warning');
                 return;
             }
-            if (existing) Object.assign(existing, { title, icon, url });
+            reloadCustom();
+            const current = existing && custom.customButtons.find((b) => b.id === existing.id);
+            if (current) Object.assign(current, { title, icon, url });
             else custom.customButtons.push({ id: `custom-${Date.now()}`, title, icon, url });
             saveCustom();
             renderGrid();
@@ -277,6 +303,7 @@
                     danger: true
                 });
                 if (!ok) return;
+                reloadCustom();
                 custom.customButtons = custom.customButtons.filter((b) => b.id !== existing.id);
                 saveCustom();
                 renderGrid();
@@ -290,10 +317,57 @@
 
     /* ---------- Поля «Переход по ID» ---------- */
 
-    async function getMobilePassword(field, inputEl, buttonEl) {
-        const id = inputEl.value.replace(/\D/g, '');
-        if (!id) return false;
+    const ID_IN_LINK = { person: /\/persons\/(\d+)/, service: /(?:\/services\/|[?&]educationServiceId=)(\d+)/, hash: /[?&]hash=([^&#\s]+)/ };
+    const ID_HINT = {
+        person: 'Нужен ID пользователя цифрами или ссылка на его карточку в CRM',
+        service: 'Нужен ID услуги цифрами или ссылка на услугу в CRM',
+        hash: 'Нужен хеш комнаты или ссылка с ?hash='
+    };
+
+    /** Значение поля → ID, null — не разобрали. «ID: 123 456» → 123456; два ID подряд не склеиваем. */
+    function parseField(kind, raw) {
+        if (!kind) return raw;
+        const inLink = ID_IN_LINK[kind].exec(raw);
+        if (inLink) {
+            try { return decodeURIComponent(inLink[1]); } catch (_) { return inLink[1]; }
+        }
+        if (kind === 'hash') return /[\s/:?#]/.test(raw) ? null : raw;
+        const text = raw.replace(/^(?:id|ид)?\s*[:№#]?\s*/i, '');
+        return /^(?:\d+|\d{1,3}(?:\s\d{3})+)$/.test(text) ? text.replace(/\s/g, '') : null;
+    }
+
+    function markInvalid(inputEl) {
+        inputEl.classList.add('is-invalid');
+        inputEl.focus();
+        setTimeout(() => inputEl.classList.remove('is-invalid'), 1200);
+    }
+
+    const PASSWORD_MS = 15000;
+    let passwordTimer = 0;
+
+    /** Пароль — отдельной строкой под полем: в самом поле его можно было отправить как ID. */
+    function showPassword(inputEl, id, password) {
+        const field = inputEl.closest('.lk-field');
+        const clear = () => { clearTimeout(passwordTimer); field.querySelector('.lk-otp')?.remove(); };
+        clear();
+        if (!password) return;
+        const out = document.createElement('button');
+        out.type = 'button';
+        out.className = 'crm-btn crm-btn-sm lk-otp';
+        out.title = 'Скопировать пароль';
+        out.textContent = `${password} · для ID ${id}`;
+        out.onclick = async () => {
+            if (await crmCopy(password)) crmToast('Пароль скопирован', 'success', { duration: 1800 });
+            else crmToast('Не удалось скопировать пароль', 'error');
+        };
+        field.append(out);
+        passwordTimer = setTimeout(clear, PASSWORD_MS);
+    }
+
+    async function getMobilePassword(id, inputEl, buttonEl) {
+        if (buttonEl.disabled) return; // запрос уже идёт
         crmSetBusy(buttonEl, true);
+        showPassword(inputEl, id, ''); // прошлый пароль убираем
         try {
             const body = new URLSearchParams({
                 'user_id_or_identity_for_one_time_password_form[userIdOrIdentity]': id,
@@ -308,16 +382,13 @@
             });
             const otp = page.match(/div class="alert alert-success" role="alert".*?([0-9]{5})/);
             if (!otp) throw new Error('пароль не найден в ответе');
-            inputEl.value = otp[1];
-            inputEl.select();
-            crmToast(`Пароль ${otp[1]} — поле очистится через 15 с`, 'success', { title: 'Разовый пароль МП' });
-            setTimeout(() => { if (inputEl.value === otp[1]) inputEl.value = ''; }, 15000);
+            showPassword(inputEl, id, otp[1]);
+            crmToast(`Пароль для ID ${id} — под полем, исчезнет через 15 с`, 'success', { title: 'Разовый пароль МП' });
         } catch (e) {
             crmToast(`${e.message}. Проверьте ID и вход в id.skyeng.ru`, 'error', { title: 'Разовый пароль МП' });
         } finally {
             crmSetBusy(buttonEl, false);
         }
-        return true;
     }
 
     LK_FIELDS.forEach((f) => {
@@ -325,21 +396,26 @@
         const inputEl = document.getElementById(f.input);
 
         const run = async () => {
-            const value = inputEl.value.trim();
+            const raw = inputEl.value.trim();
+            const value = raw && parseField(f.id, raw);
             if (!value) {
-                inputEl.classList.add('is-invalid');
-                inputEl.focus();
-                setTimeout(() => inputEl.classList.remove('is-invalid'), 1200);
+                markInvalid(inputEl);
+                if (raw) crmToast(ID_HINT[f.id], 'warning');
                 return;
             }
+            inputEl.classList.remove('is-invalid');
             if (f.kind === 'otp') {
-                await getMobilePassword(f, inputEl, buttonEl);
+                inputEl.value = value;
+                await getMobilePassword(value, inputEl, buttonEl);
                 return;
             }
             const encoded = encodeURIComponent(value);
             if (f.kind === 'copy') {
-                if (await crmCopy(f.build(encoded))) crmToast(f.msg, 'success', { duration: 2200 });
-                else crmToast('Не удалось скопировать ссылку', 'error');
+                if (!(await crmCopy(f.build(encoded)))) {
+                    crmToast('Не удалось скопировать ссылку', 'error');
+                    return; // ID оставляем в поле, чтобы повторить
+                }
+                crmToast(`${f.msg} (ID ${value})`, 'success', { duration: 2200 });
             } else {
                 open(`${f.url}${encoded}${f.suffix || ''}`);
             }
@@ -354,6 +430,7 @@
 
     document.getElementById('restartlesson').onclick = async () => {
         if (await crmCopy("setStatus('classwork')")) crmToast("Команда setStatus('classwork') скопирована", 'success', { duration: 2200 });
+        else crmToast('Не удалось скопировать команду', 'error');
     };
 
     document.getElementById('curVeriOSCRM').onclick = () =>

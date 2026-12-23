@@ -27,6 +27,7 @@ const CF_ICO_PATHS = {
     external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
     page: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
     clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+    copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>'
 };
 const cfIco = (name, cls = 'cfs-ico') =>
@@ -153,7 +154,13 @@ const cfStyles = `
     #AF_Confluence .cfs-more:disabled { opacity: .5; cursor: default; }
 #AF_Confluence [hidden] { display: none !important; }
 #AF_Confluence .cfs-read-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 6px 0 8px; background: #111827; }
-#AF_Confluence .cfs-read-head span { flex: 1; }
+#AF_Confluence .cfs-read-head > span { flex: 1; }
+#AF_Confluence .cfs-range { display: inline-flex; align-items: center; gap: 6px; color: #a6b4cb; font-size: 12px; }
+#AF_Confluence .cfs-range input { width: 128px; color-scheme: dark; }
+#AF_Confluence .cfs-copy { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 28px; height: 28px; padding: 0; color: #a9c0ff; background: #1b283c; border: 1px solid #364660; border-radius: 8px; cursor: pointer; }
+#AF_Confluence .cfs-copy:hover { color: #fff; background: #293b56; border-color: #7799e2; }
+#AF_Confluence .cfs-copy .cfs-ico { width: 14px; height: 14px; }
+#AF_Confluence .cfs-read-body img { display: inline-block; max-width: 100%; height: auto; margin: 4px 0; border-radius: 8px; vertical-align: middle; }
 #AF_Confluence .cfs-read-head button { height: 34px; padding: 0 12px; color: #dce5f5; background: #1b283c; border: 1px solid #3c4d68; border-radius: 9px; font: 600 13px var(--font-sans); cursor: pointer; }
 #AF_Confluence .cfs-read-head button:hover { background: #293b56; border-color: #7799e2; }
 #AF_Confluence .cfs-read-open { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: #a9c0ff; font-weight: 600; text-decoration: none; }
@@ -200,6 +207,17 @@ ${cfStyles}
             <option value="rel">По релевантности</option>
             <option value="new">Сначала новые</option>
         </select>
+        <select class="cfs-select" id="cfsPeriod" title="Когда страницу меняли">
+            <option value="">Изменены когда угодно</option>
+            <option value="7">За неделю</option>
+            <option value="30">За месяц</option>
+            <option value="365">За год</option>
+            <option value="range">Свой период…</option>
+        </select>
+        <span class="cfs-range" id="cfsRange" hidden>
+            с <input type="date" class="cfs-select" id="cfsDateFrom" title="Первый день, включительно">
+            по <input type="date" class="cfs-select" id="cfsDateTo" title="Последний день, включительно">
+        </span>
         <div class="cfs-spacebox">
             <input type="hidden" id="cfsSpace" value="">
             <button type="button" class="mainButton cfs-select cfs-spacebtn" id="cfsSpaceBtn" title="Выбрать пространство Confluence"><span id="cfsSpaceLabel">Все пространства</span><span class="cfs-caret">▾</span></button>
@@ -228,7 +246,7 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
     if (!root) return;
     const $ = (sel) => root.querySelector(sel);
 
-    const state = { q: '', start: 0, total: 0, loading: false, authorized: false, searchId: 0 };
+    const state = { q: '', start: 0, total: 0, loading: false, authorized: false, searchId: 0, cql: '', waitsLogin: false };
 
     /** Запрос к Confluence через bg.js. Возвращает текст ответа или бросает Error. */
     async function cfFetch(path) {
@@ -244,7 +262,14 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         return response.fetchansver;
     }
 
-    const isAuthError = (message) => /HTTP 40[13]\b/.test(String(message));
+    /** То же, но ответ — JSON. Вместо него пришла страница — значит, это форма входа: сессия истекла. */
+    async function cfJson(path) {
+        const raw = await cfFetch(path);
+        try { return JSON.parse(raw); } catch (_) { throw new Error('login-redirect'); }
+    }
+
+    const isAuthError = (message) => /HTTP 40[13]\b|login-redirect/.test(String(message));
+    const LOGIN_NOTE = '<div class="cfs-empty">Нужна авторизация в Confluence — войдите и нажмите «обновить», поиск повторится сам.</div>';
 
     function setAuth(kind, text) {
         const chip = $('#cfsAuth');
@@ -262,9 +287,7 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
     async function checkAuth() {
         setAuth('wait', 'проверка…');
         try {
-            const raw = await cfFetch('/rest/api/user/current');
-            let user;
-            try { user = JSON.parse(raw); } catch (_) { throw new Error('login-redirect'); }
+            const user = await cfJson('/rest/api/user/current');
             const known = user && (user.type === 'known' || user.username || user.userKey);
             if (!known) throw new Error('HTTP 401');
             state.authorized = true;
@@ -272,7 +295,7 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
             showBanner('');
         } catch (error) {
             state.authorized = false;
-            const noAuth = isAuthError(error.message) || error.message === 'login-redirect';
+            const noAuth = isAuthError(error.message);
             setAuth('bad', noAuth ? 'Нет авторизации' : 'Confluence недоступен');
             showBanner(noAuth
                 ? 'Вы не авторизованы в Confluence. Войдите на сайте в этом же браузере, затем вернитесь и нажмите «обновить».'
@@ -297,7 +320,39 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
     }
 
     // ---------- Поиск ----------
-    const cqlText = (v) => String(v).replace(/[\\"]/g, '\\$&');
+    /** Спецсимволы поиска ломают запрос («ошибка (403» не находит ничего). Парные кавычки — точная фраза, их оставляем. */
+    function cqlText(v) {
+        let text = String(v).replace(/[\\(){}[\]^~:!+&|/]+/g, ' ').replace(/(^|\s)[-*?]+/g, ' ');
+        if ((text.match(/"/g) || []).length % 2) text = text.replace(/"/g, ' ');
+        return text.replace(/"\s*"/g, ' ').replace(/\s+/g, ' ').trim().replace(/"/g, '\\"');
+    }
+
+    const dayText = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const pickedDay = (input) => (Number(input.value.slice(0, 4)) >= 2000 ? input.value : ''); // год ещё допечатывают
+
+    /** Условия по дате изменения. */
+    function periodCql() {
+        const period = $('#cfsPeriod').value;
+        if (period !== 'range') {
+            if (!period) return [];
+            const day = new Date();
+            day.setDate(day.getDate() - Number(period));
+            return [`lastmodified >= "${dayText(day)}"`];
+        }
+        let from = pickedDay($('#cfsDateFrom'));
+        let to = pickedDay($('#cfsDateTo'));
+        if (from && to && from > to) {
+            [from, to] = [to, from];
+            $('#cfsDateFrom').value = from;
+            $('#cfsDateTo').value = to;
+        }
+        const parts = from ? [`lastmodified >= "${from}"`] : [];
+        if (to) {
+            const [y, m, d] = to.split('-').map(Number);
+            parts.push(`lastmodified < "${dayText(new Date(y, m - 1, d + 1))}"`); // последний день — целиком
+        }
+        return parts;
+    }
 
     function buildCql(q) {
         const parts = [`${$('#cfsTitleOnly').checked ? 'title' : 'siteSearch'} ~ "${cqlText(q)}"`];
@@ -305,6 +360,7 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         parts.push(type === 'pages' ? 'type in (page, blogpost)' : `type = ${type}`);
         const space = $('#cfsSpace').value.trim();
         if (/^[~A-Za-z0-9_-]{1,40}$/.test(space)) parts.push(`space = "${space}"`);
+        parts.push(...periodCql());
         return parts.join(' AND ') + ($('#cfsSort').value === 'new' ? ' ORDER BY lastmodified DESC' : '');
     }
 
@@ -327,7 +383,7 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         const excerpt = hl(r.excerpt);
         const pageId = !isAtt && /^\d+$/.test(String(r.content?.id)) ? r.content.id : '';
         return `<a class="cfs-item" ${pageId ? `data-page="${pageId}" title="Читать здесь. Ctrl + клик — открыть в Confluence"` : ''} href="${cfEsc(itemUrl(r))}" target="_blank" rel="noopener noreferrer">
-            <div class="cfs-item-top"><span class="cfs-item-ico">${cfIco(isAtt ? 'clip' : 'page')}</span><span class="cfs-item-title">${hl(r.title || r.content?.title || 'Без названия')}</span></div>
+            <div class="cfs-item-top"><span class="cfs-item-ico">${cfIco(isAtt ? 'clip' : 'page')}</span><span class="cfs-item-title">${hl(r.title || r.content?.title || 'Без названия')}</span><button type="button" class="cfs-copy" data-copy title="Скопировать ссылку">${cfIco('copy')}</button></div>
             <div class="cfs-item-meta">${space ? `<span class="cfs-tag space">${cfEsc(space)}</span>` : ''}${dateText ? `<span class="cfs-tag" title="Дата последнего изменения">Обновлён: ${cfEsc(dateText)}</span>` : ''}</div>
             ${excerpt ? `<div class="cfs-excerpt">${excerpt}</div>` : ''}
         </a>`;
@@ -343,36 +399,42 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
     async function runSearch(append) {
         const q = (append ? state.q : $('#cfsQuery').value).trim();
         if (!q || (append && state.loading)) return; // новый поиск отменяет прежний, «ещё» — ждёт
+        if (!append && !cqlText(q)) {
+            $('#cfsMeta').textContent = 'В запросе нет слов — введите хотя бы одно';
+            return;
+        }
         const box = $('#cfsResults');
         const id = ++state.searchId;
+        state.waitsLogin = false;
 
         setLoading(true);
         if (!append) closeReader();
         if (!state.authorized && !(await checkAuth())) {
             if (id !== state.searchId) return;
             setLoading(false);
-            box.innerHTML = '<div class="cfs-empty">Нужна авторизация в Confluence — войдите и нажмите «обновить».</div>';
+            box.innerHTML = LOGIN_NOTE;
+            state.waitsLogin = true;
             $('#cfsMeta').textContent = '';
             return;
         }
 
         if (id !== state.searchId) return; // пока проверяли вход, начали другой поиск
         if (!append) {
-            state.q = q; state.start = 0; state.total = 0;
+            state.q = q; state.cql = buildCql(q); state.start = 0; state.total = 0;
             box.innerHTML = '<div class="cfs-empty">Ищу…</div>';
             $('#cfsMeta').textContent = '';
             pushHistory(q);
         }
         setLoading(true);
         try {
-            const path = `/rest/api/search?cql=${encodeURIComponent(buildCql(q))}&limit=${CF_PAGE_SIZE}&start=${state.start}&excerpt=highlight`;
-            const data = JSON.parse(await cfFetch(path));
+            const path = `/rest/api/search?cql=${encodeURIComponent(state.cql)}&limit=${CF_PAGE_SIZE}&start=${state.start}&excerpt=highlight`;
+            const data = await cfJson(path);
             if (id !== state.searchId) return; // пришёл ответ на устаревший запрос
             const results = Array.isArray(data.results) ? data.results : [];
             state.total = Number(data.totalSize) || results.length;
             state.start += results.length;
 
-            box.querySelector('#cfsMore')?.remove();
+            box.querySelectorAll('#cfsMore, .cfs-err').forEach(el => el.remove());
             if (!append) box.innerHTML = '';
             if (!results.length && !append) {
                 box.innerHTML = '<div class="cfs-empty">Ничего не найдено.<br>Попробуйте другие слова или уберите фильтры.</div>';
@@ -385,9 +447,20 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
             $('#cfsMeta').textContent = `Найдено: ${state.total} · показано: ${Math.min(state.start, state.total)}`;
         } catch (error) {
             if (id !== state.searchId) return;
-            if (isAuthError(error.message)) { state.authorized = false; await checkAuth(); }
+            const noAuth = isAuthError(error.message);
+            if (noAuth) {
+                state.authorized = false;
+                await checkAuth();
+                if (id !== state.searchId) return;
+            }
             if (!append) box.innerHTML = '';
-            box.insertAdjacentHTML('beforeend', `<div class="cfs-empty">Ошибка поиска: ${cfEsc(error.message)}</div>`);
+            box.querySelector('.cfs-err')?.remove();
+            if (noAuth && !append) {
+                box.innerHTML = LOGIN_NOTE;
+                state.waitsLogin = true;
+            } else box.insertAdjacentHTML('beforeend', noAuth
+                ? '<div class="cfs-empty cfs-err">Нужна авторизация в Confluence — войдите и нажмите «Показать ещё»</div>'
+                : `<div class="cfs-empty cfs-err">Ошибка поиска: ${cfEsc(error.message)}</div>`);
         } finally {
             if (id === state.searchId) setLoading(false);
         }
@@ -402,19 +475,66 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         $('#cfsResults').hidden = false;
     }
 
-    /** Разметка страницы → безопасный HTML: ссылки ведут в Confluence, картинки заменены ссылками на них. */
-    function readerHtml(html) {
+    /**
+     * Разметка страницы → безопасный HTML. Ссылки ведут в Confluence, ссылки на разделы — внутри окна.
+     * sanitizeHTML убирает id и картинки, поэтому разделы и места картинок помечены классами cfs-to-N и cfs-img-N.
+     */
+    function readerHtml(html, pageUrl) {
         const doc = new DOMParser().parseFromString(html, 'text/html');
-        const absolute = (value) => { try { return new URL(value, cfBase() + '/').href; } catch { return ''; } };
-        doc.querySelectorAll('a[href]').forEach((a) => { a.setAttribute('href', absolute(a.getAttribute('href'))); a.setAttribute('target', '_blank'); });
+        const absolute = (value) => { try { return new URL(value, pageUrl).href; } catch { return ''; } };
+        const anchors = new Map();
+        doc.querySelectorAll('[id], a[name]').forEach((el) => {
+            const name = el.id || el.getAttribute('name');
+            if (!name || anchors.has(name)) return;
+            anchors.set(name, anchors.size);
+            el.classList.add(`cfs-to-${anchors.get(name)}`);
+        });
+        const page = pageUrl.split('#')[0];
+        doc.querySelectorAll('a[href]').forEach((a) => {
+            const href = absolute(a.getAttribute('href'));
+            a.setAttribute('href', href);
+            a.setAttribute('target', '_blank');
+            if (!href.startsWith(`${page}#`)) return;
+            let name = href.slice(page.length + 1);
+            try { name = decodeURIComponent(name); } catch { /* оставляем как есть */ }
+            if (anchors.has(name)) a.classList.add(`cfs-go-${anchors.get(name)}`);
+        });
+        const images = [];
         doc.querySelectorAll('img').forEach((img) => {
             const emoji = img.classList.contains('emoticon');
-            const a = doc.createElement(emoji ? 'span' : 'a');
-            a.textContent = emoji ? (img.getAttribute('alt') || '') : 'Картинка';
-            if (!emoji) { a.setAttribute('href', absolute(img.getAttribute('src') || '')); a.setAttribute('target', '_blank'); }
-            img.replaceWith(a);
+            const inLink = !!img.closest('a'); // ссылка в ссылке невозможна
+            const el = doc.createElement(emoji || inLink ? 'span' : 'a');
+            el.textContent = emoji ? (img.getAttribute('alt') || '') : 'Картинка';
+            if (!emoji) {
+                const src = absolute(img.getAttribute('src') || '');
+                if (!inLink) { el.setAttribute('href', src); el.setAttribute('target', '_blank'); }
+                el.className = `cfs-img-${images.length}`;
+                images.push(src);
+            }
+            img.replaceWith(el);
         });
-        return sanitizeHTML(doc.body.innerHTML);
+        return { html: sanitizeHTML(doc.body.innerHTML), images };
+    }
+
+    /** Подставляет картинки вместо ссылок «Картинка», по три за раз. Не загрузилась — ссылка остаётся. */
+    function loadReaderImages(body, images, id) {
+        let next = 0;
+        const worker = async () => {
+            while (next < images.length && id === readerId) {
+                const i = next++;
+                const place = body.querySelector(`.cfs-img-${i}`);
+                if (!place) continue;
+                try {
+                    const { dataUrl } = await chmafBgOk({ action: 'kbFetchDataUrl', fetchURL: images[i] });
+                    if (id !== readerId) return;
+                    const img = document.createElement('img');
+                    img.alt = 'Картинка';
+                    img.onload = () => place.replaceChildren(img);
+                    img.src = dataUrl;
+                } catch (_) { /* остаётся ссылка */ }
+            }
+        };
+        return Promise.all([worker(), worker(), worker()]);
     }
 
     async function openReader(pageId, url, title) {
@@ -422,24 +542,54 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         const box = $('#cfsReader');
         $('#cfsResults').hidden = true;
         box.hidden = false;
-        box.innerHTML = `<div class="cfs-read-head"><button type="button" class="mainButton" data-act="back">← К результатам</button><span></span><a class="cfs-read-open" href="${cfEsc(url)}" target="_blank" rel="noopener noreferrer">${cfIco('external')} В Confluence</a></div>
+        box.innerHTML = `<div class="cfs-read-head"><button type="button" class="mainButton" data-act="back">← К результатам</button><span></span><button type="button" class="mainButton" data-act="copy">Скопировать ссылку</button><a class="cfs-read-open" href="${cfEsc(url)}" target="_blank" rel="noopener noreferrer">${cfIco('external')} В Confluence</a></div>
             <h2 class="cfs-read-title">${cfEsc(title)}</h2><div class="cfs-read-body">${chmafSkeletons(8)}</div>`;
         box.scrollTop = 0;
         try {
-            const page = JSON.parse(await cfFetch(`/rest/api/content/${pageId}?expand=body.view`));
+            const page = await cfJson(`/rest/api/content/${pageId}?expand=body.view`);
             if (id !== readerId) return;
-            box.querySelector('.cfs-read-body').innerHTML = readerHtml(page.body?.view?.value || '') || '<div class="cfs-empty">На странице нет текста</div>';
+            const { html, images } = readerHtml(page.body?.view?.value || '', url);
+            const body = box.querySelector('.cfs-read-body');
+            body.innerHTML = html || '<div class="cfs-empty">На странице нет текста</div>';
+            loadReaderImages(body, images, id);
         } catch (error) {
             if (id !== readerId) return;
-            box.querySelector('.cfs-read-body').innerHTML = `<div class="cfs-empty">Страница не открылась здесь: ${cfEsc(error.message)}. Откройте её в Confluence</div>`;
+            box.querySelector('.cfs-read-body').innerHTML = `<div class="cfs-empty">Страница не открылась здесь: ${isAuthError(error.message) ? 'нужна авторизация в Confluence' : cfEsc(error.message)}. Откройте её в Confluence</div>`;
         }
     }
-    $('#cfsReader').addEventListener('click', (e) => { if (e.target.closest('[data-act="back"]')) closeReader(); });
+    async function copyLink(url) {
+        try {
+            await copyToClipboard(url);
+            createAndShowButton('Ссылка скопирована', 'message');
+        } catch (_) {
+            createAndShowButton('Не удалось скопировать ссылку', 'error');
+        }
+    }
+
+    $('#cfsReader').addEventListener('click', (e) => {
+        if (e.target.closest('[data-act="back"]')) { closeReader(); return; }
+        if (e.target.closest('[data-act="copy"]')) { copyLink($('.cfs-read-open').href); return; }
+        const jump = e.target.closest('a[class*="cfs-go-"]');
+        if (!jump || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        const target = $(`#cfsReader .cfs-to-${jump.className.match(/cfs-go-(\d+)/)[1]}`);
+        if (!target) return;
+        e.preventDefault();
+        const box = $('#cfsReader');
+        // 58px — закреплённая шапка с кнопками
+        box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - 58;
+    });
 
     // ---------- События ----------
     $('#cfsGo').addEventListener('click', () => runSearch(false));
     $('#cfsQuery').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(false); });
     ['#cfsType', '#cfsSort', '#cfsTitleOnly'].forEach(sel => $(sel).addEventListener('change', () => { if (state.q) runSearch(false); }));
+    $('#cfsPeriod').addEventListener('change', () => {
+        const range = $('#cfsPeriod').value === 'range';
+        $('#cfsRange').hidden = !range;
+        const waitsDates = range && !pickedDay($('#cfsDateFrom')) && !pickedDay($('#cfsDateTo'));
+        if (state.q && !waitsDates) runSearch(false);
+    });
+    ['#cfsDateFrom', '#cfsDateTo'].forEach(sel => $(sel).addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(false); }));
     // ---------- Выбор пространства ----------
     const PINNED_SPACES = [
         { key: 'TSUP', name: 'Technical Support' },
@@ -454,7 +604,7 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         try {
             const out = [];
             for (let start = 0; start < 600; start += 100) {
-                const data = JSON.parse(await cfFetch(`/rest/api/space?type=global&status=current&limit=100&start=${start}`));
+                const data = (await cfJson(`/rest/api/space?type=global&status=current&limit=100&start=${start}`));
                 const part = Array.isArray(data.results) ? data.results : [];
                 out.push(...part.map(x => ({ key: String(x.key || ''), name: String(x.name || x.key || '') })));
                 if (part.length < 100) break;
@@ -510,7 +660,11 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
         if (!$('#cfsPop').hidden && !e.target.closest('.cfs-spacebox')) $('#cfsPop').hidden = true;
     });
 
-    $('#cfsRefresh').addEventListener('click', checkAuth);
+    /** Проверка входа; поиск, который ждал входа, повторяем сами. */
+    async function recheck() {
+        if (await checkAuth() && state.waitsLogin) runSearch(false);
+    }
+    $('#cfsRefresh').addEventListener('click', recheck);
     $('#cfsOpenSite').addEventListener('click', () => window.open(cfBase(), '_blank', 'noopener'));
     $('#cfsLogin').addEventListener('click', () => window.open(cfBase(), '_blank', 'noopener'));
     $('#cfsHistory').addEventListener('click', e => {
@@ -521,6 +675,8 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
     });
     $('#cfsResults').addEventListener('click', e => {
         if (e.target.closest('#cfsMore')) { runSearch(true); return; }
+        const copy = e.target.closest('[data-copy]');
+        if (copy) { e.preventDefault(); copyLink(copy.closest('.cfs-item').href); return; }
         const item = e.target.closest('[data-page]');
         if (!item || e.ctrlKey || e.metaKey || e.shiftKey) return;
         e.preventDefault();
@@ -529,7 +685,7 @@ hideWindowOnClick('AF_Confluence', 'cfsClose');
 
     renderHistory();
     root.__cfsOnOpen = () => {
-        checkAuth();
+        recheck();
         setTimeout(() => $('#cfsQuery').focus(), 50);
     };
 })();

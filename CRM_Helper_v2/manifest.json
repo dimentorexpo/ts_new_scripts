@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "CRMHelper",
-    "version": "2.0.52",
+    "version": "2.0.54",
     "description": "Твой мультитул в работе с обращениями",
     "background": {
         "service_worker": "bg.js"
@@ -30,7 +30,6 @@
                 "/Modules/JiraSearch.js",
                 "/Modules/LessonStatus.js",
                 "/Modules/Link.js",
-                "/Modules/OperatorStatuse.js",
                 "/Modules/SettingsApp.js",
                 "/Modules/Smartroom.js",
                 "/Modules/TestRooms.js",
@@ -75,6 +74,17 @@
             "css": [
                 "/CSS/styles.css"
             ]
+        },
+        {
+            "js": [
+                "/Modules/MuteLessonSoundSetting.js"
+            ],
+            "matches": [
+                "*://vimbox.skyeng.ru/*",
+                "*://student.skyeng.ru/*",
+                "*://teacher.skyeng.ru/*"
+            ],
+            "run_at": "document_start"
         },
         {
             "js": [

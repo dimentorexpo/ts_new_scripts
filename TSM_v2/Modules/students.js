@@ -165,7 +165,11 @@ function renderStudentsView(animate = false) {
     }
 }
 
+/* Номер загрузки: ответ на устаревший запрос отбрасывается */
+let studentsLoadId = 0;
+
 async function loadStudents() {
+    const loadId = ++studentsLoadId;
     renderKids(tsmSkeleton(8));
     const select = tsmById("listofsubjects");
     select.length = 1;
@@ -181,6 +185,7 @@ async function loadStudents() {
         });
         if (!response.ok) throw new Error("HTTP " + response.status);
         const raw = await response.json();
+        if (loadId !== studentsLoadId) return;
         studentsState.data = pickKidData(raw);
         studentsState.loaded = true;
 
@@ -195,6 +200,7 @@ async function loadStudents() {
             renderKids(tsmEmptyState("user", "Учеников не найдено", `Ключи ответа API: ${keys}`));
         }
     } catch (err) {
+        if (loadId !== studentsLoadId) return;
         console.error("[TSM Ученики] ошибка загрузки:", err);
         renderKids(tsmEmptyState("alert", "Не удалось загрузить учеников", `Проверьте, что вы вошли в ЛКП (${err.message})`, tsmRetryButton()));
         tsmQuery("#infobarskysmart .tsm-empty-retry")?.addEventListener("click", loadStudents);
@@ -353,6 +359,9 @@ function studFmtRange(start, end) {
     return d1.toDateString() === d2.toDateString() ? `${day}, ${time(d1)}–${time(d2)}` : `${day} ${time(d1)} — ${d2.toLocaleDateString("ru-RU")} ${time(d2)}`;
 }
 
+/* Без предела зависший запрос крутил бы загрузку бесконечно */
+const STUD_HW_TIMEOUT_MS = 60000;
+
 async function fetchStudentHomework(kid, subject) {
     const userId = kid.userId ?? kid.user_id ?? kid.id;
     const params = new URLSearchParams({
@@ -364,7 +373,11 @@ async function fetchStudentHomework(kid, subject) {
         nodeTypes: "homework,writingHomework,diagnostics,tests",
         onlyWithTeacherParticipant: "true"
     });
-    const response = await fetch(`https://api-${encodeURIComponent(subject)}.skyeng.ru${STUD_HW_PATH}?${params}`, { credentials: "include", headers: { accept: "application/json" } });
+    const response = await fetch(`https://api-${encodeURIComponent(subject)}.skyeng.ru${STUD_HW_PATH}?${params}`, {
+        credentials: "include",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(STUD_HW_TIMEOUT_MS)
+    });
     if (!response.ok) throw new Error("HTTP " + response.status);
     const json = await response.json();
     return Array.isArray(json?.results) ? json.results : [];
@@ -623,8 +636,9 @@ async function openStudentHomework(kid, sectionKey) {
         const items = await fetchStudentHomework(kid, subject);
         if (tab.closed) return;
         setupStudentHomework(tab.document, items, subject);
-    } catch (err) {
-        console.error("[TSM Ученики] ошибка загрузки ДЗ:", err);
+    } catch (error) {
+        const err = error.name === "TimeoutError" ? new Error("сервер не ответил за минуту — попробуйте ещё раз") : error;
+        console.error("[TSM Ученики] ошибка загрузки ДЗ:", error);
         if (tab.closed) return;
         const list = tab.document.getElementById("list");
         if (list) list.innerHTML = `<div class="empty">Не удалось загрузить ДЗ: ${escapeHTML(err.message)}</div>`;

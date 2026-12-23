@@ -7,7 +7,6 @@
  *
  *   crmColorIcon(name, size)       — SVG по имени;
  *   crmEmojiIcon(emoji, size)      — SVG по эмодзи (неизвестный текст экранируется и возвращается как есть);
- *   crmEmojiFragment(text, size)   — DocumentFragment: эмодзи в тексте → SVG, остальное — текстовые узлы.
  *
  * Файл подключается первым в каждой группе content_scripts (см. manifest.json).
  */
@@ -39,10 +38,8 @@
         info: `<circle cx="12" cy="12" r="9.5" fill="${BLUE}"/><circle cx="12" cy="7.8" r="1.4" fill="#fff"/><rect x="10.8" y="10.8" width="2.4" height="6.6" rx="1.2" fill="#fff"/>`,
         question: `<circle cx="12" cy="12" r="9.5" fill="${PURPLE}"/><path d="M9.3 9.4a2.8 2.8 0 1 1 4.4 2.3c-.9.6-1.7 1.1-1.7 2.2" ${stroke('#fff', 2.2)}/><circle cx="12" cy="17" r="1.3" fill="#fff"/>`,
         plus: `<circle cx="12" cy="12" r="9.5" fill="${GREEN}"/><path d="M12 7.5v9M7.5 12h9" ${stroke('#fff', 2.4)}/>`,
-        minus: `<circle cx="12" cy="12" r="9.5" fill="${AMBER}"/><path d="M7.5 12h9" ${stroke('#fff', 2.4)}/>`,
         refresh: `<path d="M4.5 12a7.5 7.5 0 0 1 13-5" ${stroke(BLUE)}/><path d="M18.5 2.5V7H14" ${stroke(BLUE)}/><path d="M19.5 12a7.5 7.5 0 0 1-13 5" ${stroke(GREEN)}/><path d="M5.5 21.5V17H10" ${stroke(GREEN)}/>`,
         repeat: `<path d="M4 11V9a4 4 0 0 1 4-4h9" ${stroke(BLUE)}/><path d="M14.5 2l3.5 3-3.5 3" ${stroke(BLUE)}/><path d="M20 13v2a4 4 0 0 1-4 4H7" ${stroke(GREEN)}/><path d="M9.5 22L6 19l3.5-3" ${stroke(GREEN)}/>`,
-        shuffle: `<path d="M3 7h3.5c3.5 0 4.5 10 8.5 10h5" ${stroke(BLUE, 2.2)}/><path d="M17.5 14.5L20 17l-2.5 2.5" ${stroke(BLUE, 2.2)}/><path d="M3 17h3.5c1.5 0 2.5-2 3.5-4M13.5 9.5C14.3 8 15.5 7 17 7h3" ${stroke(AMBER, 2.2)}/><path d="M17.5 4.5L20 7l-2.5 2.5" ${stroke(AMBER, 2.2)}/>`,
         pause: `<rect x="5" y="4" width="5" height="16" rx="1.8" fill="${AMBER}"/><rect x="14" y="4" width="5" height="16" rx="1.8" fill="${AMBER}"/>`,
         play: `<path d="M7 4.8a1.5 1.5 0 0 1 2.3-1.3l10 7.2a1.5 1.5 0 0 1 0 2.6l-10 7.2A1.5 1.5 0 0 1 7 19.2z" fill="${GREEN}"/>`,
         stop: `<rect x="5" y="5" width="14" height="14" rx="3" fill="${RED}"/>`,
@@ -78,7 +75,6 @@
         calendar: `<rect x="3" y="5" width="18" height="16" rx="3.5" fill="#fff" stroke="#CBD5E1" stroke-width="1.2"/><path d="M3 10V8.5A3.5 3.5 0 0 1 6.5 5h11A3.5 3.5 0 0 1 21 8.5V10z" fill="${RED}"/><rect x="7.5" y="2.5" width="2" height="5" rx="1" fill="${INK}"/><rect x="14.5" y="2.5" width="2" height="5" rx="1" fill="${INK}"/><g fill="${BLUE}"><rect x="6.5" y="12.5" width="3" height="3" rx=".8"/><rect x="10.5" y="12.5" width="3" height="3" rx=".8"/><rect x="6.5" y="16.5" width="3" height="3" rx=".8"/></g><rect x="14.5" y="12.5" width="3" height="3" rx=".8" fill="${AMBER}"/>`,
         calendarAuto: `<rect x="3" y="5" width="18" height="16" rx="3.5" fill="#fff" stroke="#CBD5E1" stroke-width="1.2"/><path d="M3 10V8.5A3.5 3.5 0 0 1 6.5 5h11A3.5 3.5 0 0 1 21 8.5V10z" fill="${GREEN}"/><rect x="7.5" y="2.5" width="2" height="5" rx="1" fill="${INK}"/><rect x="14.5" y="2.5" width="2" height="5" rx="1" fill="${INK}"/><path d="M8 15.8l2.7 2.7L16 13" ${stroke(GREEN_D, 2.2)}/>`,
         toolbox: `<path d="M8.5 8V6.5A1.5 1.5 0 0 1 10 5h4a1.5 1.5 0 0 1 1.5 1.5V8" ${stroke(INK, 2)}/><rect x="2.5" y="8" width="19" height="12.5" rx="3" fill="${ORANGE}"/><rect x="2.5" y="12.5" width="19" height="2" fill="${ORANGE_D}"/><rect x="10" y="11.3" width="4" height="4.4" rx="1" fill="${YELLOW}"/>`,
-        headset: `<path d="M4.5 14v-2.5a7.5 7.5 0 0 1 15 0V14" ${stroke(INK, 2.2)}/><rect x="3" y="12.5" width="4.5" height="7.5" rx="2.2" fill="${PURPLE}"/><rect x="16.5" y="12.5" width="4.5" height="7.5" rx="2.2" fill="${PURPLE}"/><path d="M19 19.5c0 1.4-1.5 2-4 2" ${stroke(INK, 1.6)}/>`,
         dice: `<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" fill="${RED}"/><g fill="#fff"><circle cx="8" cy="8" r="1.6"/><circle cx="16" cy="8" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="8" cy="16" r="1.6"/><circle cx="16" cy="16" r="1.6"/></g>`,
         bell: `<path d="M12 3a6 6 0 0 0-6 6v4l-2 3.5h16L18 13V9a6 6 0 0 0-6-6z" fill="${AMBER}"/><path d="M9.5 19a2.5 2.5 0 0 0 5 0z" fill="${AMBER_D}"/><path d="M8.5 9a3.5 3.5 0 0 1 2.5-3.3" ${stroke('#FFE08A', 1.6)}/>`,
         bellOff: `<path d="M12 3a6 6 0 0 0-6 6v4l-2 3.5h16L18 13V9a6 6 0 0 0-6-6z" fill="${GRAY}"/><path d="M9.5 19a2.5 2.5 0 0 0 5 0z" fill="${GRAY_D}"/><path d="M4 4l16 16" ${stroke(RED, 2.6)}/>`,
@@ -100,7 +96,6 @@
         lockKey: `<path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" ${stroke(GRAY_D, 2.4)}/><rect x="4.5" y="10.5" width="15" height="10.5" rx="3" fill="${AMBER}"/><circle cx="12" cy="15" r="1.7" fill="#7A4B00"/><rect x="11.2" y="15.5" width="1.6" height="3" rx=".8" fill="#7A4B00"/>`,
         bug: `<path d="M5 11l-2.3-1M5.5 15h-3M6 19l-2.3 1.6M19 11l2.3-1M18.5 15h3M18 19l2.3 1.6" ${stroke(INK, 1.5)}/><ellipse cx="12" cy="14.2" rx="6.5" ry="7" fill="${RED}"/><circle cx="12" cy="6.5" r="3.2" fill="${INK}"/><path d="M12 8.5v12.5" ${stroke(INK, 1.4)}/><g fill="${INK}"><circle cx="9" cy="13" r="1.3"/><circle cx="15" cy="13" r="1.3"/><circle cx="9.6" cy="17.5" r="1.1"/><circle cx="14.4" cy="17.5" r="1.1"/></g>`,
         pickaxe: `<path d="M13.5 8.5L4.5 19.5" ${stroke(BROWN, 2.8)}/><path d="M5 9.5C8.5 4 16.5 3.5 21 8l-2.3 1.6c-3.2-2.4-7.3-2.2-10.6.8z" fill="${GRAY}"/>`,
-        calendarPlain: null,
         speak: `<circle cx="9" cy="8.5" r="4.5" fill="${AMBER}"/><path d="M2.5 21a6.5 6.5 0 0 1 13 0z" fill="${AMBER}"/><path d="M16.5 7a4.5 4.5 0 0 1 0 5M19 4.5a8 8 0 0 1 0 10" ${stroke(BLUE, 2)}/>`,
         moneyFly: `<rect x="2" y="7" width="15" height="10" rx="2.2" fill="${GREEN}"/><circle cx="9.5" cy="12" r="2.6" fill="${GREEN_L}"/><path d="M19.5 9h2.5M20 12h2M19.5 15h2.5" ${stroke(GREEN, 1.6)}/>`,
         cyclone: `<circle cx="12" cy="12" r="9.5" fill="${BLUE}"/><path d="M12 5.5a6.5 6.5 0 1 1-6.5 6.5 4.2 4.2 0 1 1 4.2 4.2 2.2 2.2 0 1 1 2.3-2.2" ${stroke('#fff', 1.9)}/>`,
@@ -111,7 +106,6 @@
         globe: `<circle cx="12" cy="12" r="9.5" fill="${BLUE}"/><path d="M6 8c2-2 4-1.5 5-.5s0 2.5-1.5 3S8 13 8.5 15 6 14 5 12s0-3 1-4zM14 14c1.5-.5 3 0 4 1.5-1 2-3 3-4.5 2.8-.8-1.5-.8-3 .5-4.3zM13.5 5.5c1.5-.3 3 .3 4 1.2-1 .8-2.5 1-3.5.5z" fill="${GREEN}"/>`,
         scroll: `<rect x="5.5" y="4" width="13" height="16" rx="2" fill="#FFE9B0"/><rect x="3.5" y="3" width="17" height="3.4" rx="1.7" fill="${AMBER_D}"/><rect x="3.5" y="17.6" width="17" height="3.4" rx="1.7" fill="${AMBER_D}"/><path d="M8.5 10h7M8.5 13.5h5" ${stroke(BROWN, 1.4)}/>`,
         tag: `<path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h6.2a2 2 0 0 1 1.4.6l8.3 8.3a2 2 0 0 1 0 2.8l-5.9 5.9a2 2 0 0 1-2.8 0L3.6 12.3a2 2 0 0 1-.6-1.4z" fill="${AMBER}"/><circle cx="8" cy="8" r="1.8" fill="#fff"/>`,
-        bookBlue: book(BLUE, BLUE_D),
         bookGreen: book(GREEN, GREEN_D),
         bookOrange: book(AMBER, AMBER_D),
         hammer: `<path d="M12.5 11.5L5 19.5" ${stroke(BROWN, 3)}/><rect x="10" y="3" width="11" height="6" rx="1.6" transform="rotate(45 15.5 6)" fill="${GRAY}"/>`,
@@ -125,26 +119,23 @@
         // — Устройства и диагностика —
         mic: `<rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="${PURPLE}"/><path d="M11 6v4" ${stroke('#C9BBFF', 1.5)}/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" ${stroke(GRAY_D, 2)}/><path d="M12 18v3M8.5 21h7" ${stroke(GRAY_D, 2)}/>`,
         camera: `<rect x="2.5" y="6.5" width="19" height="14" rx="3.5" fill="${GRAY_D}"/><path d="M8 6.5l1.2-2.2a1 1 0 0 1 .8-.5h4a1 1 0 0 1 .8.5l1.2 2.2z" fill="${INK}"/><circle cx="12" cy="13.5" r="4.6" fill="#E0F2FF"/><circle cx="12" cy="13.5" r="2.8" fill="${BLUE}"/><circle cx="18" cy="9.5" r="1" fill="${YELLOW}"/>`,
-        knobs: `<rect x="2.5" y="4" width="19" height="16" rx="3" fill="${GRAY}"/><path d="M7 8v8M12 8v8M17 8v8" ${stroke('#475569', 1.6)}/><rect x="5" y="9" width="4" height="3" rx="1" fill="${RED}"/><rect x="10" y="13" width="4" height="3" rx="1" fill="${BLUE}"/><rect x="15" y="10" width="4" height="3" rx="1" fill="${AMBER}"/>`,
-        laptop: `<rect x="4.5" y="4.5" width="15" height="11" rx="2" fill="${INK}"/><rect x="6" y="6" width="12" height="8" rx="1" fill="${SKY}"/><path d="M2 17h20l-1.4 2.2a1.5 1.5 0 0 1-1.3.8H4.7a1.5 1.5 0 0 1-1.3-.8z" fill="${GRAY}"/>`,
-        phone: `<rect x="6.5" y="2.5" width="11" height="19" rx="3" fill="${INK}"/><rect x="8" y="5" width="8" height="12.5" rx="1" fill="${SKY}"/><circle cx="12" cy="19.5" r=".9" fill="${GRAY}"/>`
+        knobs: `<rect x="2.5" y="4" width="19" height="16" rx="3" fill="${GRAY}"/><path d="M7 8v8M12 8v8M17 8v8" ${stroke('#475569', 1.6)}/><rect x="5" y="9" width="4" height="3" rx="1" fill="${RED}"/><rect x="10" y="13" width="4" height="3" rx="1" fill="${BLUE}"/><rect x="15" y="10" width="4" height="3" rx="1" fill="${AMBER}"/>`
     };
-    delete ICONS.calendarPlain;
 
     // Эмодзи → имя иконки (без селектора вариации U+FE0F).
     const EMOJI = {
         '📑': 'templates', '🔎': 'search', '🔍': 'search', '💬': 'chat', '🦐': 'shrimp', '🎓': 'cap',
-        '🗓': 'calendarAuto', '📅': 'calendar', '🧰': 'toolbox', '🎧': 'headset', '🎲': 'dice',
+        '🗓': 'calendarAuto', '📅': 'calendar', '🧰': 'toolbox', '🎲': 'dice',
         '🔕': 'bellOff', '🔔': 'bell', '⚙': 'gear', '⏰': 'alarm', '👥': 'users',
         '📇': 'cardIndex', '🍀': 'clover', '🙅': 'prohibit', '🧩': 'puzzle', '🍏': 'apple', '🤖': 'robot',
         '📝': 'memo', '★': 'star', '☆': 'star', '🗑': 'trash', '📚': 'books', '🧭': 'compass', '🕘': 'clock', '📭': 'inbox', '⭐': 'star', '📄': 'doc', '📖': 'bookOpen', '🔐': 'lockKey', '🐞': 'bug',
         '⛏': 'pickaxe', '🗣': 'speak', '🚫': 'prohibit', '💸': 'moneyFly', '🌀': 'cyclone', '🛠': 'tools',
         '💳': 'card', '🧮': 'abacus', '🔁': 'repeat', '🏡': 'house', 'ℹ': 'info', '💫': 'sparkle',
-        '🌐': 'globe', '📜': 'scroll', '🏷': 'tag', '📔': 'bookOrange', '📗': 'bookGreen', '📘': 'bookBlue',
+        '🌐': 'globe', '📜': 'scroll', '🏷': 'tag', '📔': 'bookOrange', '📗': 'bookGreen',
         '🔨': 'hammer', '♻': 'refresh', '🔄': 'refresh', '↻': 'refresh', '📹': 'video', '🎥': 'video',
         '✉': 'mail', '❓': 'question', '🧒': 'child', '📊': 'chart', '📈': 'trend', '🔗': 'link',
-        '📎': 'clip', '📋': 'clipboard', '🎤': 'mic', '📷': 'camera', '🎛': 'knobs', '💻': 'laptop',
-        '📱': 'phone', '🔀': 'shuffle', '⚠': 'warning', '✅': 'check', '❌': 'close',
+        '📎': 'clip', '📋': 'clipboard', '🎤': 'mic', '📷': 'camera', '🎛': 'knobs',
+        '⚠': 'warning', '✅': 'check', '❌': 'close',
         '✕': 'close', '❗': 'exclam', '⏸': 'pause', '▾': 'chevDown', '▴': 'chevUp', '↓': 'arrowDown', '↑': 'arrowUp'
     };
 
@@ -165,28 +156,6 @@
         return name ? crmColorIcon(name, size) : esc(raw);
     }
 
-    const keys = Object.keys(EMOJI).sort((a, b) => b.length - a.length);
-    const splitter = new RegExp(`(${keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\uFE0F?`, 'u');
-
-    /** Текст с эмодзи → DocumentFragment (эмодзи заменяются на SVG). Безопасно для недоверенного текста. */
-    function crmEmojiFragment(text, size = 14) {
-        const frag = document.createDocumentFragment();
-        String(text ?? '').split(splitter).forEach((part, i) => {
-            if (!part) return;
-            if (i % 2 === 1) {
-                const holder = document.createElement('span');
-                holder.className = 'crm-cicon-wrap';
-                holder.innerHTML = crmColorIcon(EMOJI[part], size);
-                frag.append(holder);
-            } else {
-                frag.append(document.createTextNode(part));
-            }
-        });
-        return frag;
-    }
-
-    window.CRM_COLOR_ICONS = ICONS;
     window.crmColorIcon = crmColorIcon;
     window.crmEmojiIcon = crmEmojiIcon;
-    window.crmEmojiFragment = crmEmojiFragment;
 })();

@@ -366,6 +366,44 @@
 .crm-switch input:checked + .crm-switch-track::after { transform: translateX(14px); background: #fff; }
 .crm-switch input:focus-visible + .crm-switch-track { outline: 2px solid var(--crm-accent); outline-offset: 2px; }
 
+/* Окно «Настройки»: разделы слева, содержимое справа */
+.set-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); }
+.set-nav { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; background: var(--crm-sunken); border-right: 1px solid var(--crm-line); }
+.set-tab {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    font: 500 13px/1 var(--crm-font);
+    color: var(--crm-text-2);
+    text-align: left;
+    white-space: nowrap;
+    background: transparent;
+    border: 0;
+    border-radius: var(--crm-r);
+    cursor: pointer;
+}
+.set-tab svg { flex: none; }
+.set-tab:hover { color: var(--crm-text); background: var(--crm-bg-2); }
+.set-tab.is-active { color: var(--crm-text); background: var(--crm-bg-3); }
+.set-tab:focus-visible { outline: 2px solid var(--crm-accent); outline-offset: -2px; }
+
+/* Все разделы лежат в одной ячейке: высота окна по самому длинному и не прыгает. */
+.set-panels { display: grid; align-items: start; padding: 4px 16px 12px; }
+.set-panel { grid-area: 1 / 1; min-width: 0; visibility: hidden; }
+.set-panel.is-active { visibility: visible; }
+.set-row { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 8px 0; }
+.set-row + .set-row { border-top: 1px solid var(--crm-line); }
+.set-text { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.35; color: var(--crm-text); }
+.set-text > span { display: block; }
+.set-text small { display: block; margin-top: 1px; font-size: 12px; color: var(--crm-text-3); }
+.crm-switch.set-row .set-text { order: -1; }
+.crm-switch.set-row input:disabled ~ * { opacity: .55; }
+.set-note { padding-top: 10px; line-height: 1.45; border-top: 1px solid var(--crm-line); }
+.set-note:empty { display: none; }
+
 /* Ползунок */
 .crm-range { flex: 1 1 auto; accent-color: var(--crm-primary); cursor: pointer; }
 
@@ -585,21 +623,38 @@
     align-items: center;
     gap: 7px;
     height: 32px;
-    padding: 0 14px 0 11px;
+    padding: 0 10px;
     margin: 0 6px;
-    font: 600 13px/1 var(--crm-font);
+    font: 500 13px/1 var(--crm-font);
     color: #fff;
     white-space: nowrap;
-    background: var(--crm-primary);
-    border: 0;
-    border-radius: 8px;
-    box-shadow: 0 1px 2px rgba(3, 7, 14, .3);
+    /* Полупрозрачный белый: кнопка берёт цвет самой шапки CRM. */
+    background: rgba(255, 255, 255, .1);
+    border: 1px solid rgba(255, 255, 255, .34);
+    border-radius: 9px;
     cursor: pointer;
-    transition: background .12s ease;
+    transition: background .15s ease, border-color .15s ease;
 }
 
-#MenubarCRM:hover { background: var(--crm-primary-hover); }
-#MenubarCRM.is-open { background: #1f4f86; }
+#MenubarCRM:hover { background: rgba(255, 255, 255, .19); border-color: rgba(255, 255, 255, .6); }
+#MenubarCRM:active { background: rgba(255, 255, 255, .26); }
+#MenubarCRM:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#MenubarCRM.is-open { background: rgba(6, 40, 86, .3); border-color: rgba(255, 255, 255, .6); }
+
+.crm-mb-ico { flex: none; overflow: visible; }
+.crm-mb-ico rect { transition: transform .2s cubic-bezier(.3, 1.5, .6, 1); }
+#MenubarCRM:hover .crm-mb-a, #MenubarCRM.is-open .crm-mb-a { transform: translate(-1px, -1px); }
+#MenubarCRM:hover .crm-mb-b, #MenubarCRM.is-open .crm-mb-b { transform: translate(1px, -1px); }
+#MenubarCRM:hover .crm-mb-c, #MenubarCRM.is-open .crm-mb-c { transform: translate(-1px, 1px); }
+#MenubarCRM:hover .crm-mb-d, #MenubarCRM.is-open .crm-mb-d { transform: translate(1px, 1px); }
+
+.crm-mb-arrow { flex: none; opacity: .85; transition: transform .18s ease, opacity .15s ease; }
+#MenubarCRM:hover .crm-mb-arrow { opacity: 1; }
+#MenubarCRM.is-open .crm-mb-arrow { opacity: 1; transform: rotate(180deg); }
+
+@media (prefers-reduced-motion: reduce) {
+    #MenubarCRM, .crm-mb-ico rect, .crm-mb-arrow { transition: none; }
+}
 
 #idmymenucrm {
     position: fixed;
@@ -927,6 +982,17 @@ a.crm-screenshot-link img {
     transition: box-shadow .12s ease;
 }
 
+.crm-screenshot-ask {
+    margin-left: 6px;
+    padding: 2px 9px;
+    font: 500 12px/1.5 "Segoe UI", system-ui, sans-serif;
+    color: #fff;
+    background: #2f6db3;
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+}
+.crm-screenshot-ask:hover { background: #3674bd; }
 a.crm-screenshot-link:hover img { box-shadow: 0 0 0 2px #2f6db3; }
 
 /* ==========================================================================
@@ -968,7 +1034,7 @@ a.crm-screenshot-link:hover img { box-shadow: 0 0 0 2px #2f6db3; }
     gap: 10px 12px;
 }
 
-.lk-field { display: grid; gap: 4px; min-width: 0; }
+.lk-field { display: grid; gap: 4px; min-width: 0; align-content: start; }
 .lk-field .crm-label { overflow: hidden; text-overflow: ellipsis; }
 .lk-search-row { margin-bottom: 9px; }
 .lk-search-row .crm-section-title { margin: 0; }
@@ -982,60 +1048,45 @@ a.crm-screenshot-link:hover img { box-shadow: 0 0 0 2px #2f6db3; }
 .lk-foot { display: flex; align-items: center; gap: 8px; }
 .lk-foot .crm-grow { flex: 1; }
 
-/* Статусы операторов */
-.os-total {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 9px 12px;
-    margin-bottom: 10px;
-    font-size: 12.5px;
-    color: var(--crm-text-2);
-    background: var(--crm-bg-2);
-    border: 1px solid var(--crm-line);
-    border-radius: var(--crm-r);
-}
-
-.os-total b { font-size: 18px; font-weight: 650; color: var(--crm-text); }
-
-.os-card {
-    margin-bottom: 8px;
-    background: var(--crm-bg-2);
-    border: 1px solid var(--crm-line);
-    border-radius: var(--crm-r);
-}
-
-.os-card-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    font-weight: 600;
-    border-bottom: 1px solid var(--crm-line);
-}
-
-.os-card-head .crm-pill { margin-left: auto; }
-.os-list { display: flex; flex-wrap: wrap; gap: 5px; padding: 9px 12px 11px; }
-
-.os-chip {
-    display: inline-flex;
-    align-items: center;
-    height: 24px;
-    padding: 0 9px;
-    font-size: 12px;
-    color: var(--crm-text);
-    background: var(--crm-bg-3);
-    border: 1px solid var(--crm-line);
-    border-radius: 999px;
-}
-
-.os-card[data-tone="ok"]     .os-card-head { color: var(--crm-ok); }
-.os-card[data-tone="info"]   .os-card-head { color: var(--crm-accent); }
-.os-card[data-tone="violet"] .os-card-head { color: var(--crm-violet); }
-.os-card[data-tone="warn"]   .os-card-head { color: var(--crm-warn); }
-.os-card[data-tone="bad"]    .os-card-head { color: var(--crm-bad); }
-
 /* Поиск в Jira */
+.jira-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.jira-tabs button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 58px;
+    padding: 0 8px;
+    font: 500 13px var(--crm-font);
+    color: var(--crm-text-2);
+    white-space: nowrap;
+    background: var(--crm-bg-2);
+    border: 1px solid var(--crm-line);
+    border-radius: 10px;
+    cursor: pointer;
+    transition: background .12s, border-color .12s, color .12s;
+}
+.jira-tabs button svg { flex: none; }
+.jira-tabs button:hover { color: var(--crm-text); background: var(--crm-bg-3); border-color: var(--crm-line-strong); }
+.jira-tabs button.is-active { font-weight: 650; color: #fff; background: linear-gradient(180deg, rgba(124, 160, 255, .24), rgba(124, 160, 255, .09)); border-color: rgba(143, 180, 255, .75); }
+.jira-tabs button:focus-visible { outline: 2px solid var(--crm-accent); outline-offset: 2px; }
+.jira-under { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px; }
+.jira-under .crm-recent { flex: 1; min-width: 0; margin-top: 0; }
+.jira-jql-toggle {
+    flex: none;
+    height: 22px;
+    padding: 0 2px;
+    margin-left: auto;
+    font: 500 11.5px var(--crm-font);
+    color: var(--crm-accent);
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+}
+.jira-jql-toggle:hover { text-decoration: underline; text-underline-offset: 2px; }
+.jira-jql-toggle:focus-visible { outline: 2px solid var(--crm-accent); outline-offset: 2px; }
 .jira-list { max-height: 420px; overflow-y: auto; }
 
 .jira-row {
@@ -1155,6 +1206,20 @@ a.crm-screenshot-link:hover img { box-shadow: 0 0 0 2px #2f6db3; }
 }
 
 .mms-att-title { margin-bottom: 3px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+:is(.mms-msg, .mms-att-text, .mms-att-f-value) a { color: var(--crm-accent); text-decoration: underline; text-underline-offset: 2px; }
+:is(.mms-msg, .mms-att-text, .mms-att-f-value) code { padding: 1px 4px; font: 12px/1.4 var(--crm-mono); background: var(--crm-sunken); border-radius: 4px; }
+.mms-code {
+    max-height: 220px;
+    padding: 8px 10px;
+    margin: 6px 0;
+    overflow: auto;
+    font: 12px/1.45 var(--crm-mono);
+    color: var(--crm-text);
+    white-space: pre-wrap;
+    background: var(--crm-sunken);
+    border: 1px solid var(--crm-line);
+    border-radius: var(--crm-r);
+}
 .mms-att-text { font-size: 13px; line-height: 1.5; color: var(--crm-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mms-att-fields { display: flex; flex-wrap: wrap; gap: 7px 16px; margin-top: 7px; }
 .mms-att-field { flex: 1 1 100%; min-width: 150px; font-size: 12px; }
@@ -1496,10 +1561,10 @@ html.crm-ny body { box-sizing: border-box; padding-top: 16px; }
 .crm-ny #MenubarCRM::after {
     content: "";
     position: absolute;
-    top: -8px;
-    left: -7px;
-    width: 26px;
-    height: 22px;
+    top: -5px;
+    left: -10px;
+    width: 20px;
+    height: 17px;
     background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='22' viewBox='0 0 26 22'%3E%3Cpath d='M3 17C4 8 11 2 20 3.5 18 7 19 12 23 17z' fill='%23e5384a'/%3E%3Crect x='1.5' y='15' width='23' height='5.2' rx='2.6' fill='%23fff'/%3E%3Ccircle cx='21' cy='4' r='3.2' fill='%23fff'/%3E%3C/svg%3E") no-repeat center / contain;
     transform: rotate(-16deg);
     pointer-events: none;

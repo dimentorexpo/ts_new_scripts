@@ -26,6 +26,7 @@ hideWindowOnClick('AF_FrozeChat', 'hidefrozechat');
 //  • Таймеры сохраняются в localStorage и переживают перезагрузку страницы.
 //  • Перед отправкой проверяется, не ответил ли оператор в чате сам после
 //    запуска таймера, — если ответил, автоответ отменяется.
+//  • Уходит только в чат, который ещё за вами, и только от того, кто поставил таймер.
 //  • Несколько вкладок AutoFAQ не отправят один автоответ дважды:
 //    вкладка «захватывает» таймер перед отправкой.
 // ============================================================
@@ -80,13 +81,7 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
     // Снимок «сколько ответов оператора было на момент запуска таймера».
     // Сравниваем количество, а не время: так не мешает разница часов
     // между компьютером и сервером AutoFAQ.
-    // Ответ оператора — любое сообщение семейства AnswerOperator*, включая
-    // шаблоны, отправленные оператором «от имени бота» (AnswerOperatorWithBot,
-    // AnswerOperatorQuickReply). Отсекаем только то, что прислал сам AutoFAQ
-    // (operatorId === 'autoFAQ'), и чисто ботовые типы (AnswerBot, AnswerSystem…),
-    // которые сюда и не попадают.
-    const OPERATOR_TYPES = new Set(['AnswerOperator', 'AnswerOperatorWithBot', 'AnswerOperatorQuickReply']);
-    const isOperatorMessage = (m) => OPERATOR_TYPES.has(m?.tpe) && m?.operatorId !== 'autoFAQ';
+    // Что считать ответом оператора — chmafIsOperatorAnswer() в utils.js, то же правило, что для AFRT
     const msgTime = (m) => {
         const t = m?.ts ?? m?.createdAt ?? m?.time;
         const n = typeof t === 'number' ? t : Date.parse(t);
@@ -94,7 +89,7 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
     };
     const takeSnapshot = (conv) => {
         if (!Array.isArray(conv?.messages)) return null;
-        const ops = conv.messages.filter(isOperatorMessage);
+        const ops = conv.messages.filter(chmafIsOperatorAnswer);
         return { count: ops.length, lastTs: ops.reduce((max, m) => Math.max(max, msgTime(m)), 0) };
     };
     // true — оператор ответил после запуска; false — нет; null — не удалось понять
@@ -103,6 +98,18 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
         if (!snap || !baseline) return null;
         return snap.count > baseline.count || snap.lastTs > baseline.lastTs;
     };
+
+    const myId = () => (typeof operatorId !== 'undefined' && operatorId ? String(operatorId) : '');
+    /** Таймер поставил другой оператор на этом же компьютере. */
+    const isForeign = (rec) => Boolean(rec?.owner && myId() && rec.owner !== myId());
+
+    /** Почему автоответ больше не нужен, или '' — можно отправлять. */
+    function cancelReason(conv, rec) {
+        if (/closed/i.test(String(conv.status ?? ''))) return 'чат уже закрыт';
+        const owner = rec.owner || myId();
+        if (owner && 'operatorId' in conv && String(conv.operatorId ?? '') !== owner) return 'чат уже не ваш';
+        return operatorRepliedSince(conv, rec.baseline) === true ? 'вы уже ответили клиенту' : '';
+    }
 
     const fetchConversation = async (hash) => {
         if (typeof doOperationsWithConversations !== 'function') {
@@ -145,6 +152,12 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
         unschedule(hash);
         delRec(hash);
         updateChatsList();
+    }
+
+    function cancelTimer(hash, reason) {
+        const who = nameOf(hash);
+        finish(hash);
+        notify(`Автоответ для ${who} отменён: ${reason}`, reason === 'вы уже ответили клиенту' ? 'info' : 'warning');
     }
 
     // Отправка не удалась: снимаем таймер и явно сообщаем, чтобы его можно было запустить заново
@@ -216,6 +229,18 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
             return;
         }
 
+        // Сразу после загрузки страницы ещё неизвестно, кто вошёл
+        if (rec.owner && !myId()) {
+            release(hash);
+            if (Date.now() - rec.endTime > FZ_MAX_LATE_MS) failTimer(hash, 'не удалось определить оператора');
+            else schedule(hash, 3000);
+            return;
+        }
+        if (isForeign(rec)) {
+            cancelTimer(hash, 'его поставил другой оператор');
+            return;
+        }
+
         markItem(hash, 'Отправка…');
 
         const conv = await readBeforeSend(hash);
@@ -225,17 +250,9 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
             failTimer(hash, 'не удалось проверить чат');
             return;
         }
-        if (/closed/i.test(String(conv.status ?? ''))) {
-            const who = nameOf(hash);
-            finish(hash);
-            notify(`Автоответ для ${who} отменён — чат уже закрыт`, 'info');
-            return;
-        }
-
-        if (operatorRepliedSince(conv, rec.baseline) === true) {
-            const who = nameOf(hash);
-            finish(hash);
-            notify(`Автоответ для ${who} отменён — вы уже ответили клиенту`, 'info');
+        const reason = cancelReason(conv, rec);
+        if (reason) {
+            cancelTimer(hash, reason);
             return;
         }
 
@@ -293,15 +310,13 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
     setInterval(async () => {
         if (document.visibilityState !== 'visible') return;
         for (const [hash, rec] of Object.entries(loadAll())) {
-            if (!rec?.baseline || rec.claimedBy) continue;
+            if (isForeign(rec)) { cancelTimer(hash, 'его поставил другой оператор'); continue; }
+            if (!rec || rec.claimedBy) continue;
             if (rec.endTime - Date.now() < 5000) continue; // скоро проверит fire()
             try {
                 const conv = await fetchConversation(hash);
-                if (operatorRepliedSince(conv, rec.baseline) === true && getRec(hash)) {
-                    const who = nameOf(hash);
-                    finish(hash);
-                    notify(`Автоответ для ${who} отменён — вы уже ответили клиенту`, 'info');
-                }
+                const reason = cancelReason(conv, rec);
+                if (reason && getRec(hash)) cancelTimer(hash, reason);
             } catch (_) { /* сеть — проверим в следующий раз или перед отправкой */ }
         }
     }, FZ_REPLY_CHECK_MS);
@@ -327,6 +342,7 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
             <div class="cx-c fz-item" data-hash="${escHtml(hash)}" data-end="${Number(rec.endTime)}" data-start="${Number(rec.createdAt) || Date.now()}">
                 <div class="cx-r nw"><b class="cx-g cx-el" title="${escHtml(rec.message)}">${escHtml(rec.name || hash)}</b>
                     ${rec.baseline ? '' : `<span class="cx-t wr" title="Сообщения чата не прочитались: автоответ уйдёт, даже если вы ответите сами">${cxIcon('warn')}</span>`}
+                    <span class="cx-m" title="Во сколько уйдёт автоответ">в ${new Date(rec.endTime).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>
                     <b class="fz-left"></b>
                     <button type="button" class="cx-b s" data-act="more" title="Ещё 5 минут">+5</button>
                     <button type="button" class="cx-sq cx-mini" data-act="open" title="Открыть чат" aria-label="Открыть чат">${cxIcon('open')}</button>
@@ -479,6 +495,10 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
             const conv = await fetchConversation(chatHash);
             if (!conv?.sessionId) throw new Error('не найден sessionId чата');
 
+            const me = myId();
+            const stop = cancelReason(conv, { owner: me });
+            if (stop) return notify(`Автоответ не запущен: ${stop === 'чат уже не ваш' ? 'этот чат не за вами, сначала заберите его' : stop}`, 'warning');
+
             const baseline = takeSnapshot(conv);
             if (!baseline && !warnedNoSnapshot) {
                 warnedNoSnapshot = true;
@@ -491,6 +511,7 @@ window.getbutFrozeChatButtonPress = getbutFrozeChatButtonPress;
                 message: customMessage,
                 name: chosenName || conv.channelUser?.fullName || '',
                 sessionId: conv.sessionId,
+                owner: me,
                 createdAt: now,
                 endTime: now + duration,
                 baseline

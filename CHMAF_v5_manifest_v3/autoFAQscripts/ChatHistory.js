@@ -30,6 +30,7 @@
     operatorRows: [],
     groupOperators: [],   // своя группа: { id, fullName, status, chats }
     groupTitle: "Операторы на линии",
+    guest: null,          // оператор другой группы, открытый из панели операторов: { id, fullName, status, chats }
     selectedOperatorId: "",
     requestId: 0,
     busy: new Set(),
@@ -38,7 +39,8 @@
     resultsScroll: 0,     // где стоял список, когда открыли чат
     lastOpenedId: "",
     recent: [],           // недавно открытые чаты, до перезагрузки страницы
-    drafts: new Map(),    // черновики по чатам: { text, mode }
+    drafts: readDrafts(), // черновики по чатам: { text, mode }, живут до закрытия вкладки
+    fresh: null,          // более новая версия открытого чата: ждёт нажатия на плашку
     lastSearch: { user: "", chat: "", kind: "" },
     find: { ranges: [], index: -1 },
     theme:
@@ -48,6 +50,20 @@
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function readDrafts() {
+    try {
+      return new Map(JSON.parse(sessionStorage.getItem("afgDrafts") || "[]"));
+    } catch {
+      return new Map();
+    }
+  }
+
+  function storeDrafts() {
+    try {
+      sessionStorage.setItem("afgDrafts", JSON.stringify([...state.drafts].slice(-30)));
+    } catch { /* хранилище недоступно: черновики останутся до перезагрузки страницы */ }
+  }
 
   function escapeHtml(value) {
     return chmafEsc(value);
@@ -2760,6 +2776,21 @@
         .afg-panel.afg-light .afg-chat-area .afg-rate-badge[data-rate="1"], .afg-panel.afg-light .afg-chat-area .afg-rate-badge[data-rate="2"] { color: #b4232f; }
         .afg-panel .afg-rate-badge--icon { color: var(--muted); }
         .afg-panel .afg-rate-badge--icon .afg-i { --ic: currentColor; width: 15px; height: 15px; }
+        .afg-panel .afg-live { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+        .afg-panel .afg-live--work { color: #86efac; background: rgba(34, 197, 94, .16); }
+        .afg-panel .afg-live--queue { color: #fcd34d; background: rgba(245, 158, 11, .17); }
+        .afg-panel .afg-live--pause { color: #c4b5fd; background: rgba(139, 92, 246, .2); }
+        .afg-panel.afg-light .afg-live--work { color: #166534; }
+        .afg-panel.afg-light .afg-live--queue { color: #92400e; }
+        .afg-panel.afg-light .afg-live--pause { color: #5b21b6; }
+        .afg-panel [hidden]:is(.afg-secondary, .afg-closed, .afg-fresh) { display: none !important; }
+        .afg-panel .afg-closed { display: inline-flex; flex: 1 1 auto; align-items: center; gap: 7px; min-height: 34px; color: var(--muted); font-size: 13px; font-weight: 600; }
+        .afg-panel .afg-closed .afg-i { --ic: currentColor; width: 16px; height: 16px; }
+        .afg-panel .afg-jump .afg-fresh { width: auto; padding: 0 14px; color: #fff; background: var(--primary); border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+        .afg-panel .afg-footer-toggle:disabled { cursor: default; opacity: .65; }
+        .afg-panel .afg-footer--closed .afg-footer-toggle:disabled .afg-footer-toggle-icon { display: none; }
+        .afg-panel .afg-msg--new { animation: afgNew 2.4s ease-out; }
+        @keyframes afgNew { from { background-color: rgba(96, 165, 250, .3); } }
         .afg-panel .afg-list-top { margin-bottom: 5px; font-variant-numeric: tabular-nums; }
         .afg-panel .afg-list-foot { margin-top: 4px; color: var(--muted); font-size: 12px; }
         .afg-panel .afg-list-foot:empty { display: none; }
@@ -3011,6 +3042,8 @@
                     type="button"
                 >Перевести оператору</button>
 
+                <span class="afg-closed" id="afgClosed" hidden>${ICON.check}Чат закрыт</span>
+
                 <button
                     class="afg-icon-btn"
                     id="afgInfoToggle"
@@ -3061,6 +3094,7 @@
         ></div>
 
         <div class="afg-jump" id="afgJump">
+            <button type="button" class="afg-fresh" id="afgFresh" hidden></button>
             <button type="button" data-to="start" title="К началу переписки" aria-label="К началу переписки">${ICON.up}</button>
             <button type="button" data-to="end" title="К последнему сообщению" aria-label="К последнему сообщению">${ICON.down}</button>
         </div>
@@ -3247,6 +3281,7 @@
     const text = $("msgftochatornotes").value;
     if (text.trim()) state.drafts.set(id, { text, mode: sendMode() });
     else state.drafts.delete(id);
+    storeDrafts();
   }
 
   function restoreDraft(id) {
@@ -3258,15 +3293,42 @@
     updateFooterLabel();
   }
 
+  /** Закрытый чат переоткрыть нельзя: ни забрать, ни перевести, ни написать. Пауза закрытием не считается. */
+  const isClosedChat = (status) => status !== "ClosedTemporary" && Boolean(closedReason(status));
+
+  function applyAccess(status) {
+    const closed = isClosedChat(status);
+
+    $("takechat").hidden = $("reassign").hidden = closed;
+    $("afgClosed").hidden = !closed;
+    $("afgClosed").title = closed ? `Чат ${closedReason(status)}` : "";
+
+    const field = $("msgftochatornotes");
+    const draft = Boolean(field.value.trim());
+
+    // Набранный текст можно прочитать и скопировать, но не отправить
+    field.readOnly = closed;
+    $("toggleFooterBtn").disabled = closed && !draft;
+    for (const input of panel.querySelectorAll('input[name="chatornotes"]')) input.disabled = closed;
+    if (!state.busy.has("sendmsgtochatornotes")) $("sendmsgtochatornotes").disabled = closed;
+    if (closed) $("bottommenuchhis").classList.add("afg-footer--collapsed");
+    $("bottommenuchhis").classList.toggle("afg-footer--closed", closed);
+    updateFooterLabel();
+  }
+
   function updateFooterLabel() {
+    const closed = $("bottommenuchhis").classList.contains("afg-footer--closed");
     const collapsed = $("bottommenuchhis").classList.contains("afg-footer--collapsed");
     const draft = Boolean($("msgftochatornotes").value.trim());
     const toggle = $("toggleFooterBtn");
 
     toggle.classList.toggle("has-draft", collapsed && draft);
     toggle.title = collapsed ? "Развернуть панель ввода" : "Свернуть панель ввода";
+    if (closed) toggle.title = "Писать можно только в активный чат";
     toggle.querySelector(".afg-footer-toggle-label").textContent = !collapsed
       ? "Свернуть"
+      : closed
+        ? draft ? "Чат закрыт, черновик не отправлен" : "Чат закрыт, писать нельзя"
       : draft
         ? "Есть неотправленный черновик"
         : "Написать сообщение / заметку";
@@ -3275,6 +3337,7 @@
   function resetConversation() {
     saveDraft();
     state.conversation = null;
+    hideFresh();
     panel.classList.remove("afg-in-chat");
     toggleFind(false);
     $("afgSubtitle").classList.remove("afg-user-subtitle");
@@ -3301,6 +3364,9 @@
 
     resetConversation();
     state.drafts.delete(openedId); // «Очистить» стирает и набранный текст
+    storeDrafts();
+    // Прерванный поиск сам кнопку уже не освободит
+    setBusy("btn_search_history", false);
 
     $("chatuserhis").value = "";
     $("hashchathis").value = "";
@@ -3323,6 +3389,7 @@
   function renderConversation(conversation) {
     const sameChat = state.conversation?.id === conversation.id;
     state.conversation = conversation;
+    hideFresh();
     panel.classList.add("afg-in-chat");
 
     const user = conversation.channelUser || {};
@@ -3440,6 +3507,7 @@
     renderKinds();
     updateJump();
     if (!sameChat) restoreDraft(conversation.id);
+    applyAccess(conversation.status);
     rememberChat(conversation, userName, typeLabels[userType] || "");
   }
 
@@ -3784,6 +3852,13 @@
     return hadOperator ? "Был оператор" : "";
   }
 
+  // Чаты, с которыми ещё можно работать. У закрытых метки нет
+  const LIVE_STATUS = {
+    AssignedToOperator: ["В работе", "work"],
+    OnOperator: ["В очереди", "queue"],
+    ClosedTemporary: ["На паузе", "pause"],
+  };
+
   function resultRatingBadge(item) {
     // Проверяем статус закрытия ботом или наличие оператора, если оценки нет
     const rateValue = item.stats?.rate?.rate;
@@ -3894,6 +3969,12 @@
       // Если имя оператора есть строкой ниже, «Был оператор» не повторяем
       status.textContent = item.status !== "ClosedByBot" && operatorName(item.operatorId, "") ? "" : resultStatus(item);
 
+      const live = LIVE_STATUS[item.status];
+      if (live) {
+        status.textContent = live[0];
+        status.className = `afg-live afg-live--${live[1]}`;
+      }
+
       top.append(date, status);
 
       const bottom = document.createElement("div");
@@ -3986,6 +4067,97 @@
       );
     }
   }
+
+  // ------------------------------------------------------------
+  // Новые сообщения в открытом чате
+  // ------------------------------------------------------------
+
+  const messagesCount = (conversation) =>
+    (conversation?.messages || []).filter((message) => message.tpe !== "Event").length;
+
+  function hideFresh() {
+    state.fresh = null;
+    $("afgFresh").hidden = true;
+  }
+
+  /** Перерисовать чат новой версией и подсветить добавленное. */
+  function showFresh() {
+    const { fresh, conversation } = state;
+    if (!fresh || fresh.id !== conversation?.id) return;
+
+    const added = messagesCount(fresh) - messagesCount(conversation);
+    renderConversation(fresh);
+
+    const area = $("infofield");
+    if (added > 0) {
+      for (const node of [...area.querySelectorAll(".afg-msg")].slice(-added)) node.classList.add("afg-msg--new");
+    }
+    area.scrollTop = area.scrollHeight;
+  }
+
+  /** Человек читает, слушает, выделяет или ищет — переписку под ним не перерисовываем. */
+  function isReading(area) {
+    const selection = document.getSelection();
+    return (
+      area.scrollHeight - area.clientHeight - area.scrollTop > 60 ||
+      Boolean(state.gallery) ||
+      Boolean(area.dataset.kind) ||
+      panel.classList.contains("afg-find-open") ||
+      [...area.querySelectorAll("audio, video")].some((media) => !media.paused) ||
+      Boolean(selection && !selection.isCollapsed && area.contains(selection.anchorNode))
+    );
+  }
+
+  const CHAT_ACTIONS = ["takechat", "reassign", "sendmsgtochatornotes", "refreshchat"];
+  let checkingFresh = false;
+
+  async function checkFresh() {
+    const { conversation, requestId } = state;
+
+    if (
+      checkingFresh || !conversation?.id || document.hidden || panel.style.display !== "flex" ||
+      isClosedChat(conversation.status) || CHAT_ACTIONS.some((id) => state.busy.has(id))
+    ) return;
+
+    checkingFresh = true;
+
+    try {
+      const fresh = await apiJson(`${API}/conversations/` + encodeURIComponent(conversation.id));
+
+      // Пока ждали, открыли другой чат, обновили этот или начали действие
+      if (
+        requestId !== state.requestId || state.conversation !== conversation ||
+        CHAT_ACTIONS.some((id) => state.busy.has(id))
+      ) return;
+
+      const shown = state.fresh || conversation;
+      const added = messagesCount(fresh) - messagesCount(conversation);
+      const changed =
+        messagesCount(fresh) !== messagesCount(shown) ||
+        fresh.status !== shown.status ||
+        String(fresh.operatorId ?? "") !== String(shown.operatorId ?? "");
+
+      if (!changed) return;
+
+      state.fresh = fresh;
+
+      if (!isReading($("infofield"))) {
+        showFresh();
+        return;
+      }
+
+      applyAccess(fresh.status);
+      const button = $("afgFresh");
+      button.textContent = added > 0 ? `Новых сообщений: ${added}` : "Чат изменился, обновить";
+      button.hidden = false;
+    } catch (error) {
+      console.warn("[ChatHistory] Проверка новых сообщений:", error); // не мешаем: проверим через 15 секунд
+    } finally {
+      checkingFresh = false;
+    }
+  }
+
+  setInterval(checkFresh, 15_000);
 
   function requestHistory(body, page) {
     return apiJson(`${API}/conversations/history`, {
@@ -4122,6 +4294,25 @@
     }
   }
 
+  /** Оператор другой группы остаётся выбранным, пока смотрят его чаты. В общий список он не попадает. */
+  function keepGuest(rows, chosenId) {
+    const select = $("operatorstp");
+    const { guest } = state;
+    if (!guest) return;
+    if (guest.id !== chosenId || [...select.options].some((option) => option.value === guest.id)) {
+      state.guest = null;
+      return;
+    }
+
+    const own = rows.filter((row) => String(row?.operator?.id) === guest.id);
+    if (own.length) {
+      guest.fullName = own[0].operator.fullName;
+      guest.status = own[0].operator.status;
+      guest.chats = own.reduce((sum, row) => sum + (Number(row.aCnt) || 0), 0);
+    }
+    select.add(new Option(guest.fullName, guest.id));
+  }
+
   /** silent — фоновое обновление статусов: без крутилки и без уведомлений. */
   async function refreshOperators({ silent = false } = {}) {
     const button = $("RefrehOperators");
@@ -4199,6 +4390,7 @@
       );
 
       for (const { id, fullName } of groupRows) select.add(new Option(fullName, id));
+      keepGuest(rows, previous);
 
       state.groupOperators = groupRows;
       state.groupTitle = groupRows.length
@@ -4235,7 +4427,9 @@
   function renderOperators() {
     const button = $("afgOpBtn");
     const menu = $("afgOpMenu");
-    const selected = state.groupOperators.find((op) => op.id === $("operatorstp").value);
+    const chosenId = $("operatorstp").value;
+    const selected = state.groupOperators.find((op) => op.id === chosenId) ||
+      (state.guest?.id === chosenId ? state.guest : undefined);
 
     // Кнопка: выбранный оператор либо название группы и сколько человек в каждом статусе
     const label = document.createElement("span");
@@ -4378,6 +4572,39 @@
     });
   }
 
+  /** Чей чат сейчас: ID оператора, "" — ничей, null — узнать не удалось. */
+  function ownerOf(conversation) {
+    if (!conversation || !("operatorId" in conversation)) return null;
+    const id = String(conversation.operatorId ?? "");
+    return ["autoFAQ", "null"].includes(id) ? "" : id;
+  }
+
+  async function chatOwner(conversationId) {
+    try {
+      return ownerOf(await apiJson(`${API}/conversations/` + encodeURIComponent(conversationId)));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Закрытый чат не переоткрыть, а свой забирать незачем: он только зря уйдёт в очередь. */
+  async function canTakeNow(conversationId, ownId) {
+    const fresh = await apiJson(`${API}/conversations/` + encodeURIComponent(conversationId));
+
+    if (isClosedChat(fresh.status)) {
+      if (state.conversation?.id === conversationId) applyAccess(fresh.status);
+      notify("Чат уже закрыт, забрать его нельзя", "warning");
+      return false;
+    }
+
+    if (fresh.status === "AssignedToOperator" && ownerOf(fresh) === ownId) {
+      notify("Этот чат уже ваш");
+      return false;
+    }
+
+    return true;
+  }
+
   async function takeChat() {
     if (state.busy.has("takechat")) return;
 
@@ -4385,16 +4612,6 @@
 
     if (!conversationId) {
       notify("Сначала откройте чат", "warning");
-      return;
-    }
-
-    const openedAt = dateMillis($("infofield").getAttribute("openhistorytime"));
-
-    if (openedAt === null || Date.now() - openedAt > 60_000) {
-      notify(
-        "История открыта больше минуты. " + "Сначала обновите чат.",
-        "warning"
-      );
       return;
     }
 
@@ -4429,10 +4646,8 @@
         return;
       }
 
-      if (Date.now() - openedAt > 60_000) {
-        notify("История устарела. Сначала обновите чат.", "warning");
-        return;
-      }
+      // Берём свежее состояние чата, а не то, что было при открытии
+      if (!(await canTakeNow(conversationId, ownId))) return;
 
       if (
         !(await chmafDialog.confirm({
@@ -4444,6 +4659,10 @@
         return;
       }
 
+      // Пока думали над вопросом, чат могли закрыть
+      button.textContent = "Проверяем чат…";
+      if (!(await canTakeNow(conversationId, ownId))) return;
+
       button.textContent = "Возврат в очередь…";
 
       // Шаг 1: вернуть чат в очередь.
@@ -4453,10 +4672,30 @@
 
       button.textContent = "Забираем из очереди…";
 
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      // Шаг 2: досрочно забрать чат себе. Пробуем сразу и часто. Если чат
+      // успел упасть на другого оператора, снова возвращаем его и забираем:
+      // раз нажали «Забрать», он нужен именно вам.
+      let failure = null;
 
-      // Шаг 2: досрочно забрать чат себе.
-      await assignTo(ownId, conversationId);
+      const pauses = [400, 500, 700, 900, 1200];
+      for (const [attempt, pause] of pauses.entries()) {
+        await new Promise((resolve) => setTimeout(resolve, pause));
+
+        try {
+          await assignTo(ownId, conversationId);
+          failure = null;
+        } catch (error) {
+          failure = error;
+        }
+
+        const owner = await chatOwner(conversationId);
+        if (owner === ownId || (owner === null && !failure)) break;
+
+        failure ||= new Error(owner ? "его успел взять другой оператор" : "AutoFAQ не назначил чат на вас");
+        if (owner && attempt < pauses.length - 1) await assignTo("null", conversationId);
+      }
+
+      if (failure) throw failure;
 
       notify("Чат назначен вам");
       await openConversation(conversationId);
@@ -4465,9 +4704,8 @@
 
       notify(
         returnedToQueue
-          ? "Чат вернулся в очередь, но забрать " +
-          "его не удалось. Проверьте его статус."
-          : "Не удалось вернуть чат в очередь: " + error.message,
+          ? "Не получилось забрать чат: " + error.message + ". Проверьте, у кого он сейчас"
+          : "Не удалось забрать чат: " + error.message,
         "error"
       );
     } finally {
@@ -4732,8 +4970,11 @@
         if (ownId && String(operator.id) === ownId) continue; // себе — через «Забрать чат»
 
         const id = String(operator.id);
+        const known = unique.get(id);
 
-        if (!unique.has(id)) {
+        // Оператор приходит отдельной строкой на каждую группу — складываем его чаты
+        if (known) known.chats += Number(aCnt) || 0;
+        else {
           unique.set(id, {
             id,
             fullName: operator.fullName,
@@ -4836,6 +5077,12 @@
         `${API}/conversations/` + encodeURIComponent(conversation.id)
       );
 
+      if (isClosedChat(current.status)) {
+        if (state.conversation?.id === conversation.id) applyAccess(current.status);
+        notify("Чат уже закрыт, отправить нельзя. Текст остался в поле", "warning");
+        return;
+      }
+
       const safeText = escapeHtml(text).replace(/\r?\n/g, "<br>");
 
       const payload = {
@@ -4857,6 +5104,7 @@
       }
 
       state.drafts.delete(conversation.id);
+      storeDrafts();
       notify(mode === "Notes" ? "Заметка добавлена" : "Сообщение отправлено");
 
       // Пока отправляли, могли открыть другой чат — его не трогаем
@@ -4872,6 +5120,7 @@
       // При ошибке текст остаётся в поле.
     } finally {
       setBusy("sendmsgtochatornotes", false);
+      if (field.readOnly) $("sendmsgtochatornotes").disabled = true;
     }
   }
 
@@ -5079,6 +5328,21 @@
     }
   }
 
+  /** Панель операторов слева: открыть чаты любого оператора, даже из другой группы. */
+  globalThis.chmafOpenOperatorChats = (id, fullName = "Оператор") => {
+    const operatorIdValue = String(id || "");
+    if (!operatorIdValue) return;
+    if (panel.style.display !== "flex") togglePanel(true);
+
+    const select = $("operatorstp");
+    if (![...select.options].some((option) => option.value === operatorIdValue)) {
+      state.guest = { id: operatorIdValue, fullName, status: "Online", chats: 0 };
+      keepGuest(state.operatorRows, operatorIdValue);
+    }
+    select.value = operatorIdValue;
+    searchByOperator();
+  };
+
   // Совместимость с существующей кнопкой открытия панели.
   globalThis.getopennewcatButtonPress = () => togglePanel();
 
@@ -5233,8 +5497,12 @@
   $("afgFindNext").addEventListener("click", () => stepFind(1));
 
   $("afgJump").addEventListener("click", (event) => {
-    const to = event.target.closest("button")?.dataset.to;
     const area = $("infofield");
+    if (event.target.closest("#afgFresh")) {
+      showFresh();
+      return;
+    }
+    const to = event.target.closest("button")?.dataset.to;
     if (to) area.scrollTo({ top: to === "end" ? area.scrollHeight : 0, behavior: "smooth" });
   });
 
@@ -5242,7 +5510,7 @@
   function updateJump() {
     const area = $("infofield");
     const rest = area.scrollHeight - area.clientHeight - area.scrollTop;
-    const [up, down] = $("afgJump").children;
+    const [up, down] = $("afgJump").querySelectorAll("[data-to]");
     down.hidden = rest < 60;
     up.hidden = area.scrollTop < 60 || !down.hidden && area.scrollTop < rest;
     if (!up.hidden) down.hidden = true;
@@ -5259,9 +5527,15 @@
     if (state.conversation) copy(chatAsText());
   });
 
-  $("msgftochatornotes").addEventListener("input", updateFooterLabel);
+  $("msgftochatornotes").addEventListener("input", () => {
+    updateFooterLabel();
+    saveDraft();
+  });
   for (const input of panel.querySelectorAll('input[name="chatornotes"]')) {
-    input.addEventListener("change", updateSendButton);
+    input.addEventListener("change", () => {
+      updateSendButton();
+      saveDraft();
+    });
   }
 
   // Ctrl+F внутри окна — поиск по переписке, а не по странице

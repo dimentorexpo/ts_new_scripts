@@ -101,6 +101,7 @@ async function runDiagnostics() {
   let activeTab = "diagnostics";
   let eventsNewestFirst = true;
   let activeHistory = null;
+  let journalRange = null; // начало и конец журнала — шкала в окне истории
 
   const NOISE = [
     "зафиксированы проблемы webrtc",
@@ -166,34 +167,79 @@ async function runDiagnostics() {
 
   window[KEY] = { destroy };
 
-  async function expandPanels() {
-    let expanded = false;
-
-    for (const header of document.querySelectorAll(
-      "mat-expansion-panel-header"
-    )) {
-      if (signal.aborted) return;
-
-      if (header.getAttribute("aria-expanded") !== "true") {
-        header.click();
-        expanded = true;
-        await wait(20);
-      }
-    }
-
-    if (expanded) await wait(300);
+  // Отдаём управление браузеру раз в ~14 мс: полоса чтения двигается, страница не замирает
+  let sliceStart = 0;
+  async function breathe() {
+    if (performance.now() - sliceStart < 14) return;
+    await new Promise(resolve => {
+      // В фоновой вкладке кадров нет — тогда просто таймер
+      const timer = setTimeout(resolve, 50);
+      requestAnimationFrame(() => { clearTimeout(timer); setTimeout(resolve); });
+    });
+    sliceStart = performance.now();
   }
+
+  // Однотипные записи («Зафиксированы проблемы WebRTC», «Вкладка скрыта»…) не раскрываем:
+  // всё нужное есть в заголовке. Исключение — если внутри уже видны устройства, кодеки или бан.
+  const USEFUL_INSIDE_RE = /бан серверов|доступ к устройствам|камер|микрофон|audio\s*:|video\s*:|ошибк/i;
+  function isRoutine(header) {
+    const title = clean(header.textContent).toLowerCase();
+    if (!NOISE.some(phrase => title.includes(phrase))) return false;
+    return !USEFUL_INSIDE_RE.test(header.closest("mat-expansion-panel")?.textContent || title);
+  }
+
+  // Записи раскрываем подряд, без паузы после каждой, а потом один раз ждём,
+  // пока страница дорисует их содержимое
+  async function expandPanels(onProgress) {
+    const headers = [...document.querySelectorAll("mat-expansion-panel-header")]
+      .filter(header => header.getAttribute("aria-expanded") !== "true" && !isRoutine(header));
+    if (!headers.length) return;
+
+    let changedAt = performance.now();
+    const observer = new MutationObserver(() => { changedAt = performance.now(); });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      for (let i = 0; i < headers.length; i++) {
+        if (signal.aborted) return;
+        headers[i].click();
+        if (i % 10 === 9) onProgress(i + 1, headers.length);
+        await breathe();
+      }
+      onProgress(headers.length, headers.length);
+      const started = changedAt = performance.now();
+      while ((performance.now() - started < 300 || performance.now() - changedAt < 120) && performance.now() - started < 1500 && !signal.aborted) await wait(20);
+    } finally {
+      observer.disconnect();
+    }
+  }
+
+  const roleFrom = title =>
+    /\(П\)/i.test(title) ? "teacher" : /\(У\)/i.test(title) ? "student" : "unknown";
+
+  // Роли (П)/(У) приходят из CRM отдельно, журнал их больше не ждёт
+  function updateRoles(found) {
+    for (const user of found.values()) {
+      if (user.role !== "unknown") continue;
+      const titles = [...document.querySelectorAll(`th[class~="cdk-column-${CSS.escape(user.id)}"]`)];
+      user.role = roleFrom(titles.map(th => th.textContent).join(" "));
+    }
+  }
+
+  const sortUsers = found => [...found.values()].sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
 
   function findUsers() {
     const marked = [
       ...document.querySelectorAll('th[info-added="true"]')
     ];
 
-    const headers = marked.length
-      ? marked
-      : [...document.querySelectorAll("th")].filter(th =>
-        /\((П|У)\)/i.test(th.innerText || th.textContent || "")
-      );
+    const headers = [
+      ...marked,
+      ...[...document.querySelectorAll("th")].filter(th =>
+        /\((П|У)\)/i.test(th.textContent || "") ||
+        // роль из CRM ещё не пришла — столбец узнаём по ID, роль дополним позже
+        /(^|\s)cdk-column-\d{4,}(\s|$)/.test(th.className)
+      )
+    ];
 
     const result = new Map();
 
@@ -213,11 +259,7 @@ async function runDiagnostics() {
       result.set(id, {
         id,
 
-        role: /\(П\)/i.test(title)
-          ? "teacher"
-          : /\(У\)/i.test(title)
-            ? "student"
-            : "unknown",
+        role: roleFrom(title),
 
         devices: {
           camera: null,
@@ -276,8 +318,11 @@ async function runDiagnostics() {
   function parseTime(value) {
     const text = clean(value);
 
-    const date =
-      /(\d{1,2})[./-](\d{1,2})[./-](\d{4})/.exec(text);
+    // Журнал пишет «2026.12.17 21:00:48»; порядок «17.12.2026» понимаем тоже
+    const yearFirst = /(\d{4})[./-](\d{1,2})[./-](\d{1,2})/.exec(text);
+    const date = yearFirst
+      ? [yearFirst[0], yearFirst[3], yearFirst[2], yearFirst[1]]
+      : /(\d{1,2})[./-](\d{1,2})[./-](\d{4})/.exec(text);
 
     const time =
       /(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(text);
@@ -297,7 +342,7 @@ async function runDiagnostics() {
     }
 
     if (!date) {
-      return hours * 3600 + minutes * 60 + seconds;
+      return (hours * 3600 + minutes * 60 + seconds) * 1000;
     }
 
     const day = Number(date[1]);
@@ -798,37 +843,45 @@ async function runDiagnostics() {
 
   // Подсказка ds-tooltip создаётся только при наведении (в .cdk-overlay-pane).
   // Имитируем наведение, ждём её и читаем «браузер <br> ОС».
-  async function hoverTooltipLines(bar) {
+  // Сколько ждать подсказку, учимся на первой: если они появляются быстро, на полосе
+  // без подсказки не стоим секунду с лишним.
+  let tooltipLimit = 1200;
+  const isLive = tip => tip?.isConnected;
+
+  async function hoverTooltipLines(bar, previousTip) {
     const label = clean(bar.textContent);
     bar.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
     bar.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
 
     let lines = [];
+    let tip = null;
     const started = performance.now();
-    while (performance.now() - started < 1200 && !signal.aborted) {
-      const tip = [...document.querySelectorAll("ds-tooltip")].pop();
+    while (performance.now() - started < tooltipLimit && !signal.aborted) {
+      // Подсказку соседней полосы, которая ещё не исчезла, за свою не принимаем
+      tip = [...document.querySelectorAll("ds-tooltip")].filter(item => item !== previousTip).pop();
       const content = tip?.querySelector(".content") || tip;
       if (content && clean(content.textContent)) {
         lines = content.innerHTML
           .split(/<br\b[^>]*>/i)
-          .map(part => {
-            const div = document.createElement("div");
-            div.innerHTML = part;
-            return clean(div.textContent);
-          })
+          .map(part => clean(new DOMParser().parseFromString(part, "text/html").body.textContent))
           .filter(Boolean);
-        if (!label || lines.some(line => line.toLowerCase().includes(label.toLowerCase()))) break;
+        if (!label || lines.some(line => line.toLowerCase().includes(label.toLowerCase()))) {
+          tooltipLimit = Math.max(300, (performance.now() - started) * 4);
+          break;
+        }
       }
-      await wait(30);
+      await wait(12);
     }
+    if (!lines.length) tooltipLimit = Math.min(tooltipLimit, 500);
 
     bar.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
     bar.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-    await wait(60);
-    return lines;
+    const left = performance.now();
+    while (isLive(tip) && performance.now() - left < 60) await wait(8);
+    return { lines, tip };
   }
 
-  async function readDeviceSessions(found) {
+  async function readDeviceSessions(found, onProgress = () => {}) {
     // Разметка страницы (проверено в Chrome):
     // app-user-agent-timeline
     //   .display-inline-f            — ряд пользователя
@@ -847,6 +900,10 @@ async function runDiagnostics() {
     const hideTips = el("style");
     hideTips.textContent = "ds-tooltip{visibility:hidden!important}";
     document.head.append(hideTips);
+
+    const total = rows.reduce((sum, row) => sum + row.querySelectorAll(".mw-browser-line").length, 0);
+    let done = 0;
+    let lastTip = null;
 
     try {
       for (const row of rows) {
@@ -868,13 +925,16 @@ async function runDiagnostics() {
           let browser = label;
           let os = "";
           if (bar) {
-            const lines = await hoverTooltipLines(bar);
+            const { lines, tip } = await hoverTooltipLines(bar, lastTip);
+            lastTip = tip;
+            if (signal.aborted) return;
             if (lines.length) {
               browser = lines[0];
               os = lines.slice(1).join(" ");
             }
           }
 
+          onProgress(++done, total);
           sessions.push({ label, browser, os, start: times[0] || null, end: times[1] || null });
         }
 
@@ -885,29 +945,14 @@ async function runDiagnostics() {
     }
   }
 
-  async function collect() {
-    await expandPanels();
-
-    // Роли (П)/(У) приходят из CRM асинхронно: если 🔍 нажали сразу
-    // после открытия страницы, дожидаемся ответов (не дольше 3 с),
-    // иначе участники попадут в «Участник» без роли.
-    if (typeof waitForUserBadges === "function") {
-      if (typeof addusersinfo === "function") addusersinfo();
-      await waitForUserBadges();
-    }
-
-    if (signal.aborted) return [];
+  // Чтение в два шага: сначала журнал — окно сразу показывает карточки,
+  // затем подключения и роли, которые приходится ждать (enrich)
+  async function collect(onProgress) {
+    if (typeof addusersinfo === "function") addusersinfo(); // роли запрашиваем заранее
+    await expandPanels((done, total) => onProgress(`Раскрываю записи: ${done} из ${total}`, .4 * done / total));
+    if (signal.aborted) return new Map();
 
     const found = findUsers();
-
-    // Новые полосы браузеров (другой урок без перезагрузки) — сразу пометить для тёмной темы
-    try { tagBrowserBars(); } catch (error) { /* не критично */ }
-
-    try {
-      await readDeviceSessions(found);
-    } catch (error) {
-      console.warn("[CRMHelper:TS] Не удалось прочитать полосу устройств:", error);
-    }
 
     const rowData = [
       ...document.querySelectorAll("tr.mat-mdc-row")
@@ -940,10 +985,16 @@ async function runDiagnostics() {
       rowData.reverse();
     }
 
+    const stamps = known.map(item => item.sortTime);
+    journalRange = stamps.length ? { from: stamps.reduce((a, b) => Math.min(a, b)), to: stamps.reduce((a, b) => Math.max(a, b)) } : null;
+
     let sequence = 0;
+    let read = 0;
 
     for (const item of rowData) {
-      if (signal.aborted) return [];
+      if (signal.aborted) return found;
+      if (++read % 25 === 0) onProgress(`Читаю журнал: ${read} из ${rowData.length} строк`, .4 + .4 * read / rowData.length);
+      await breathe();
 
       const cells = [
         ...item.row.querySelectorAll("td")
@@ -965,6 +1016,7 @@ async function runDiagnostics() {
         });
 
         const fragments = getFragments(cell);
+        const webrtcBefore = user.webrtcProblems.length;
 
         for (
           let index = 0;
@@ -1037,14 +1089,32 @@ async function runDiagnostics() {
             );
           }
         }
+
+        // Нераскрытая запись о сбое WebRTC могла не попасть во фрагменты — считаем по заголовку
+        if (
+          user.webrtcProblems.length === webrtcBefore &&
+          [...cell.querySelectorAll("mat-expansion-panel-header")].some(header => WEBRTC_PROBLEM_RE.test(header.textContent))
+        ) {
+          readEvents(user, "Зафиксированы проблемы WebRTC", { time: item.time, sortTime: item.sortTime, sequence: sequence++ });
+        }
       }
     }
 
-    return [...found.values()].sort(
-      (a, b) =>
-        ROLE_ORDER[a.role] -
-        ROLE_ORDER[b.role]
-    );
+    return found;
+  }
+
+  async function enrich(found, onProgress) {
+    // Новые полосы браузеров (другой урок без перезагрузки) — сразу пометить для тёмной темы
+    try { tagBrowserBars(); } catch (error) { /* не критично */ }
+
+    const roles = typeof waitForUserBadges === "function" ? waitForUserBadges() : null;
+    try {
+      await readDeviceSessions(found, (done, total) => onProgress(`Уточняю устройства: ${done} из ${total}`, .8 + .2 * done / total));
+    } catch (error) {
+      console.warn("[CRMHelper:TS] Не удалось прочитать полосу устройств:", error);
+    }
+    await roles;
+    updateRoles(found);
   }
 
   function microphoneIcon(status) {
@@ -1673,7 +1743,7 @@ async function runDiagnostics() {
     .badge.info { color: #a9c0ff; background: rgba(66, 104, 201, .16); border-color: rgba(119, 153, 226, .45); cursor: help; }
 
     /* Периоды подключения с разных устройств */
-    .sessions { margin: 0; padding: 0; list-style: none; }
+    .sessions { max-height: 290px; overflow: auto; margin: 0; padding: 0; list-style: none; scrollbar-width: thin; scrollbar-color: rgba(66, 104, 201, .4) transparent; }
 
     .session {
       padding: 7px 10px;
@@ -1821,7 +1891,7 @@ async function runDiagnostics() {
     }
 
     .history-title { margin: 0; color: #fefefe; font-size: 15px; font-weight: 700; }
-    .history-subtitle { margin: 4px 0 0; color: #94a3b8; font-size: 11.5px; overflow-wrap: anywhere; }
+    .history-subtitle { margin: 4px 0 0; color: #a6b4cb; font-size: 12.5px; overflow-wrap: anywhere; }
 
     .history-close {
       flex: none;
@@ -1845,56 +1915,48 @@ async function runDiagnostics() {
       scrollbar-color: rgba(66, 104, 201, .4) transparent;
     }
 
-    .history-group-title {
-      margin: 4px 0 12px;
-      color: #fefefe;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: .08em;
-      text-transform: uppercase;
-    }
+    .history-heading { flex: 1; min-width: 0; }
+    .history-switch { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px 0; }
+    .history-switch .tabs { margin-bottom: 0; }
+    .history-switch .tab { display: inline-flex; align-items: center; gap: 7px; }
+    .history-switch .tab svg { width: 15px; height: 15px; }
 
-    .history-group-title:not(:first-child) { margin-top: 22px; }
+    .ht-now { display: flex; flex-wrap: wrap; gap: 8px; }
+    .ht-now-item { display: flex; flex-direction: column; gap: 1px; min-width: 130px; padding: 9px 13px; background: #1a2536; border: 1px solid #344258; border-radius: 10px; }
+    .ht-now-item span, .ht-now-item small { color: #a6b4cb; font-size: 12px; }
+    .ht-now-item b { color: #f1f5f9; font-size: 16px; overflow-wrap: anywhere; } .ht-now-item b.ht-device { font-size: 14px; line-height: 1.5; }
+    .ht-now-item.on b { color: #86efac; } .ht-now-item.off b { color: #fca5a5; } .ht-now-item.none b { color: #fdba74; }
 
-    .timeline {
-      margin: 0;
-      padding: 0 0 0 20px;
-      list-style: none;
-      border-left: 2px solid #344258;
-    }
+    .ht-scale { margin-top: 16px; }
+    .ht-track { display: flex; align-items: center; gap: 10px; } .ht-track + .ht-track { margin-top: 6px; }
+    .ht-track-name { flex: none; width: 44px; color: #a6b4cb; font-size: 12.5px; }
+    .ht-bar { position: relative; flex: 1; height: 26px; overflow: hidden; background: rgba(148, 163, 184, .14); border-radius: 7px; }
+    .ht-bar i { position: absolute; top: 0; bottom: 0; min-width: 2px; overflow: hidden; padding: 0 8px; box-sizing: border-box; color: #0b1322; font: 700 12.5px/26px inherit; font-style: normal; font-size: 12.5px; font-weight: 700; line-height: 26px; white-space: nowrap; text-overflow: ellipsis; }
+    .ht-bar i:empty { padding: 0; }
+    :is(.ht-bar, .ht-totals) i.on { background: #4ade80; } :is(.ht-bar, .ht-totals) i.off { background: #f87171; } :is(.ht-bar, .ht-totals) i.none { background: #fb923c; } :is(.ht-bar, .ht-totals) i.codec { background: #8fb0ff; }
+    .ht-bar i + i { box-shadow: inset 1px 0 #111827; }
+    .ht-axis { display: flex; justify-content: space-between; margin-top: 4px; color: #a6b4cb; font-size: 12px; font-variant-numeric: tabular-nums; } .has-names .ht-axis { margin-left: 54px; }
+    .ht-totals { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; color: #dce5f5; font-size: 13px; }
+    .ht-totals span { display: inline-flex; align-items: center; gap: 7px; } .ht-totals i { width: 10px; height: 10px; border-radius: 3px; }
 
-    .timeline-item { position: relative; margin: 0 0 14px; padding: 0 0 0 12px; }
-
-    .timeline-item::before {
-      content: "";
-      position: absolute;
-      top: 5px;
-      left: -26px;
-      width: 10px;
-      height: 10px;
-      background: #7799e2;
-      border: 2px solid #111827;
-      border-radius: 50%;
-      box-shadow: 0 0 0 1px #344258;
-    }
-
-    .timeline-item.good::before { background: #86efac; }
-    .timeline-item.warn::before { background: #fca5a5; }
-
-    .timeline-time {
-      display: block;
-      margin-bottom: 3px;
-      color: #94a3b8;
-      font: 700 11.5px 'JetBrains Mono', ui-monospace, Consolas, monospace;
-    }
-
-    .timeline-label { color: #f1f5f9; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-    .timeline-note { margin-top: 4px; color: #94a3b8; font-size: 11.5px; line-height: 1.4; }
+    .ht-list { margin: 16px 0 0; padding: 0; list-style: none; }
+    .ht-row { display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 10px 2px; border-top: 1px solid rgba(52, 66, 88, .7); }
+    .ht-time { padding-top: 2px; color: #dce5f5; font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .ht-time small { display: block; color: #a6b4cb; font-size: 12px; font-weight: 500; }
+    .ht-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; } .ht-main small { color: #a6b4cb; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+    .ht-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 7px; } .ht-arrow { color: #7d8ca6; }
+    .ht-chip { padding: 2px 9px; border-radius: 7px; font-size: 13px; font-weight: 700; line-height: 1.5; }
+    .ht-chip.on { color: #86efac; background: rgba(74, 222, 128, .14); } .ht-chip.off { color: #fca5a5; background: rgba(248, 113, 113, .15); }
+    .ht-chip.none { color: #fdba74; background: rgba(251, 146, 60, .15); } .ht-chip.codec { color: #bfd0ff; background: rgba(119, 153, 226, .18); }
+    /* Промежуточные состояния бледнее: важно, чем всё закончилось */
+    .ht-row .ht-chip:not(:last-child):not(.codec) { opacity: .6; }
+    .ht-lasted { padding-top: 3px; color: #a6b4cb; font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
     button:focus-visible,
     input:focus-visible { outline: 2px solid #9ab5ff; outline-offset: 2px; }
 
     @media (max-width: 650px) {
+      .net-table { grid-template-columns: 1fr 1fr; } .net-table .ts-strip, .net-axis { grid-column: 1 / -1; } .net-axis-space { display: none; }
       .panel { max-height: calc(100vh - 20px); border-radius: 16px; }
       .header { margin: 0 12px; }
       .btn-label { display: none; }
@@ -1988,6 +2050,26 @@ async function runDiagnostics() {
     .webrtc-line.has .webrtc-line-label svg { color: #fdba74; }
 
     /* Скелетон на время первого чтения журнала */
+    /* Связь: задержка и потери в обе стороны */
+    .section-heading { margin-bottom: 8px; }
+    .section-heading .section-title { margin-bottom: 0; }
+    .progress { position: relative; height: 24px; margin: 0 20px; }
+    .progress::before, .progress > i { content: ""; position: absolute; inset: 6px 0 auto 0; height: 4px; border-radius: 2px; background: rgba(148, 163, 184, .16); }
+    .progress > i { background: linear-gradient(90deg, #4268c9, #8fb0ff); transform: scaleX(0); transform-origin: 0 50%; transition: transform .2s ease-out; }
+    .progress-text { position: absolute; top: 11px; left: 0; color: #a6b4cb; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .progress { height: 30px; transition: height .3s ease .5s, opacity .3s ease .3s; }
+    .progress.is-done { height: 0; opacity: 0; }
+    .summary .tabs { margin-bottom: 0; margin-right: 4px; }
+    .tab-network { display: inline-flex; align-items: center; gap: 7px; }
+    .tab-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+    [data-tone="good"] .tab-dot { background: #4ade80; } [data-tone="warn"] .tab-dot { background: #fbbf24; } [data-tone="bad"] .tab-dot { background: #fb7185; }
+    [data-tone="load"] .tab-dot { animation: ts-fade .7s ease-in-out infinite alternate; }
+
+    .panel.is-wide { width: min(1560px, calc(100vw - 28px)); max-height: 94vh; }
+    .grid.is-network { grid-template-columns: minmax(0, 1fr); }
+    .net-source { margin: 0; color: #a6b4cb; font-size: 13px; line-height: 1.5; text-wrap: pretty; } .net-source b { color: #dce5f5; }
+    .net-wait { padding: 18px; color: #a6b4cb; }
+
     .skeleton { padding: 16px; pointer-events: none; }
     .sk {
       border-radius: 8px;
@@ -2004,6 +2086,8 @@ async function runDiagnostics() {
       *, *::before, *::after { animation: none !important; }
     }
   `;
+
+  style.textContent += TS_STATS.compareCss;
 
   const backdrop = el("div", "backdrop");
   const panel = el("section", "panel");
@@ -2049,14 +2133,32 @@ async function runDiagnostics() {
 
   const content = el("div", "content");
   const tabs = el("div", "tabs");
-  const diagnosticsTab = el("button", "tab active", "Диагностика");
+  const diagnosticsTab = el("button", "tab active", "Журнал");
   diagnosticsTab.type = "button";
 
   const bannedTab = el("button", "tab", "Бан серверов");
   bannedTab.type = "button";
   bannedTab.hidden = true;
 
-  tabs.append(diagnosticsTab, bannedTab);
+  const networkTab = el("button", "tab tab-network");
+  networkTab.type = "button";
+  networkTab.append(el("i", "tab-dot"), document.createTextNode("Связь"));
+
+  tabs.append(diagnosticsTab, networkTab, bannedTab);
+
+  // Полоса чтения под шапкой
+  const progress = el("div", "progress");
+  progress.setAttribute("role", "progressbar");
+  progress.setAttribute("aria-label", "Чтение журнала");
+  const progressBar = el("i");
+  const progressText = el("span", "progress-text");
+  progress.append(progressBar, progressText);
+  function setProgress(text, share) {
+    progress.classList.remove("is-done");
+    progressText.textContent = text;
+    progressBar.style.transform = `scaleX(${share})`;
+    progress.setAttribute("aria-valuenow", String(Math.round(share * 100)));
+  }
 
   const summary = el("div", "summary");
   const grid = el("div", "grid");
@@ -2067,14 +2169,45 @@ async function runDiagnostics() {
   search.placeholder = "Поиск по ID и логам";
   search.setAttribute("aria-label", "Поиск участников");
 
-  content.append(tabs, summary, grid, notice);
-  panel.append(header, content);
+  content.append(summary, grid, notice);
+  panel.append(header, progress, content);
   shadow.append(style, backdrop, panel);
   document.body.append(host);
   panel.tabIndex = -1;
   panel.focus({ preventScroll: true }); // клавиатура сразу работает внутри окна
 
   const expandedHardware = new Set();
+
+  // Вкладка «Связь». Данные не из журнала, а из замеров видеосервера: их считает TS_STATS.
+  // undefined — ещё грузим, null — замеров нет
+  let network;
+  let networkError = "";
+  async function loadNetwork(force) {
+    networkError = "";
+    try { network = await TS_STATS.summary(force); }
+    catch (error) { network = null; networkError = error.message; }
+    if (!signal.aborted && (users.length || activeTab === "network")) render();
+  }
+  const networkOf = (user) => network?.people.find(person => person.id === String(user.id));
+  function renderNetwork() {
+    const source = el("p", "net-source");
+    source.append(
+      el("b", "", "Откуда данные. "),
+      document.createTextNode("Видеосервер Janus сам измеряет задержку и потери каждые 10 секунд. По ним же строится график страницы на вкладке «Статистика».")
+    );
+    if (network === undefined) {
+      grid.replaceChildren(source, el("div", "net-wait", "Загружаю замеры…"));
+      return;
+    }
+    if (!network) {
+      grid.replaceChildren(source, el("div", "empty", networkError
+        ? `Замеры не загрузились: ${networkError}. Нажмите «Обновить».`
+        : "Замеров по этому уроку нет. Сервер хранит их недолго: у старых уроков они уже удалены."));
+      return;
+    }
+
+    grid.replaceChildren(source, TS_STATS.compare(network));
+  }
 
   function addFact(parent, label, value, tone = "") {
     const fact = el("div", `fact ${tone}`.trim());
@@ -2176,7 +2309,7 @@ async function runDiagnostics() {
     const errors = user.errors.length;
     const webrtc = user.webrtcProblems.length;
     const sessions = user.sessions || [];
-    const { mic, micStatus, camera, cameraStatus } = user.devices;
+    const { mic, micStatus } = user.devices;
 
     if (errors) items.push({ tone: "bad", icon: "alert", text: `${errors} ${plural(errors, "событие", "события", "событий")} подключения` });
     if (webrtc) items.push({ tone: "warn", icon: "warn", text: `${webrtc} ${plural(webrtc, "сбой", "сбоя", "сбоев")} WebRTC` });
@@ -2184,19 +2317,17 @@ async function runDiagnostics() {
     if (sessions.length > 1) {
       const devices = new Set(sessions.map(item => `${item.browser}|${item.os}`.toLowerCase()));
       items.push(devices.size > 1
-        ? { tone: "info", icon: "switch", text: `сменил устройство (${sessions.map(shortBrowser).join(" → ")})` }
+        ? { tone: "info", icon: "switch", text: `устройств: ${devices.size}, подключений: ${sessions.length}` }
         : { tone: "info", icon: "repeat", text: `переподключался ${sessions.length - 1} ${plural(sessions.length - 1, "раз", "раза", "раз")}` });
     }
 
     if (!unknown(mic) && /стерео|stereo|mixer|микшер/i.test(mic)) items.push({ tone: "bad", icon: "microphone", text: "стереомикшер вместо микрофона" });
     else if (micStatus === "off") items.push({ tone: "bad", icon: "microphone-off", text: "микрофон отключён" });
-    else if (unknown(mic)) items.push({ tone: "warn", icon: "microphone", text: "микрофон не определён" });
 
-    if (unknown(camera)) items.push({ tone: "warn", icon: "camera", text: "камера не определена" });
-    else if (cameraStatus === "off") items.push({ tone: "muted", icon: "camera-off", text: "камера выключена" });
+    // Камера и «не определён» видны в строке «Оборудование» — здесь не повторяем
 
     if (!items.some(item => item.tone === "bad" || item.tone === "warn")) {
-      items.unshift({ tone: "ok", icon: "check-circle", text: "Проблем не найдено" });
+      items.unshift({ tone: "ok", icon: "check-circle", text: "В журнале проблем нет" });
     }
     return items;
   }
@@ -2212,7 +2343,7 @@ async function runDiagnostics() {
     const section = el("section", "section");
     const devices = new Set(sessions.map(s => `${s.browser}|${s.os}`.toLowerCase()));
     const title = sessions.length > 1
-      ? `Подключения: ${sessions.length} · ${devices.size > 1 ? "разные устройства" : "одно устройство"}`
+      ? `Подключения: ${sessions.length}`
       : "Подключение";
     section.append(el("h3", "section-title", title));
 
@@ -2221,7 +2352,8 @@ async function runDiagnostics() {
     sessions.forEach((session, index) => {
       if (index > 0) {
         const prev = sessions[index - 1];
-        const gap = minutesOf(session.start) - minutesOf(prev.end);
+        let gap = minutesOf(session.start) - minutesOf(prev.end);
+        if (gap < -720) gap += 1440; // урок через полночь
         const changed = `${prev.browser}|${prev.os}` !== `${session.browser}|${session.os}`;
         if (Number.isFinite(gap) || changed) {
           const parts = [];
@@ -2299,33 +2431,199 @@ async function runDiagnostics() {
     card.append(section);
   }
 
-  function appendTimeline(container, entries, type) {
-    const timeline = el("ol", "timeline");
-    for (const entry of entries) {
-      const tone =
-        type === "microphone"
-          ? entry.state === "on" ? "good" : "warn"
-          : type === "camera"
-            ? entry.isUndefined || entry.status === "off" ? "warn" : "good"
-            : entry.isUndefined ? "warn" : "good";
-      const item = el("li", `timeline-item ${tone}`);
-      item.append(el("time", "timeline-time", entry.time), el("div", "timeline-label", entry.label));
-      if (type === "codecs" && entry.isUndefined) {
-        item.append(el("div", "timeline-note", `В журнале явно указано: ${entry.value}`));
-      }
-      if (type === "camera" && entry.isUndefined) {
-        item.append(el("div", "timeline-note", entry.rawName
-          ? `В журнале явно указано: camera: ${entry.rawName}`
-          : "В журнале имя камеры отсутствует."));
-      }
-      timeline.append(item);
+  // ---- История микрофона, камеры и кодеков ----
+  const HISTORY_TYPES = [["microphone", "Микрофон"], ["camera", "Камера"], ["codecs", "Кодеки"]];
+
+  // Одно состояние из журнала: подпись и цвет
+  function historyState(entry, type) {
+    if (type === "microphone") return entry.state === "on" ? { text: "включён", tone: "on" } : { text: "отключён", tone: "off" };
+    if (type === "codecs") {
+      const name = entry.isUndefined ? "не определён" : entry.value;
+      return { text: name, tone: entry.isUndefined ? "none" : "codec" };
     }
-    container.append(timeline);
+    if (entry.isUndefined) return { text: "не определена", tone: "none" };
+    return entry.status === "on" ? { text: "включена", tone: "on" }
+      : entry.status === "off" ? { text: "выключена", tone: "off" }
+        : { text: "найдена", tone: "codec" };
+  }
+
+  const clockOf = entry => /(\d{1,2}:\d{2}(?::\d{2})?)\s*$/.exec(entry.time)?.[1] || entry.time;
+
+  function spanText(ms) {
+    const sec = Math.round(ms / 1000);
+    if (sec < 60) return `${sec} с`;
+    const min = Math.floor(sec / 60);
+    return min < 10 && sec % 60 ? `${min} мин ${sec % 60} с` : `${Math.round(sec / 60)} мин`;
+  }
+
+  // Записи, идущие почти подряд (до 3 секунд), — это один момент: вход на урок или переключение
+  function historyMoments(entries, type) {
+    const moments = [];
+    for (const entry of entries) {
+      const last = moments[moments.length - 1];
+      const prev = last?.entries[last.entries.length - 1];
+      const near = prev && (prev.sortTime != null && entry.sortTime != null
+        ? entry.sortTime - prev.sortTime <= 3000 : prev.time === entry.time);
+      if (near) last.entries.push(entry); else moments.push({ entries: [entry] });
+    }
+    for (const moment of moments) {
+      moment.access = moment.entries.some(entry => entry.source === "access");
+      moment.steps = [];
+      for (const entry of moment.entries) {
+        const step = { ...historyState(entry, type), entry };
+        const same = [...moment.steps].reverse().find(item => type !== "codecs" || item.entry.codecType === entry.codecType);
+        if (same?.text !== step.text || (type === "camera" && same.entry.name !== entry.name)) moment.steps.push(step);
+      }
+    }
+    return moments;
+  }
+
+  // Полоса урока: отрезок длится от записи до следующей
+  function historyTrack(entries, type, label) {
+    const known = entries.filter(entry => entry.sortTime != null);
+    if (!known.length || !journalRange) return null;
+    const { from } = journalRange;
+    const to = Math.max(journalRange.to, known[known.length - 1].sortTime);
+    if (to - from < 1000) return null;
+
+    const parts = [];
+    known.forEach((entry, i) => {
+      const end = known[i + 1]?.sortTime ?? to;
+      const state = historyState(entry, type);
+      const last = parts[parts.length - 1];
+      if (last?.text === state.text) last.to = end;
+      else if (end > entry.sortTime) parts.push({ ...state, from: entry.sortTime, to: end });
+    });
+
+    const box = el("div", "ht-track");
+    if (label) box.append(el("span", "ht-track-name", label));
+    const bar = el("div", "ht-bar");
+    const clock = t => new Date(t).toLocaleTimeString("ru-RU");
+    for (const part of parts) {
+      const piece = el("i", part.tone);
+      const share = (part.to - part.from) / (to - from) * 100;
+      piece.style.left = `${(part.from - from) / (to - from) * 100}%`;
+      piece.style.width = `${share}%`;
+      piece.title = `${part.text}: ${clock(part.from)} – ${clock(part.to)}, ${spanText(part.to - part.from)}`;
+      if (share > 12) piece.textContent = part.text;
+      bar.append(piece);
+    }
+    box.append(bar);
+    return { box, parts, from, to };
+  }
+
+  function historyAxis({ from, to }) {
+    const axis = el("div", "ht-axis");
+    for (let i = 0; i <= 4; i++) {
+      axis.append(el("span", "", new Date(from + (to - from) * i / 4).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })));
+    }
+    return axis;
+  }
+
+  function renderHistoryBody(user, type) {
+    const body = el("div", "history-body");
+    const entries = [...user.history[type]].sort((a, b) => compareByTime(a, b, false));
+    if (!entries.length) {
+      body.append(el("div", "empty", {
+        microphone: "В журнале нет записей о включении и отключении микрофона.",
+        camera: "В журнале нет записей о камере.",
+        codecs: "В журнале нет записей о кодеках (audio: и video:)."
+      }[type]));
+      return body;
+    }
+
+    // ---- чем закончилось
+    const now = el("div", "ht-now");
+    const lastOf = list => list[list.length - 1];
+    if (type === "codecs") {
+      for (const [kind, title] of [["audio", "Аудио"], ["video", "Видео"]]) {
+        const last = lastOf(entries.filter(entry => entry.codecType === kind));
+        if (!last) continue;
+        const state = historyState(last, type);
+        const item = el("div", `ht-now-item ${state.tone}`);
+        item.append(el("span", "", title), el("b", "", state.text), el("small", "", `с ${clockOf(last)}`));
+        now.append(item);
+      }
+    } else {
+      const state = historyState(lastOf(entries), type);
+      const device = type === "camera" ? user.devices.camera : user.devices.mic;
+      const item = el("div", `ht-now-item ${state.tone}`);
+      item.append(el("span", "", "Последнее состояние"), el("b", "", state.text));
+      now.append(item);
+      if (!unknown(device)) {
+        const name = el("div", "ht-now-item");
+        name.append(el("span", "", "Устройство"), el("b", "ht-device", shortDevice(device)));
+        now.append(name);
+      }
+    }
+    body.append(now);
+
+    // ---- шкала урока
+    const tracks = (type === "codecs"
+      ? [["audio", "Аудио"], ["video", "Видео"]].map(([kind, title]) => historyTrack(entries.filter(entry => entry.codecType === kind), type, title))
+      : [historyTrack(entries, type)]).filter(Boolean);
+    if (tracks.length) {
+      const scale = el("div", `ht-scale${type === "codecs" ? " has-names" : ""}`);
+      scale.append(...tracks.map(track => track.box), historyAxis(tracks[0]));
+      body.append(scale);
+      if (type !== "codecs") {
+        const totals = new Map();
+        for (const part of tracks[0].parts) totals.set(part.text, { tone: part.tone, ms: (totals.get(part.text)?.ms || 0) + part.to - part.from });
+        const line = el("p", "ht-totals");
+        for (const [text, { tone, ms }] of totals) {
+          const item = el("span");
+          item.append(el("i", tone), document.createTextNode(`${text} ${spanText(ms)}`));
+          line.append(item);
+        }
+        body.append(line);
+      }
+    }
+
+    // ---- события по порядку
+    const moments = historyMoments(entries, type);
+    const list = el("ol", "ht-list");
+    moments.forEach((moment, index) => {
+      const first = moment.entries[0];
+      const last = lastOf(moment.steps);
+      const next = moments[index + 1]?.entries[0];
+      const row = el("li", `ht-row ${last.tone}`);
+      const stampBox = el("time", "ht-time", clockOf(first));
+      // В журнале несколько дней — подписываем дату, иначе непонятно, какой это урок
+      const day = /^(\d{4})\.(\d{2})\.(\d{2})/.exec(first.time);
+      if (day && entries[0].time.slice(0, 10) !== lastOf(entries).time.slice(0, 10)) stampBox.append(el("small", "", `${day[3]}.${day[2]}`));
+      row.append(stampBox);
+
+      const main = el("div", "ht-main");
+      const steps = el("div", "ht-steps");
+      moment.steps.forEach((step, i) => {
+        if (i) steps.append(type === "codecs" ? document.createTextNode(" ") : el("span", "ht-arrow", "→"));
+        const chip = el("b", `ht-chip ${step.tone}`, type === "codecs" ? `${step.entry.codecType === "audio" ? "Аудио" : "Видео"}: ${step.text}` : step.text);
+        chip.title = step.entry.time;
+        steps.append(chip);
+      });
+      main.append(steps);
+
+      const notes = [];
+      if (moment.access) notes.push("при получении доступа к устройствам");
+      if (type === "camera" && last.entry.name && last.entry.name !== lastOf(moments[index - 1]?.steps || [])?.entry.name) notes.push(shortDevice(last.entry.name));
+      const lost = moment.entries.find(entry => entry.isUndefined);
+      if (lost) notes.push(type === "codecs" ? `в журнале: ${lost.value}` : lost.rawName ? `в журнале: ${lost.rawName}` : "имя камеры в журнале не указано");
+      if (notes.length) main.append(el("small", "", notes.join(" · ")));
+      row.append(main);
+
+      const end = next?.sortTime ?? journalRange?.to;
+      const stamp = lastOf(moment.entries).sortTime;
+      if (type !== "codecs" && end != null && stamp != null && end > stamp) {
+        row.append(el("span", "ht-lasted", next ? `так ${spanText(end - stamp)}` : "до конца журнала"));
+      }
+      list.append(row);
+    });
+    body.append(list);
+    return body;
   }
 
   function openHistory(userId, type) {
-    const user = users.find(item => item.id === userId);
-    if (!user) return;
+    if (!users.some(item => item.id === userId)) return;
     activeHistory?.remove();
 
     const overlay = el("div", "history-overlay");
@@ -2333,51 +2631,48 @@ async function runDiagnostics() {
     windowElement.setAttribute("role", "dialog");
     windowElement.setAttribute("aria-modal", "true");
 
-    const titleText =
-      type === "microphone"
-        ? "История микрофона"
-        : type === "camera"
-          ? "История камеры"
-          : "История кодеков";
-    windowElement.setAttribute("aria-label", `${titleText}: ${ROLE_NAME[user.role]}`);
-
-    const historyHead = el("div", "history-head");
-    const historyHeading = el("div");
-    historyHeading.append(el("h2", "history-title", titleText), el("p", "history-subtitle", `${ROLE_NAME[user.role]} · ID: ${user.id}`));
-
     const close = el("button", "history-close");
     close.append(svgIcon("close"));
     close.type = "button";
     close.title = "Закрыть историю";
     close.setAttribute("aria-label", "Закрыть историю");
-    historyHead.append(historyHeading, close);
 
-    const body = el("div", "history-body");
-    const entries = [...user.history[type]].sort((a, b) => compareByTime(a, b, false));
+    // Устройство и участника меняем прямо здесь, не закрывая окно
+    function draw(focusKey) {
+      const user = users.find(item => item.id === userId);
+      const typeName = HISTORY_TYPES.find(([key]) => key === type)[1];
+      windowElement.setAttribute("aria-label", `История: ${typeName}, ${ROLE_NAME[user.role]}`);
+      const head = el("div", "history-head");
+      const heading = el("div", "history-heading");
+      const date = /^(\d{4})\.(\d{2})\.(\d{2})/.exec(user.history[type][0]?.time || "");
+      heading.append(el("h2", "history-title", `История: ${typeName.toLowerCase()}`),
+        el("p", "history-subtitle", `${ROLE_NAME[user.role]} · ID ${user.id}${date ? ` · ${date[3]}.${date[2]}.${date[1]}` : ""}`));
+      head.append(heading, close);
 
-    if (type === "microphone" || type === "camera") {
-      const isCamera = type === "camera";
-      const accessEntries = entries.filter(item => item.source === "access");
-      const regularEntries = entries.filter(item => item.source !== "access");
-
-      body.append(el("h3", "history-group-title", "При получении доступа к устройствам"));
-      if (accessEntries.length) appendTimeline(body, accessEntries, type);
-      else body.append(el("div", "empty", isCamera
-        ? "Состояния камеры в момент получения доступа к устройствам в журнале не найдены."
-        : "В журнале не найдено состояния микрофона, связанного с получением доступа."));
-
-      body.append(el("h3", "history-group-title", isCamera ? "Остальные изменения камеры" : "Остальные включения и отключения"));
-      if (regularEntries.length) appendTimeline(body, regularEntries, type);
-      else body.append(el("div", "empty", isCamera
-        ? "Других изменений камеры в журнале не найдено."
-        : "Других переключений микрофона не найдено."));
-    } else if (!entries.length) {
-      body.append(el("div", "empty", "Явные записи audio: или video: в журнале не найдены."));
-    } else {
-      appendTimeline(body, entries, type);
+      const bar = el("div", "history-switch");
+      const segment = (items, active, onPick, prefix) => {
+        const box = el("div", "tabs");
+        for (const [key, text, icon] of items) {
+          const button = el("button", `tab${key === active ? " active" : ""}`);
+          button.type = "button";
+          button.dataset.key = `${prefix}${key}`;
+          button.setAttribute("aria-pressed", String(key === active));
+          if (icon) button.append(historyIcon(icon));
+          button.append(document.createTextNode(text));
+          button.addEventListener("click", () => { onPick(key); draw(`${prefix}${key}`); });
+          box.append(button);
+        }
+        return box;
+      };
+      bar.append(segment(HISTORY_TYPES.map(([key, text]) => [key, text, key]), type, key => { type = key; }, "t:"));
+      if (users.length > 1 && users.length <= 4) {
+        bar.append(segment(users.map(item => [item.id, users.filter(other => other.role === item.role).length > 1 ? item.id : ROLE_NAME[item.role]]), userId, key => { userId = key; }, "u:"));
+      }
+      windowElement.replaceChildren(head, bar, renderHistoryBody(user, type));
+      if (focusKey) windowElement.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus();
     }
+    draw();
 
-    windowElement.append(historyHead, body);
     overlay.append(windowElement);
     shadow.append(overlay);
     activeHistory = overlay;
@@ -2582,6 +2877,12 @@ async function runDiagnostics() {
   }
 
   function renderGrid() {
+    grid.classList.toggle("is-network", activeTab === "network");
+    panel.classList.toggle("is-wide", activeTab === "network");
+    if (activeTab === "network") {
+      renderNetwork();
+      return;
+    }
     if (activeTab === "bans") {
       renderBannedServers();
       return;
@@ -2621,22 +2922,29 @@ async function runDiagnostics() {
     diagnosticsTab.classList.toggle("active", activeTab === "diagnostics");
     bannedTab.classList.toggle("active", activeTab === "bans");
 
-    tabs.hidden = !hasBans; // одна вкладка — переключатель не нужен
+    networkTab.classList.toggle("active", activeTab === "network");
+    networkTab.dataset.tone = network ? network.tone : network === undefined ? "load" : "";
+    networkTab.title = network ? network.notes.map(note => note.text).join("\n") : "";
 
     const events = users.reduce((sum, user) => sum + user.errors.length, 0);
     const webrtc = users.reduce((sum, user) => sum + user.webrtcProblems.length, 0);
     const platforms = users.reduce((sum, user) => sum + user.platforms.length, 0);
 
+    const journal = activeTab !== "network";
+    const focused = shadow.activeElement; // перестановка узлов сбрасывает фокус
     summary.replaceChildren(
+      tabs,
+      ...(!journal ? [] : [
       metric(plural(users.length, "участник", "участника", "участников"), users.length),
       ...(events ? [metric(plural(events, "событие", "события", "событий"), events, "", "bad")] : []),
       ...(webrtc ? [metric(`${plural(webrtc, "сбой", "сбоя", "сбоев")} WebRTC`, webrtc,
         "Записей «Зафиксированы проблемы WebRTC» у всех участников", "warn")] : []),
       ...(platforms ? [metric(plural(platforms, "запись о платформе", "записи о платформе", "записей о платформе"), platforms)] : []),
-      search
+      search])
     );
+    if (focused && summary.contains(focused)) focused.focus({ preventScroll: true });
     renderGrid();
-    notice.textContent = "История показывает записи журнала, а не причину изменения состояния устройства.";
+    notice.textContent = journal ? "Данные из таблицы логов на этой странице. Они показывают, что записал журнал, а не причину." : "";
   }
 
   function skeletonCards(count = 2) {
@@ -2654,11 +2962,18 @@ async function runDiagnostics() {
     const cut = (text, max = 220) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
     const state = { on: "включена", off: "выключена" };
     const lines = [`Диагностика WebRTC · ${new Date().toLocaleString("ru-RU")}`];
+    for (const note of network?.notes || []) lines.push(note.text);
 
     for (const user of users) {
       const { mic, micStatus, camera, cameraStatus } = user.devices;
       lines.push("", `${ROLE_NAME[user.role]} · ID ${user.id}`);
       lines.push(`  Итог: ${verdictItems(user).map(item => bare(item.text)).join("; ")}`);
+
+      const person = networkOf(user);
+      if (person) lines.push(`  Связь: ${TS_STATS.columns.map(col => {
+        const cell = person.cells[col.field];
+        return `${col.title} (${col.about}) ${cell ? `${cell.value}${cell.peak ? ` (${cell.peak})` : ""}` : "нет замеров"}`;
+      }).join("; ")}`);
 
       for (const session of user.sessions || []) {
         lines.push(`  Подключение: ${session.browser || "браузер"}${session.os ? ` (${session.os})` : ""} · ${session.start || "?"} → ${session.end || "?"}`);
@@ -2720,28 +3035,45 @@ async function runDiagnostics() {
   }, { signal });
   signal.addEventListener("abort", () => clearTimeout(copyTimer));
 
+  let opened = false;
   async function refresh() {
     refreshButton.disabled = true;
     refreshButton.classList.add("is-loading");
-    notice.textContent = "Считываем журнал…";
+    notice.textContent = "";
+    copyButton.disabled = true;
+    setProgress("Открываю журнал", .02);
     // Пока данных нет вообще — вместо пустоты показываем скелетон карточек
     if (!users.length) grid.replaceChildren(...skeletonCards());
     try {
-      const result = await collect();
+      network = undefined;
+      const networkReady = loadNetwork(opened); // первый раз хватит кэша, «Обновить» перечитывает
+      opened = true;
+      // Загружается своим ходом, журнал его не ждёт
+      const found = await collect(setProgress);
       if (signal.aborted) return;
-      users = result;
+      users = sortUsers(found);
       activeHistory?.remove();
       activeHistory = null;
       render();
-      copyButton.disabled = !users.length;
       subtitle.textContent = `Обновлено в ${new Date().toLocaleTimeString("ru-RU")}`;
       // Анимация появления — только при чтении журнала, не при поиске и сортировке
       grid.classList.add("enter");
       setTimeout(() => grid.classList.remove("enter"), 700);
+
+      await enrich(found, setProgress);
+      if (signal.aborted) return;
+      users = sortUsers(found);
+      if (network) network = await TS_STATS.summary().catch(() => network); // роли уже известны
+      render();
+      setProgress("Готово", 1);
+      progress.classList.add("is-done");
+      await Promise.race([networkReady, wait(5000)]); // отчёт — вместе со связью, если она успела
+      copyButton.disabled = !users.length;
     } catch (error) {
       if (!signal.aborted) {
         notice.textContent = `Не удалось прочитать журнал: ${error.message}`;
         subtitle.textContent = "Не удалось прочитать журнал";
+        progress.classList.add("is-done");
         if (!users.length) renderGrid();
         console.error("Диагностика WebRTC:", error);
       }
@@ -2756,12 +3088,12 @@ async function runDiagnostics() {
   function switchTab(tab) {
     if (tab === "bans" && bannedTab.hidden) return;
     activeTab = tab;
-    diagnosticsTab.classList.toggle("active", tab === "diagnostics");
-    bannedTab.classList.toggle("active", tab === "bans");
-    renderGrid();
+    render();
+    content.scrollTop = 0;
   }
 
   diagnosticsTab.addEventListener("click", () => switchTab("diagnostics"), { signal });
+  networkTab.addEventListener("click", () => switchTab("network"), { signal });
   bannedTab.addEventListener("click", () => switchTab("bans"), { signal });
   refreshButton.addEventListener("click", refresh, { signal });
   closeButton.addEventListener("click", destroy, { signal });

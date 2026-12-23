@@ -155,6 +155,11 @@ function updateErrorBadge(tabId, count) {
     chrome.action.setBadgeText({ text, tabId }, () => void chrome.runtime.lastError);
 }
 
+/* Непросмотренные ошибки сайта: повторы считаются, запросы самого TSM — нет */
+function unseenErrors(list) {
+    return list.reduce((sum, e) => sum + (e.own ? 0 : Math.max(0, (e.count || 1) - (e.seen || 0))), 0);
+}
+
 /* Токены и ключи не должны попадать в журнал, консоль и скопированный отчёт */
 const SECRET_PARAM_RE = /([?&#;](?:[^=&#;]*(?:token|secret|passw|signature|jwt|session|auth(?!or))[^=&#;]*|code|key|api_?key|sig)=)[^&#;]*/gi;
 function maskSecrets(url) {
@@ -164,7 +169,7 @@ function maskSecrets(url) {
 }
 
 /* Запись идёт через очередь на вкладку: параллельные чтение-запись иначе теряли бы ошибки */
-function recordRequestError(tabId, details) {
+function recordRequestError(tabId, details, own = false) {
     const entry = {
         status: details.statusCode || 0,
         error: details.error || "",
@@ -173,13 +178,15 @@ function recordRequestError(tabId, details) {
         type: details.type || "",
         ip: details.ip || "",
         fromCache: Boolean(details.fromCache),
+        own,
+        seen: 0,
         first: details.timeStamp ? Math.round(details.timeStamp) : Date.now(),
         last: Date.now(),
         count: 1
     };
     const run = async () => {
         const list = (await sessionGet(errorLogKey(tabId))) || [];
-        const same = list.findIndex((e) => e.method === entry.method && e.url === entry.url && e.status === entry.status && e.error === entry.error);
+        const same = list.findIndex((e) => e.method === entry.method && e.url === entry.url && e.status === entry.status && e.error === entry.error && Boolean(e.own) === own);
         let merged = entry;
         if (same >= 0) {
             merged = { ...list[same], last: entry.last, count: (list[same].count || 1) + 1, ip: entry.ip || list[same].ip };
@@ -189,7 +196,7 @@ function recordRequestError(tabId, details) {
             if (list.length > ERROR_LOG_LIMIT) list.splice(0, list.length - ERROR_LOG_LIMIT);
         }
         await sessionSet(errorLogKey(tabId), list);
-        updateErrorBadge(tabId, list.length);
+        updateErrorBadge(tabId, unseenErrors(list));
         return merged;
     };
     const next = (errorLogQueues.get(tabId) || Promise.resolve()).then(run, run);
@@ -197,11 +204,21 @@ function recordRequestError(tabId, details) {
     return next;
 }
 
-function handleRequestError(rawDetails) {
+/* Вкладка знает, какие запросы отправил сам TSM. Если она не отвечает (идёт переход), считаем запрос чужим */
+async function isOwnRequest(details) {
+    const answer = await Promise.race([
+        sendMessageToTab(details.tabId, { action: "isOwnRequest", method: details.method, url: details.url }),
+        new Promise((resolve) => setTimeout(resolve, 1000, null))
+    ]);
+    return Boolean(answer?.own);
+}
+
+async function handleRequestError(rawDetails) {
     const details = { ...rawDetails, url: maskSecrets(rawDetails.url) };
     /* FIX: раньше лог уходил в активную вкладку, а не в ту, где упал запрос */
     if (details.tabId < 0) return;
-    recordRequestError(details.tabId, details)
+    const own = await isOwnRequest(rawDetails);
+    recordRequestError(details.tabId, details, own)
         .then((entry) => sendMessageToTab(details.tabId, { message: "logRequest", details, entry }))
         .catch((err) => console.warn("[TSM] Не удалось записать ошибку запроса:", err));
 }
@@ -596,8 +613,25 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         const tabId = sender.tab.id;
         (errorLogQueues.get(tabId) || Promise.resolve())
             .then(() => sessionGet(errorLogKey(tabId)))
-            .then((list) => sendResponse({ list: list || [] }));
+            .then((list) => {
+                /* После перехода браузер сам гасит число на иконке — возвращаем */
+                updateErrorBadge(tabId, unseenErrors(list || []));
+                sendResponse({ list: list || [] });
+            });
         return true;
+    }
+
+    if (request.action === "tsmMarkErrorsSeen") {
+        const tabId = sender.tab.id;
+        const run = async () => {
+            const list = (await sessionGet(errorLogKey(tabId))) || [];
+            list.forEach((e) => { e.seen = e.count || 1; });
+            await sessionSet(errorLogKey(tabId), list);
+            updateErrorBadge(tabId, 0);
+        };
+        const next = (errorLogQueues.get(tabId) || Promise.resolve()).then(run, run);
+        errorLogQueues.set(tabId, next.catch(() => {}));
+        return false;
     }
 
     if (request.action === "tsmClearErrorLog") {

@@ -1,12 +1,12 @@
 /**
- * GrList.js — «Состав группы»: по ID группы показывает учеников (ID, услуга, имя)
- * и преподавателя. Клик по ID открывает карточку в CRM, правый клик — копирует ID.
+ * GrList.js — «Состав группы»: по ID группы показывает преподавателя
+ * и учеников (ID, услуга, имя). Клик по ID открывает карточку в CRM, правый клик — копирует ID.
  * Окно открывается кнопкой «Список гр.» из «Ссылок и инструментов» (Link.js).
  */
 
 /** Показать/скрыть окно (вызывается из Link.js — имя менять нельзя). */
 function getGrListDataButtonPress() {
-    crmToggleWindow('AF_GrList');
+    if (crmToggleWindow('AF_GrList')) document.getElementById('idgrouptolist').focus();
 }
 
 (function () {
@@ -35,9 +35,7 @@ function getGrListDataButtonPress() {
     loadBtn.addEventListener('click', loadGroup);
 
     document.getElementById('hideList').addEventListener('click', () => {
-        crmHideWindow(document.getElementById('AF_GrList'));
-        output.innerHTML = '';
-        input.value = '';
+        crmHideWindow(document.getElementById('AF_GrList')); // список остаётся до нового поиска
     });
 
     /** Строка участника: номер, ID (ссылка), услуга, имя. */
@@ -58,9 +56,25 @@ function getGrListDataButtonPress() {
         if (!link) return;
         e.preventDefault();
         if (await crmCopy(link.dataset.open)) crmToast(`ID ${link.dataset.open} скопирован`, 'success', { duration: 1800 });
+        else crmToast('Не удалось скопировать ID', 'error');
+    });
+
+    let shown = { students: [], ids: [] }; // ID учеников и всех участников на экране, без повторов
+
+    output.addEventListener('click', async (e) => {
+        if (e.target.closest('[data-retry]')) { fillNames(requestSeq); return; }
+        if (!e.target.closest('[data-copy-students]')) return;
+        if (await crmCopy(shown.students.join(','))) crmToast(`Скопировано ID учеников: ${shown.students.length}`, 'success', { duration: 2000 });
+        else crmToast('Не удалось скопировать ID', 'error');
     });
 
     let requestSeq = 0;
+
+    function errorText(e) {
+        if (e.status === 404) return 'Группа с таким ID не найдена.';
+        if (e.status === 401 || e.status === 403 || /не JSON/.test(e.message)) return 'Войдите в LGS (learning-groups-storage.skyeng.ru) и повторите.';
+        return `Не удалось загрузить группу: ${e.message}. Повторите попытку.`;
+    }
 
     async function loadGroup() {
         const groupId = input.value.trim();
@@ -90,50 +104,72 @@ function getGrListDataButtonPress() {
                 return;
             }
 
+            const unique = (list) => [...new Set(list.map((p) => String(p.userId)))];
+            shown = { students: unique(students), ids: unique([...teachers, ...students]) };
+            const groupUrl = `https://learning-groups-storage.skyeng.ru/group/${encodeURIComponent(groupId)}?cp=(section:participants)`;
+
             output.innerHTML =
-                `<div class="crm-hint" style="margin-bottom:6px">Учеников: ${students.length}</div>` +
+                `<div class="crm-row" style="margin-bottom:8px">
+                    <span class="crm-hint">Группа ${crmEsc(groupId)} · учеников: ${shown.students.length}</span>
+                    <span class="crm-grow"></span>
+                    <a class="crm-link" href="${crmEsc(groupUrl)}" target="_blank" rel="noopener">Открыть в LGS</a>
+                    ${shown.students.length ? `<button type="button" class="crm-btn crm-btn-sm" data-copy-students title="Через запятую — можно вставить в «Тестовый урок»">${crmIcon('copy', 14)} ID учеников</button>` : ''}
+                </div>
+                <div class="crm-hint is-error crm-hidden" id="grlistnames" style="margin-bottom:8px">Имена не загрузились. <button type="button" class="crm-btn crm-btn-sm" data-retry>Повторить</button></div>` +
                 '<div class="crm-table-wrap" style="max-height:480px">' +
-                students.map((s, i) => rowHtml(i + 1, s.userId, s.educationServiceId, '')).join('') +
                 teachers.map((t) => rowHtml('П', t.userId, '', 'преподаватель')).join('') +
+                students.map((s, i) => rowHtml(i + 1, s.userId, s.educationServiceId, '')).join('') +
                 '</div>';
 
-            await fillNames([...students, ...teachers].map((p) => p.userId), seq);
+            await fillNames(seq);
         } catch (e) {
             if (seq !== requestSeq) return;
-            output.innerHTML = `<div class="crm-empty is-error">Не удалось загрузить группу: ${crmEsc(e.message)}. Проверьте ID и вход в LGS.</div>`;
+            output.innerHTML = `<div class="crm-empty is-error">${crmEsc(errorText(e))}</div>`;
         } finally {
             if (seq === requestSeq) crmSetBusy(loadBtn, false);
         }
     }
 
-    /** Подставляет имена. Сопоставляем по ID, а если сервис его не вернул — по порядку. */
-    async function fillNames(ids, seq) {
-        if (!ids.length) return;
+    function setName(id, text, known) {
+        output.querySelectorAll(`.gr-row[data-user="${CSS.escape(id)}"] .gr-name`).forEach((el) => {
+            el.textContent = text;
+            el.title = known ? text : '';
+            el.classList.toggle('is-muted', !known);
+            el.style.opacity = known ? '' : '.6';
+        });
+    }
+
+    /**
+     * Подставляет имена по ID. Если сервис вернул их без ID, сопоставляем по порядку, но только когда
+     * имён ровно столько, сколько мы спросили: иначе имя досталось бы чужому ID.
+     */
+    async function fillNames(seq) {
+        const { ids } = shown;
+        const failed = document.getElementById('grlistnames');
+        failed.classList.add('crm-hidden');
+        ids.forEach((id) => setName(id, 'загрузка…', false));
         try {
             const res = await crmRequestJson('https://learning-groups-storage-api.skyeng.ru/api/v1/userInfo/findByIds', {
                 method: 'POST',
                 headers: { accept: 'application/json, text/plain, */*', 'content-type': 'application/json; charset=UTF-8' },
-                body: JSON.stringify({ ids }),
+                body: JSON.stringify({ ids: ids.map(Number) }),
                 credentials: 'include'
             });
             if (seq !== requestSeq) return;
 
-            const list = (res && res.data) || [];
-            const rows = output.querySelectorAll('.gr-row');
+            const list = Array.isArray(res && res.data) ? res.data : [];
+            const names = new Map();
             list.forEach((info, i) => {
                 const name = info && info.name ? `${info.name.first || ''} ${info.name.last || ''}`.trim() : '';
-                const id = info && (info.id ?? info.userId);
-                const row = id !== undefined
-                    ? output.querySelector(`.gr-row[data-user="${CSS.escape(String(id))}"]`)
-                    : rows[i];
-                if (row && name) {
-                    const nameEl = row.querySelector('.gr-name');
-                    nameEl.textContent = name;
-                    nameEl.title = name;
-                }
+                const id = (info && (info.id ?? info.userId)) ?? (list.length === ids.length ? ids[i] : null);
+                if (name && id !== null) names.set(String(id), name);
             });
+            ids.forEach((id) => setName(id, names.get(id) || 'имя не определено', names.has(id)));
         } catch (e) {
+            if (seq !== requestSeq) return;
             console.warn('[GrList] имена не загружены:', e.message);
+            ids.forEach((id) => setName(id, '', false));
+            failed.classList.remove('crm-hidden');
         }
     }
 })();

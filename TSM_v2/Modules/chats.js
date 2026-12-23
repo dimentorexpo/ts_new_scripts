@@ -112,8 +112,15 @@ function checkChatResponseError(text) {
 }
 
 async function manageChat(action, button) {
-    const firstUserId = tsmById("userid1").value.replace(/\D/g, "");
-    const secondUserId = tsmById("userid2").value.replace(/\D/g, "");
+    const first = parseSingleId(tsmById("userid1").value);
+    const second = parseSingleId(tsmById("userid2").value);
+    const firstUserId = first.id;
+    const secondUserId = second.id;
+
+    if (first.several || second.several) {
+        showChatStatus(`В поле «${first.several ? "ID преподавателя" : "ID второго участника"}» несколько ID или лишние цифры — оставьте один ID`, "error");
+        return;
+    }
 
     if (!firstUserId || !secondUserId) {
         showChatStatus("Укажите оба ID — только цифры", "error");

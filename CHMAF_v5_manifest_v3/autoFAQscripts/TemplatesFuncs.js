@@ -60,11 +60,15 @@ function tplWarnOnce(key, message, data) {
     else tplWarn(message, data);
 }
 
-/** Запускает async-отправку с единым логом ошибки (иначе unhandled rejection молчит). */
+/**
+ * Запускает async-отправку с единым логом ошибки (иначе unhandled rejection молчит).
+ * Возвращает true, если шаблон отправлен или вставлен в поле ответа.
+ */
 function tplRun(promise, label) {
-    Promise.resolve(promise).catch((error) => {
+    return Promise.resolve(promise).then((done) => done === true, (error) => {
         tplErr(`${label}: исключение`, { error: error?.message || error, stack: error?.stack });
         if (!error?.toasted) tplFail(`⚠️ ${label}: ошибка отправки — подробности в консоли (ChMAF:Tpl)`);
+        return false;
     });
 }
 
@@ -440,15 +444,73 @@ function requestsRed(taketaskElement) {
     }
 }
 
-/** Ставит теги чата (строкой «тег1,тег2»). chatId — чат, для которого нажали шаблон. */
-function newTags(tagName, chatId = getChatId()) {
+/** Теги из payload чата: сервер отдаёт список, JSON-строку или строку через запятую. */
+function parseChatTags(payload) {
+    const raw = payload?.tags?.value;
+    if (Array.isArray(raw)) return raw.map(String);
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map(String);
+    } catch { /* обычный список через запятую */ }
+    return raw.split(',');
+}
+
+/** Теги, которые уже стоят в чате. null — узнать не удалось. */
+async function currentChatTags(chatId) {
+    try {
+        return parseChatTags((await doOperationsWithConversations(chatId))?.payload);
+    } catch (error) {
+        tplWarn('currentChatTags: не удалось прочитать теги чата', { chatId, error: error?.message || error });
+        return null;
+    }
+}
+
+// Сервер хранит теги одним списком: читаем и пишем строго по очереди, иначе два быстрых нажатия затрут друг друга
+let tagsTail = Promise.resolve();
+function inTagOrder(job) {
+    tagsTail = tagsTail.then(job, job);
+    return tagsTail;
+}
+
+/** Добавляет или снимает теги, остальные теги чата остаются. Значения из таблицы не меняем: у части есть пробел в конце. */
+function changeChatTags(chatId, { add = [], remove = [] }) {
+    return inTagOrder(async () => {
+        const before = await currentChatTags(chatId);
+        if (!before) { // не знаем, что стоит, — не рискуем стереть
+            window.showCustomAlert?.('Теги не изменены: не удалось прочитать теги чата', 'error');
+            return false;
+        }
+        const off = new Set(remove.map((tag) => tag.trim()));
+        const all = new Map(before.filter((tag) => tag.trim() && !off.has(tag.trim())).map((tag) => [tag.trim(), tag]));
+        for (const tag of add) if (!all.has(tag.trim())) all.set(tag.trim(), tag);
+
+        const ok = await setChatPayload(chatId, [{ name: 'tags', value: [...all.values()] }], 'Теги не изменены');
+        if (ok) quickTagsSet.set(chatId, new Set(all.keys()));
+        return ok;
+    });
+}
+
+/**
+ * Добавляет теги шаблона (строкой «тег1,тег2») к тем, что уже стоят в чате:
+ * сервер хранит список целиком, поэтому отправляем старые и новые вместе.
+ */
+async function newTags(tagName, chatId = getChatId()) {
     const tags = String(tagName).split(',').map((t) => t.trim()).filter(Boolean);
     if (!chatId || !tags.length) {
         tplLog('newTags: нет чата или тегов', { chatId, tagName });
-        return Promise.resolve(false);
+        return false;
     }
-    return setChatPayload(chatId, [{ name: 'tags', value: tags }], 'Теги не поставлены').then((ok) => {
-        if (ok) quickTagsSet.set(chatId, new Set(tags)); // новые теги заменяют прежние
+    return inTagOrder(async () => {
+        // Список с сервера не пришёл — опираемся хотя бы на то, что поставило расширение
+        const before = (await currentChatTags(chatId)) ?? [...(quickTagsSet.get(chatId) || [])];
+        const all = before.filter((tag) => tag.trim());
+        const known = new Set(all.map((tag) => tag.trim()));
+        for (const tag of tags) if (!known.has(tag)) all.push(tag);
+        if (tags.every((tag) => known.has(tag))) return true; // всё уже стоит
+
+        const ok = await setChatPayload(chatId, [{ name: 'tags', value: all }], 'Теги не поставлены');
+        if (ok) quickTagsSet.set(chatId, new Set(all.map((tag) => tag.trim())));
         return ok;
     });
 }
@@ -1019,6 +1081,9 @@ function pickGreetingName(raw) {
  * поэтому адресат, имя и контакты берутся отсюда, а не с экрана после ожидания.
  */
 function makeSendContext() {
+    // Телефон и почта должны быть от чата, открытого сейчас: сами поля обновляются раз в секунду
+    window.afSyncDraft?.();
+    if (typeof updateContactPlaceholders === 'function') updateContactPlaceholders();
     const field = (id) => {
         const el = document.getElementById(id);
         return el ? (el.value || el.placeholder) : null;
@@ -1054,7 +1119,7 @@ function transfPageButtons(textFromTable, ctx = makeSendContext()) {
 
         const phonePattern = /^(\+?[0-9]{7,20})$/;
         if (!phonePattern.test(phone) || phone === 'Телефон') {
-            setInputMessage('Введите номер телефона');
+            templateStopped('Шаблон не отправлен: введите номер телефона', 'phone_tr');
             return;
         }
 
@@ -1070,7 +1135,7 @@ function transfPageButtons(textFromTable, ctx = makeSendContext()) {
 
         const emailPattern = /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,6}$/;
         if (!emailPattern.test(email) || email === 'Почта') {
-            setInputMessage('Введите почту');
+            templateStopped('Шаблон не отправлен: введите почту', 'email_tr');
             return;
         }
 
@@ -1098,13 +1163,10 @@ function transfPageButtons(textFromTable, ctx = makeSendContext()) {
 // Отправка сообщений и работа с таблицей шаблонов
 // ============================================================
 
-function setInputMessage(message) {
-    const inp = document.getElementById('inp');
-    if (!inp) {
-        tplWarnOnce('noInp', 'setInputMessage: поле #inp не найдено — панель шаблонов (AF_helper) не построена');
-        return;
-    }
-    inp.value = message;
+/** Почему шаблон не ушёл: уведомление, а не текст в поле ответа, иначе его можно отправить клиенту. */
+function templateStopped(message, fieldId = '') {
+    window.showCustomAlert?.(message, 'warning');
+    if (fieldId) document.getElementById(fieldId)?.focus();
 }
 
 /** Приветствие с учётом языка интерфейса и языка имени пользователя. */
@@ -1136,10 +1198,24 @@ const SMARTROOM_TEMPLATE_NAMES = [
     '🖼📱Нет изобр ДЗ в МП'
 ];
 
+/** Второе нажатие на тот же шаблон в том же чате пропускаем, пока не ушло первое (и ещё секунду от нажатия). */
+const templatesInFlight = new Set();
+async function onceAtATime(name, chatId, send) {
+    const key = `${chatId || ''}|${name}`;
+    if (templatesInFlight.has(key)) return false;
+    templatesInFlight.add(key);
+    const startedAt = Date.now();
+    try {
+        return await send();
+    } finally {
+        setTimeout(() => templatesInFlight.delete(key), Math.max(0, 1000 - (Date.now() - startedAt)));
+    }
+}
+
 async function buttonsFromDoc(butName) {
     tplLog('buttonsFromDoc:', JSON.stringify(butName), { currentUserType });
     try {
-        await buttonsFromDocInner(butName);
+        await onceAtATime(butName, getChatId(), () => buttonsFromDocInner(butName));
     } catch (error) {
         tplErr('buttonsFromDoc: исключение', { butName, error: error?.message || error, stack: error?.stack });
         tplFail('⚠️ Ошибка при отправке шаблона — подробности в консоли (ChMAF:Tpl)');
@@ -1156,8 +1232,7 @@ async function buttonsFromDocInner(butName) {
     }
 
     if (butName === 'Привет') {
-        tplRun(sendAnswerTemplate2(buildGreeting(), 0, makeSendContext()), 'Привет');
-        return;
+        return tplRun(sendAnswerTemplate2(buildGreeting(), 0, makeSendContext()), 'Привет');
     }
 
     // Шаблоны Smartroom открывают своё окно настроек
@@ -1166,7 +1241,7 @@ async function buttonsFromDocInner(butName) {
         document.getElementById('smartroomform')?.click();
     }
 
-    msgFromTable(butName);
+    return msgFromTable(butName);
 }
 
 async function addJiraURL(URLvalue, chatId = getChatId()) {
@@ -1206,7 +1281,7 @@ async function servFromDoc(eventOrName) {
 
         // Остальная логика функции без изменений
         const ctx = makeSendContext();
-        msgFromTable(btnName, ctx);
+        if (!(await onceAtATime(btnName, ctx.chatId, () => msgFromTable(btnName, ctx)))) return;
 
         const linkInput = document.getElementById('avariyalink');
         if (linkInput && linkInput.value.trim() !== '') {
@@ -1286,20 +1361,20 @@ function msgFromTable(btnName, ctx = makeSendContext()) {
         tplWarnOnce('emptyTable',
             'msgFromTable: таблица шаблонов пуста — кнопки нажимаются вхолостую. Проверь загрузку (getText) и scriptAdr.',
             { scriptAdr: typeof scriptAdr !== 'undefined' ? scriptAdr : '?' });
-        return;
+        return Promise.resolve(false);
     }
 
     let matched = false;
+    let row = null;
+    let task = true; // строка без шаблона, только с темой и тегами, тоже считается сработавшей
     for (let l = 0; l < table.length; l++) {
         if (btnName !== table[l][0]) continue;
 
         matched = true;
-        const row = table[l];
+        row = table[l];
         const ruKind = String(row[1] ?? '');
         const enKind = String(row[5] ?? '');
         tplLog('msgFromTable: совпадение', { btnName, row: l, ruKind, enKind });
-
-        applyRowThemeAndTags(row, ctx.chatId);
 
         const langBtn = document.getElementById('languageAF');
         const isRussian = langBtn ? langBtn.innerHTML === 'Русский' : true;
@@ -1307,27 +1382,29 @@ function msgFromTable(btnName, ctx = makeSendContext()) {
 
         if (isRussian) {
             if (ruKind === 'Быстрый шаблон') {
-                tplRun(sendAnswerTemplate2(row[2], 0, ctx), `Быстрый шаблон «${btnName}»`);
+                task = tplRun(sendAnswerTemplate2(row[2], 0, ctx), `Быстрый шаблон «${btnName}»`);
             } else if (ruKind === 'Текст') {
-                tplRun(sendAnswer(transfPageButtons(row[2], ctx), 1, ctx), `Текст «${btnName}»`);
+                task = tplRun(sendAnswer(transfPageButtons(row[2], ctx), 1, ctx), `Текст «${btnName}»`);
             } else if (ruKind === 'Шаблон') {
-                tplRun(sendAnswerTemplate(row[2], row[3], 0, '', 0, ctx), `Шаблон «${btnName}»`);
+                task = tplRun(sendAnswerTemplate(row[2], row[3], 0, '', 0, ctx), `Шаблон «${btnName}»`);
             } else if (ruKind.indexOf('Рандом') !== -1) {
                 // Формат типа: "РандомN" — N вариантов в колонках 2..2+N
                 const variantsCount = Number(ruKind[7]);
                 if (!Number.isInteger(variantsCount) || variantsCount < 1) {
                     tplErr(`msgFromTable: не удалось разобрать «${ruKind}» (нужен формат РандомN) для «${btnName}»`);
-                    setInputMessage('Шаблон  указан не верно, повторите попытку еще раз!');
+                    task = false;
+                    templateStopped(`Шаблон «${btnName}» заполнен в таблице с ошибкой, поэтому не отправлен`);
                 } else {
                     const variantIndex = Math.floor(Math.random() * variantsCount);
                     const cell = String(row[2 + variantIndex] ?? '');
                     const [kind, value] = cell.split('$');
 
-                    if (kind === 'Текст') tplRun(sendAnswer(transfPageButtons(value, ctx), 1, ctx), `Рандом «${btnName}»`);
-                    else if (kind === 'Шаблон') tplRun(sendAnswerTemplate(value, value, 0, '', 0, ctx), `Рандом «${btnName}»`);
+                    if (kind === 'Текст') task = tplRun(sendAnswer(transfPageButtons(value, ctx), 1, ctx), `Рандом «${btnName}»`);
+                    else if (kind === 'Шаблон') task = tplRun(sendAnswerTemplate(value, value, 0, '', 0, ctx), `Рандом «${btnName}»`);
                     else {
                         tplErr(`msgFromTable: пустой/неверный вариант ${2 + variantIndex} в «${ruKind}» для «${btnName}»:`, JSON.stringify(cell));
-                        setInputMessage('Шаблон  указан не верно, повторите попытку еще раз!');
+                        task = false;
+                        templateStopped(`Шаблон «${btnName}» заполнен в таблице с ошибкой, поэтому не отправлен`);
                     }
                 }
             } else {
@@ -1342,33 +1419,37 @@ function msgFromTable(btnName, ctx = makeSendContext()) {
             const enCount = Number(ruKind[9]);
 
             if (!(enCount > 0)) {
-                setInputMessage('Нет английского варианта шаблонов');
+                task = false;
+                templateStopped(`У шаблона «${btnName}» нет английского варианта`);
             } else if (ruCount + parseInt(enCount, 10) > 6) {
-                setInputMessage('Шаблон  указан не верно, повторите попытку еще раз!');
+                task = false;
+                templateStopped(`Шаблон «${btnName}» заполнен в таблице с ошибкой, поэтому не отправлен`);
             } else {
                 const variantIndex = Math.floor(Math.random() * enCount);
                 const cell = String(row[2 + ruCount + variantIndex] ?? '');
                 const [kind, value] = cell.split('$');
 
-                if (kind === 'Текст') tplRun(sendAnswer(transfPageButtons(value, ctx), 1, ctx), `Рандом EN «${btnName}»`);
-                else if (kind === 'Шаблон') tplRun(sendAnswerTemplate(value, value, 0, '', 0, ctx), `Рандом EN «${btnName}»`);
+                if (kind === 'Текст') task = tplRun(sendAnswer(transfPageButtons(value, ctx), 1, ctx), `Рандом EN «${btnName}»`);
+                else if (kind === 'Шаблон') task = tplRun(sendAnswerTemplate(value, value, 0, '', 0, ctx), `Рандом EN «${btnName}»`);
                 else {
                     tplErr(`msgFromTable: пустой/неверный EN-вариант в «${ruKind}» для «${btnName}»:`, JSON.stringify(cell));
-                    setInputMessage('Шаблон  указан не верно, повторите попытку еще раз!');
+                    task = false;
+                    templateStopped(`Шаблон «${btnName}» заполнен в таблице с ошибкой, поэтому не отправлен`);
                 }
             }
             break;
         } else if (isEmptyCell(row[4])) {
             tplLog('msgFromTable: нет английского варианта у', btnName);
-            setInputMessage('Нет английского варианта шаблона');
+            task = false;
+            templateStopped(`У шаблона «${btnName}» нет английского варианта`);
             break;
         } else {
             if (enKind === 'Быстрый шаблон') {
-                tplRun(sendAnswerTemplate2(row[6], 0, ctx), `Быстрый шаблон EN «${btnName}»`);
+                task = tplRun(sendAnswerTemplate2(row[6], 0, ctx), `Быстрый шаблон EN «${btnName}»`);
             } else if (enKind === 'Текст') {
-                tplRun(sendAnswer(transfPageButtons(row[6], ctx), 1, ctx), `Текст EN «${btnName}»`);
+                task = tplRun(sendAnswer(transfPageButtons(row[6], ctx), 1, ctx), `Текст EN «${btnName}»`);
             } else if (enKind === 'Шаблон') {
-                tplRun(sendAnswerTemplate(row[6], row[7], 0, '', 0, ctx), `Шаблон EN «${btnName}»`);
+                task = tplRun(sendAnswerTemplate(row[6], row[7], 0, '', 0, ctx), `Шаблон EN «${btnName}»`);
             } else {
                 tplWarn(`msgFromTable: неизвестный тип шаблона (EN) у «${btnName}»: «${enKind}»`);
             }
@@ -1379,6 +1460,12 @@ function msgFromTable(btnName, ctx = makeSendContext()) {
     if (!matched) {
         tplWarn(`msgFromTable: кнопка «${btnName}» не найдена в таблице (${table.length} строк). Возможно, устаревшая таблица — нажми 🔄.`, { scriptAdr: typeof scriptAdr !== 'undefined' ? scriptAdr : '?' });
     }
+
+    // Тема и теги — только после того, как шаблон действительно ушёл или вставлен в поле
+    return Promise.resolve(task).then((done) => {
+        if (done && row) applyRowThemeAndTags(row, ctx.chatId);
+        return Boolean(done && row);
+    });
 }
 
 // ============================================================
@@ -1483,22 +1570,26 @@ async function loadTemplates(template, word) {
             body: JSON.stringify({ query: word, answersLimit: 10, autoFaqServiceIds: serviceIds })
         });
         if (!response.ok) {
+            tplFail(`Шаблон «${template}» не загружен: AutoFAQ ответил ошибкой ${response.status}`);
             tplErr(`loadTemplates: HTTP ${response.status} при поиске «${template}» (query: ${JSON.stringify(word)})`);
             return null;
         }
         result = await response.json();
     } catch (error) {
+        tplFail(`Шаблон «${template}» не загружен: нет связи с AutoFAQ`);
         tplErr('loadTemplates: ошибка сети/парсинга', { template, word, error: error?.message || error });
         return null;
     }
 
     if (!Array.isArray(result)) {
+        tplFail(`Шаблон «${template}» не загружен: AutoFAQ вернул неожиданный ответ`);
         tplErr('loadTemplates: ответ AutoFAQ не массив', { template, sample: JSON.stringify(result)?.slice(0, 200) });
         return null;
     }
 
     const match = result.find((item) => item.title === template);
     if (!match) {
+        tplFail(`Шаблон «${template}» не найден в AutoFAQ. Возможно, его переименовали или удалили`);
         tplWarnOnce('tplNotFound:' + template,
             `loadTemplates: «${template}» не найден среди ${result.length} ответов AutoFAQ (query: ${JSON.stringify(word)}, via: ${via})`,
             result.slice(0, 5).map((i) => i.title));
@@ -1525,9 +1616,13 @@ async function loadTemplates(template, word) {
 // Отправка ответов (multipart/form-data c JSON-payload)
 // ============================================================
 
+/** Ссылки и оформление остаются разметкой, а «<Settings>» или «5 < 6» уходит клиенту обычным текстом. */
+const ANSWER_TAG = /<(?!\/?(?:a|b|strong|i|em|u|s|br|p|div|span|ul|ol|li|h[1-6]|img|blockquote|code|pre|font|sub|sup|hr)(?=[\s>/]))/gi;
+const escapeUnknownTags = (text) => String(text).replace(ANSWER_TAG, '&lt;');
+
 /** Текст → HTML-абзацы (<p>…</p>), пустые строки → <p><br></p>. */
 function toParagraphHtml(text) {
-    return text
+    return escapeUnknownTags(text)
         .split('\n')
         .map((el) => `<p>${el}</p>`)
         .join('\n')
@@ -1599,7 +1694,7 @@ async function sendAnswerTemplate2(word, flag = 0, ctx = makeSendContext()) {
         if (!setInpValue(tmpTxt)) return;
         template_flag = 1;
         template_flag2 = 1;
-        return;
+        return true;
     }
 
     const values = await getInfo(0, ctx.chatId);
@@ -1612,6 +1707,7 @@ async function sendAnswerTemplate2(word, flag = 0, ctx = makeSendContext()) {
 
     resetFlags();
     flagggg = 0;
+    return true;
 }
 
 /** Шаблон AutoFAQ с метаданными (documentId, accuracy и т.д.). */
@@ -1635,11 +1731,12 @@ async function sendAnswerTemplate(template, word, flag = 0, newText = '', flag2 
 
     if (isEditMode() && flag2 === 0) {
         if (chatSwitchedSince(ctx)) return;
-        setInpValue(String(textAfterSubstitution ?? '').replace(/\\n/g, '\n'));
+        if (textAfterSubstitution == null) return; // не хватает телефона или почты — уже сообщили
+        setInpValue(String(textAfterSubstitution).replace(/\\n/g, '\n'));
         template_text = template;
         word_text = word;
         template_flag = 1;
-        return;
+        return true;
     }
 
     if (!textAfterSubstitution) {
@@ -1667,6 +1764,7 @@ async function sendAnswerTemplate(template, word, flag = 0, newText = '', flag2 
     });
 
     resetFlags();
+    return true;
 }
 
 // ============================================================
@@ -1707,7 +1805,7 @@ async function sendAnswer(txt, flag = 1, ctx = makeSendContext()) {
     if (isEditMode() && flag) {
         resetFlags();
         setInpValue(txt);
-        return;
+        return true;
     }
 
     await sendAnswersRequest({
@@ -1717,6 +1815,7 @@ async function sendAnswer(txt, flag = 1, ctx = makeSendContext()) {
     });
 
     resetFlags();
+    return true;
 }
 
 // ============================================================
@@ -1724,8 +1823,7 @@ async function sendAnswer(txt, flag = 1, ctx = makeSendContext()) {
 // ============================================================
 window.addEventListener('callNewTaggg', async (event) => {
     const chatId = getChatId();
-    const { tagName } = event.detail;
-    if (await newTaggg(tagName)) quickTagsSet.set(chatId, new Set([tagName.trim()])); // тег заменяет прежние
+    if (chatId) await changeChatTags(chatId, { add: [event.detail.tagName] });
 });
 window.addEventListener('CallNewComment', (event) => sendCommentQuiet(event.detail.comment));
 

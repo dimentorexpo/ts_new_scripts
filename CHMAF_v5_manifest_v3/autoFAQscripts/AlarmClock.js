@@ -3,7 +3,9 @@
 // ------------------------------------------------------------
 // localStorage:
 //   chronostamp / chronostamp1 + alc_ls_h1..2, alc_ls_m1..2 — время статуса «Занят»
-//   alc_reminders — [{ id, text, at, created, chatId?, chatName? }]
+//   alc_daily — '1': статус «Занят» повторяется каждый день
+//   alc_reminders — [{ id, text, at, created, chatId?, chatName?, shown? }]
+//     shown — напоминание сработало и висит на экране всех вкладок, пока его не закроют
 // ============================================================
 (function () {
     'use strict';
@@ -17,6 +19,7 @@
         { id: 2, inputId: 'alc_busy2', key: 'chronostamp1', lsHourKey: 'alc_ls_h2', lsMinKey: 'alc_ls_m2' }
     ];
     const REM_KEY = 'alc_reminders';
+    const DAILY_KEY = 'alc_daily';
     const MISSED_GRACE_MS = 5 * 60 * 1000;      // будильник «Занят»: сработать, если опоздали ≤5 мин
     const REM_MISSED_GRACE_MS = 24 * 60 * 60 * 1000; // пропущенное напоминание покажем и на следующий день
     const CLAIM_TTL_MS = 60 * 1000;             // TTL захвата действия вкладкой (образец — AutoRespond.js)
@@ -100,11 +103,28 @@
     // ═══════════════════════════════════════════════════════════════════
 
     // Результат показывает setStatusByOperator (content.js): «Статус: Занят» или причина, почему он не встал
-    const setOperatorBusy = () => setStatusByOperator('Busy', { prefix: 'По будильнику. ' })
-        .catch(err => {
+    const setOperatorBusy = () => {
+        if (readHeaderStatus() === 'Offline') { // смена закончилась: «Занят» вернул бы оператора в линию
+            safeShowAlert('Автостатус «Занят» пропущен: вы офлайн', 'info');
+            return;
+        }
+        setStatusByOperator('Busy', { prefix: 'По будильнику. ' }).catch(err => {
             console.warn('Status update failed:', err);
-            safeShowAlert('Будильник сработал, но статус «Занят» не установлен — поставьте вручную');
+            safeShowAlert('Будильник сработал, но статус «Занят» не установлен — поставьте вручную', 'error');
         });
+    };
+
+    const isDaily = () => localStorage.getItem(DAILY_KEY) === '1';
+    /** Сработал или пропущен: ежедневный переносим на ближайший такой же час, разовый убираем. */
+    const finishAlarm = (cfg) => {
+        const stamp = Number(localStorage.getItem(cfg.key));
+        clearAlarmTimer(cfg);
+        if (!stamp || !isDaily()) { clearAlarmStorage(cfg); return; }
+        const next = new Date(stamp);
+        do next.setDate(next.getDate() + 1); while (next.getTime() <= Date.now());
+        localStorage.setItem(cfg.key, next.getTime());
+        timeouts[cfg.id] = setTimeout(() => triggerAlarm(cfg), next.getTime() - Date.now());
+    };
 
     const clearAlarmStorage = (cfg) => {
         localStorage.removeItem(cfg.key);
@@ -155,8 +175,7 @@
             return;
         }
         setOperatorBusy();
-        clearAlarmStorage(cfg);
-        clearAlarmTimer(cfg);
+        finishAlarm(cfg);
         releaseClaim(claimKey);
         restoreInputs(cfg);
         refreshGlobalReminderIcon();
@@ -176,7 +195,7 @@
         clearAlarmTimer(cfg);
         timeouts[cfg.id] = setTimeout(() => triggerAlarm(cfg), stamp - Date.now());
         restoreInputs(cfg);
-        safeShowAlert(`Статус «Занят» включится ${whenText(stamp)}`);
+        safeShowAlert(`Статус «Занят» включится ${whenText(stamp)}${isDaily() ? ' и дальше каждый день' : ''}`);
         refreshGlobalReminderIcon();
     };
 
@@ -195,7 +214,7 @@
             const left = stamp - Date.now();
             if (left > 0) timeouts[cfg.id] = setTimeout(() => triggerAlarm(cfg), left);
             else if (left > -MISSED_GRACE_MS) { triggerAlarm(cfg); return; }
-            else clearAlarmStorage(cfg);
+            else finishAlarm(cfg);
         }
         restoreInputs(cfg);
     };
@@ -227,7 +246,9 @@
         const keep = [];
         list.forEach(r => {
             const left = r.at - now;
-            if (left > 0) {
+            if (r.shown && left > -REM_MISSED_GRACE_MS) {
+                keep.push(r); // уже на экране, ждёт «Готово»
+            } else if (left > 0) {
                 remTimeouts[r.id] = setTimeout(() => fireReminder(r.id), Math.min(left, MAX_TIMEOUT_MS));
                 keep.push(r);
             } else if (left > -REM_MISSED_GRACE_MS) {
@@ -238,13 +259,14 @@
             }
         });
         if (changed) saveReminders(keep);
+        syncReminderToasts();
     };
 
     const fireReminder = async (id) => {
         clearRemTimer(id);
         const list = loadReminders();
         const r = list.find(x => x.id === id);
-        if (!r) return; // уже удалено или показано в другой вкладке
+        if (!r || r.shown) return; // уже удалено или показано
         if (r.at - Date.now() > 1000) { // перенесли в другой вкладке или ещё далеко
             remTimeouts[id] = setTimeout(() => fireReminder(id), Math.min(r.at - Date.now(), MAX_TIMEOUT_MS));
             return;
@@ -254,22 +276,25 @@
         if (!(await claimAction(claimKey))) {
             // Захват у другой вкладки; если она не покажет — попробуем после TTL
             // (storage-событие об удалении напоминания пересоздаст таймеры и снимет этот).
-            if (loadReminders().some(x => x.id === id)) {
+            if (loadReminders().some(x => x.id === id && !x.shown)) {
                 remTimeouts[id] = setTimeout(() => fireReminder(id), CLAIM_TTL_MS + 1000);
             }
             return;
         }
         // Пока ждали захват, напоминание могли удалить/перенести
         const cur = loadReminders().find(x => x.id === id);
-        if (!cur) { releaseClaim(claimKey); return; }
+        if (!cur || cur.shown) { releaseClaim(claimKey); return; }
         if (cur.at - Date.now() > 1000) {
             releaseClaim(claimKey);
             remTimeouts[id] = setTimeout(() => fireReminder(id), Math.min(cur.at - Date.now(), MAX_TIMEOUT_MS));
             return;
         }
-        saveReminders(loadReminders().filter(x => x.id !== id));
+        // Не удаляем до «Готово»: обновление страницы больше не теряет напоминание,
+        // а остальные вкладки показывают его же — видно в той, которая открыта
+        saveReminders(loadReminders().map(x => (x.id === id ? { ...x, shown: true } : x)));
         releaseClaim(claimKey);
-        showReminderToast(cur);
+        announceReminder(cur);
+        syncReminderToasts();
         refreshGlobalReminderIcon();
         renderReminderList();
     };
@@ -292,14 +317,30 @@
         } catch (_) { /* без звука */ }
     };
 
-    const showReminderToast = (r) => {
+    /** Звук и системное уведомление — только от вкладки, которая забрала напоминание. */
+    const announceReminder = (r) => {
         playBeep();
         try {
             if ('Notification' in window && Notification.permission === 'granted') {
                 new Notification('Напоминание', { body: r.chatName ? `${r.text}\n${r.chatName}` : r.text, requireInteraction: true });
             }
         } catch (_) { /* ignore */ }
+    };
 
+    /** На экране ровно те напоминания, которые сработали и ещё не закрыты — в этой вкладке или в другой. */
+    const syncReminderToasts = () => {
+        const shown = loadReminders().filter(x => x.shown);
+        document.querySelectorAll('.alc-toast').forEach((t) => {
+            if (!shown.some(x => x.id === t.dataset.id)) t.remove();
+        });
+        shown.forEach((r) => {
+            if (!document.querySelector(`.alc-toast[data-id="${CSS.escape(r.id)}"]`)) showReminderToast(r);
+        });
+        const wrap = document.querySelector('.alc-toast-wrap');
+        if (wrap && !wrap.children.length) wrap.remove();
+    };
+
+    const showReminderToast = (r) => {
         let wrap = document.querySelector('.alc-toast-wrap');
         if (!wrap) {
             wrap = document.createElement('div');
@@ -308,6 +349,7 @@
         }
         const t = document.createElement('div');
         t.className = 'alc-toast cx';
+        t.dataset.id = r.id;
         t.innerHTML = `
             <div class="cx-r nw"><span class="cx-lg">${cxIcon('bell')}</span><b class="cx-g cx-el">${esc(r.chatName || 'Напоминание')}</b><span class="cx-m">${whenText(r.at)}</span></div>
             <div class="alc-toast-text">${esc(r.text)}</div>
@@ -318,9 +360,8 @@
             const btn = e.target.closest('button');
             if (!btn) return;
             if ('chat' in btn.dataset) { cxOpenChat(r.chatId); return; } // само напоминание остаётся до «Готово»
+            deleteReminder(r.id);
             if (btn.dataset.snooze) addReminder(r.text, Date.now() + Number(btn.dataset.snooze) * 60000, r);
-            t.remove();
-            if (!wrap.children.length) wrap.remove();
         });
         wrap.appendChild(t);
     };
@@ -338,7 +379,7 @@
 
     const updateReminder = (id, text, at, from) => {
         const list = loadReminders();
-        const r = list.find(x => x.id === id);
+        const r = list.find(x => x.id === id && !x.shown);
         if (!r) { safeShowAlert('Напоминание уже сработало или удалено'); return false; }
         r.text = text; r.at = at;
         if (from) { r.chatId = from.chatId; r.chatName = from.name; } else { delete r.chatId; delete r.chatName; }
@@ -351,6 +392,7 @@
     const deleteReminder = (id) => {
         clearRemTimer(id);
         saveReminders(loadReminders().filter(x => x.id !== id));
+        syncReminderToasts();
         refreshGlobalReminderIcon();
         renderReminderList();
     };
@@ -411,7 +453,7 @@
     const renderReminderList = () => {
         const box = $('alc_rem_list');
         if (!box) return;
-        const list = loadReminders().sort((a, b) => a.at - b.at);
+        const list = loadReminders().filter((r) => !r.shown).sort((a, b) => a.at - b.at);
         box.innerHTML = list.length ? list.map((r) => `
             <div class="cx-row alc-item ${r.id === editingId ? 'on' : ''}" data-id="${esc(r.id)}">
                 <b>${whenText(r.at)}</b>
@@ -504,7 +546,8 @@
             <div class="cx-li cx-scroll" id="alc_rem_list" style="--mh:min(280px, 32vh)"></div>
             <div class="cx-c"><div class="cx-r nw"><span class="cx-g">Статус «Занят» в</span>
                 ${ALARMS_CONFIG.map((cfg) => `<label class="cx-f alc-busy"><input type="time" id="${cfg.inputId}" title="Когда включить статус «Занят». Очистите поле, чтобы отменить" aria-label="Время статуса «Занят», ${cfg.id}"></label>`).join('')}</div>
-                <span class="cx-m cx-sm">Сработает один раз. Чтобы отменить, очистите время</span></div>
+                <label class="cx-swl"><span class="cx-g cx-sm">Каждый день</span><input type="checkbox" class="cx-sw" id="alc_daily"></label>
+                <span class="cx-m cx-sm" id="alc_daily_note"></span></div>
         </div>`;
 
     // ═══════════════════════════════════════════════════════════════════
@@ -532,6 +575,16 @@
                 $(cfg.inputId).addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
                 restoreAlarmState(cfg);
             });
+
+            const drawDaily = () => {
+                $('alc_daily').checked = isDaily();
+                $('alc_daily_note').textContent = `${isDaily() ? 'Повторяется каждый день, кроме времени, когда вы офлайн' : 'Сработает один раз'}. Чтобы отменить, очистите время`;
+            };
+            $('alc_daily').addEventListener('change', (e) => {
+                localStorage.setItem(DAILY_KEY, e.target.checked ? '1' : '0');
+                drawDaily();
+            });
+            drawDaily();
 
             $('alc_add').onclick = submitReminder;
             $('alc_cancel').onclick = () => { resetForm(); renderReminderList(); };
@@ -569,6 +622,7 @@
                     refreshGlobalReminderIcon();
                     return;
                 }
+                if (e.key === DAILY_KEY) { drawDaily(); return; }
                 const cfg = ALARMS_CONFIG.find(c => c.key === e.key);
                 if (!cfg) return;
                 clearAlarmTimer(cfg);

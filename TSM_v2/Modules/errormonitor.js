@@ -7,7 +7,6 @@
    ========================================================= */
 
 const ERRMON_OPEN_KEY = "tsmErrMonOpen";
-const ERRMON_SEEN_KEY = "tsmErrMonSeen";
 const ERRMON_MAX_ROWS = 200;
 /* Те же сетевые «ошибки», что фоновый скрипт не пишет: прячем и из старых записей журнала */
 const ERRMON_IGNORED_NET = new Set(["net::ERR_ABORTED", "net::ERR_CACHE_MISS", "net::ERR_BLOCKED_BY_CLIENT", "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS"]);
@@ -94,7 +93,7 @@ function errmonShortUrl(url) {
 }
 
 const errmonFormatTime = (ms) => new Date(ms).toLocaleTimeString("ru-RU");
-const errmonKey = (e) => `${e.method}|${e.url}|${e.status}|${e.error || ""}`;
+const errmonKey = (e) => `${e.method}|${e.url}|${e.status}|${e.error || ""}|${e.own ? "tsm" : ""}`;
 
 let errmonEntries = [];
 let errmonFilter = "all";
@@ -132,14 +131,15 @@ wintErrorMonitor.className = "tsm-window tsm-window-errmon";
 
 /* ---------- Состояние окна / бейдж в меню ---------- */
 
-const errmonTotal = () => errmonEntries.reduce((sum, e) => sum + (e.count || 1), 0);
+/* Непросмотренные ошибки сайта. Отметка хранится в журнале вкладки у фонового скрипта, поэтому
+   не теряется при переходе между vimbox, student и другими сайтами Skyeng */
+const errmonUnseen = () => errmonEntries.reduce((sum, e) => sum + (e.own ? 0 : Math.max(0, (e.count || 1) - (e.seen || 0))), 0);
 const errmonIsOpen = () => wintErrorMonitor.style.display !== "none";
 
-function errmonReadSeen() {
-    try { return Number(sessionStorage.getItem(ERRMON_SEEN_KEY)) || 0; } catch { return 0; }
-}
-function errmonWriteSeen(value) {
-    try { sessionStorage.setItem(ERRMON_SEEN_KEY, String(value)); } catch { /* sessionStorage недоступен */ }
+function errmonMarkSeen() {
+    if (!errmonUnseen()) return;
+    errmonEntries.forEach((e) => { e.seen = e.count || 1; });
+    sendRuntimeMessage({ action: "tsmMarkErrorsSeen" });
 }
 function errmonSetOpenFlag(open) {
     try {
@@ -151,8 +151,8 @@ function errmonSetOpenFlag(open) {
 function errmonUpdateBadge() {
     const badge = tsmById("errMonMenuBadge");
     if (!badge) return;
-    if (errmonIsOpen()) errmonWriteSeen(errmonTotal());
-    const unseen = Math.max(0, errmonTotal() - errmonReadSeen());
+    if (errmonIsOpen()) errmonMarkSeen();
+    const unseen = errmonUnseen();
     badge.textContent = unseen > 99 ? "99+" : String(unseen);
     badge.classList.toggle("tsm-hidden", unseen === 0 || errmonIsOpen());
 }
@@ -195,6 +195,7 @@ function errmonRowHTML(e) {
         <div class="tsm-err-line" role="button" tabindex="0" aria-expanded="${open}" title="${escapeHTML(`${d.title}. ${d.hint}`)}">
             <span class="tsm-err-code tsm-err-${kind}">${escapeHTML(code)}</span>
             <span class="tsm-err-method">${escapeHTML(e.method)}</span>
+            ${e.own ? '<span class="tsm-err-own" title="Запрос отправило само расширение TSM, а не сайт">TSM</span>' : ""}
             <span class="tsm-err-url">${escapeHTML(errmonShortUrl(e.url))}</span>
             ${e.count > 1 ? `<span class="tsm-err-count">×${e.count}</span>` : ""}
             <span class="tsm-err-time">${errmonFormatTime(e.last)}</span>
@@ -213,6 +214,11 @@ function errmonRender() {
     });
 
     const list = tsmById("errMonList");
+    /* Список перерисовывается целиком — запоминаем, где был фокус, чтобы не сбить работу с клавиатуры */
+    const active = tsmShadowRoot.activeElement;
+    const focusedKey = active && list.contains(active) ? active.closest(".tsm-err-row")?.dataset.key : null;
+    const focusedSelector = active?.matches("[data-action]") ? '[data-action="copy-url"]' : ".tsm-err-line";
+    const scrollTop = list.scrollTop;
     const rows = errmonVisibleEntries();
     if (!rows.length) {
         list.innerHTML = tsmEmptyState(
@@ -223,6 +229,11 @@ function errmonRender() {
     } else {
         list.innerHTML = rows.slice(0, ERRMON_MAX_ROWS).map(errmonRowHTML).join("")
             + (rows.length > ERRMON_MAX_ROWS ? `<div class="tsm-text-xs tsm-err-more">Показаны ${ERRMON_MAX_ROWS} из ${rows.length} — уточните поиск</div>` : "");
+    }
+    list.scrollTop = scrollTop;
+    if (focusedKey) {
+        const row = [...list.querySelectorAll(".tsm-err-row")].find((r) => r.dataset.key === focusedKey);
+        row?.querySelector(focusedSelector)?.focus({ preventScroll: true });
     }
     errmonUpdateBadge();
 }
@@ -254,10 +265,10 @@ async function errmonLoad() {
 }
 
 function errmonReport() {
-    const header = ["Время", "Код", "Метод", "URL", "Повторов", "Расшифровка"].join("\t");
+    const header = ["Время", "Код", "Метод", "URL", "Повторов", "Расшифровка", "Источник"].join("\t");
     const lines = errmonVisibleEntries().map((e) => {
         const d = errmonDescribe(e);
-        return [new Date(e.last).toLocaleString("ru-RU"), e.status || e.error, e.method, e.url, e.count || 1, `${d.title}. ${d.hint}`].join("\t");
+        return [new Date(e.last).toLocaleString("ru-RU"), e.status || e.error, e.method, e.url, e.count || 1, `${d.title}. ${d.hint}`, e.own ? "TSM" : "сайт"].join("\t");
     });
     return [header, ...lines].join("\n");
 }
@@ -297,8 +308,8 @@ function errmonArmAlertTimer(key) {
 
 function errmonShowAlert(entry) {
     const kind = errmonKind(entry);
-    /* Только HTTP-ошибки; пока монитор открыт, он и так обновляется на глазах */
-    if (kind === "net" || errmonIsOpen() || !errmonAlertsEnabled()) return;
+    /* Только HTTP-ошибки сайта (о своих TSM сообщает сам); пока монитор открыт, он и так обновляется на глазах */
+    if (entry.own || kind === "net" || errmonIsOpen() || !errmonAlertsEnabled()) return;
     const key = errmonKey(entry);
     const existing = errmonAlerts.get(key);
     if (existing) {
@@ -406,7 +417,6 @@ tsmById("ErrMonClear").onclick = async () => {
     await sendRuntimeMessage({ action: "tsmClearErrorLog" });
     errmonEntries = [];
     errmonExpanded.clear();
-    errmonWriteSeen(0);
     errmonRender();
 };
 
@@ -423,7 +433,6 @@ async function errmonShow(expandKey = "") {
     errmonDismissAllAlerts();
     if (expandKey) errmonExpanded.add(expandKey);
     await errmonLoad();
-    errmonWriteSeen(errmonTotal());
     errmonUpdateBadge();
     if (expandKey) {
         const row = [...tsmQueryAll("#errMonList .tsm-err-row")].find((r) => r.dataset.key === expandKey);
@@ -450,9 +459,6 @@ async function OpenErrorMonitor() {
     let wasOpen = false;
     try { wasOpen = sessionStorage.getItem(ERRMON_OPEN_KEY) === "1"; } catch { /* sessionStorage недоступен */ }
     await errmonLoad();
-    if (wasOpen) {
-        toggleTSMWindow(wintErrorMonitor, true);
-        errmonWriteSeen(errmonTotal());
-    }
+    if (wasOpen) toggleTSMWindow(wintErrorMonitor, true);
     errmonUpdateBadge();
 })();

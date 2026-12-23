@@ -7,6 +7,7 @@
 // коду страницы — тогда работают только пункты 2 и 3 (элементы в DOM),
 // а звук, созданный через new Audio() без вставки в DOM, проскочит.
 // Скрипт не использует chrome.*, поэтому перенос в MAIN безопасен.
+// Включён ли он в «Настройках», сообщает MuteLessonSoundSetting.js.
 // ============================================================
 (() => {
     if (window.__chmafMuteLessonSound) return;
@@ -14,11 +15,15 @@
 
     const TARGET_SOUND = 'lesson-start.mp3';
 
-    const isTargetAudio = (src) => typeof src === 'string' && src.includes(TARGET_SOUND);
+    const isEnabled = () => document.documentElement?.getAttribute('data-crmh-mute-lesson') !== '0';
+    const isTargetAudio = (src) => isEnabled() && typeof src === 'string' && src.includes(TARGET_SOUND);
 
-    /** Источник медиа: currentSrc / src / первый <source> (раньше <source> не учитывался). */
+    /**
+     * Что запускают сейчас: src / currentSrc / первый <source>.
+     * src — первым: сразу после смены звука в том же плеере currentSrc ещё хранит прежний адрес.
+     */
     function mediaSrc(el) {
-        return el.currentSrc || el.src || el.querySelector?.('source[src]')?.src || '';
+        return el.src || el.currentSrc || el.querySelector?.('source[src]')?.src || '';
     }
 
     /**

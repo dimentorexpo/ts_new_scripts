@@ -1,0 +1,139 @@
+{
+    "manifest_version": 3,
+    "name": "CRMHelper",
+    "version": "2.0.54",
+    "description": "Твой мультитул в работе с обращениями",
+    "background": {
+        "service_worker": "bg.js"
+    },
+    "action": {
+        "default_icon": "/Icons/32.png",
+        "default_title": "CRMHelper - Easy help for your work"
+    },
+    "content_scripts": [
+        {
+            "js": [
+                "/Modules/ColorIcons.js",
+                "content.js"
+            ],
+            "matches": [
+                "*://crm2.skyeng.ru/*",
+                "*://video-trouble-shooter.skyeng.ru/*"
+            ],
+            "run_at": "document_end"
+        },
+        {
+            "js": [
+                "/Modules/AlarmClock.js",
+                "/Modules/CRMStudentHelper.js",
+                "/Modules/GrList.js",
+                "/Modules/JiraSearch.js",
+                "/Modules/LessonStatus.js",
+                "/Modules/Link.js",
+                "/Modules/SettingsApp.js",
+                "/Modules/Smartroom.js",
+                "/Modules/TestRooms.js",
+                "/Modules/Autoschedule.js",
+                "/Modules/ImageViewer.js",
+                "/Modules/MattermostSearch.js",
+                "/Modules/ConfluenceSearch.js",
+                "/Modules/Knowledge.js",
+                "/Modules/NewYear.js",
+                "/Modules/Templates.js"
+            ],
+            "css": [
+                "/CSS/styles.css",
+                "/CSS/student-helper.css"
+            ],
+            "matches": [
+                "*://crm2.skyeng.ru/*"
+            ],
+            "run_at": "document_idle"
+        },
+        {
+            "js": [
+                "/Modules/ColorIcons.js",
+                "/Modules/Transactions.js"
+            ],
+            "matches": [
+                "https://accounting.skyeng.ru/userpayment/search/transaction*"
+            ],
+            "run_at": "document_end"
+        },
+        {
+            "js": [
+                "/Modules/TroubleshooterUsers.js",
+                "/Modules/TroubleshooterTheme.js",
+                "/Modules/TroubleshooterStats.js",
+                "/Modules/Troubleshooter.js"
+            ],
+            "matches": [
+                "*://video-trouble-shooter.skyeng.ru/*"
+            ],
+            "run_at": "document_end",
+            "css": [
+                "/CSS/styles.css"
+            ]
+        },
+        {
+            "js": [
+                "/Modules/MuteLessonSoundSetting.js"
+            ],
+            "matches": [
+                "*://vimbox.skyeng.ru/*",
+                "*://student.skyeng.ru/*",
+                "*://teacher.skyeng.ru/*"
+            ],
+            "run_at": "document_start"
+        },
+        {
+            "js": [
+                "/Modules/MuteLessonSound.js"
+            ],
+            "matches": [
+                "*://vimbox.skyeng.ru/*",
+                "*://student.skyeng.ru/*",
+                "*://teacher.skyeng.ru/*"
+            ],
+            "run_at": "document_start",
+            "world": "MAIN"
+        }
+    ],
+    "icons": {
+        "32": "/Icons/32.png",
+        "48": "/Icons/48.png",
+        "128": "/Icons/128.png"
+    },
+    "web_accessible_resources": [
+        {
+            "resources": [
+                "Fonts/*"
+            ],
+            "matches": [
+                "*://video-trouble-shooter.skyeng.ru/*"
+            ]
+        },
+        {
+            "resources": [
+                "Sounds/*"
+            ],
+            "matches": [
+                "*://crm2.skyeng.ru/*"
+            ]
+        }
+    ],
+    "permissions": [
+        "storage",
+        "clipboardWrite",
+        "alarms"
+    ],
+    "host_permissions": [
+        "https://*.skyeng.ru/*",
+        "https://jira.skyeng.link/*",
+        "https://mm-time.skyeng.tech/*",
+        "https://confluence.skyeng.link/*",
+        "https://confluence.skyeng.tech/*",
+        "https://docs.google.com/forms/*"
+    ],
+    "minimum_chrome_version": "103"
+}

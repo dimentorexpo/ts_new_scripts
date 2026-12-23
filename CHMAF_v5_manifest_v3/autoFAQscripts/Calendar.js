@@ -24,6 +24,8 @@
     ]);
 
     const state = {
+        today: '',            // московский день, за которым следим: после полуночи календарь переходит на новый
+        errorShown: false,    // о сбое автообновления уже сказали
         events: [],
         myEvents: [],
         operatorNames: new Set(),
@@ -48,9 +50,7 @@
         // true — вход подтверждён;
         // false — Datsy ответил «Не авторизован»;
         // null — проверить не удалось.
-        authenticated: null,
-
-        lastErrorNoticeAt: 0
+        authenticated: null
     };
 
     // ============================================================
@@ -899,14 +899,6 @@
     function notifyError(error) {
         console.error('[Calendar]', error);
 
-        const now = Date.now();
-
-        if (now - state.lastErrorNoticeAt < 60_000) {
-            return;
-        }
-
-        state.lastErrorNoticeAt = now;
-
         notify(
             `Ошибка Datsy: ${error.message}`,
             'error'
@@ -1415,6 +1407,7 @@
 
         state.refreshInterval = setInterval(() => {
             if (
+                document.hidden ||
                 !isVisible() ||
                 state.dirty ||
                 state.mutationRunning ||
@@ -1427,6 +1420,21 @@
             // и не открывает вкладки.
             void loadSlots({ silent: true });
         }, 30000);
+    }
+
+    /** После полуночи открытый «сегодня» переходит на новый день. Несохранённый текст не трогаем — попробуем позже. */
+    function followToday() {
+        const { date } = moscowNow();
+        if (!state.today || date === state.today) return;
+
+        if (ui.date.value === state.today) {
+            if (state.dirty || state.mutationRunning || state.authRunning) return;
+            state.today = date;
+            void goToDate(date);
+        } else {
+            state.today = date;
+            renderWeek();
+        }
     }
 
     function stopBookingTimer() {
@@ -1444,10 +1452,10 @@
         updateBookingAvailability();
 
         // Обновляем кнопки без запроса к Datsy.
-        state.bookingInterval = setInterval(
-            updateBookingAvailability,
-            10000
-        );
+        state.bookingInterval = setInterval(() => {
+            followToday();
+            updateBookingAvailability();
+        }, 10000);
     }
 
     function hideCalendar() {
@@ -1992,6 +2000,7 @@
 
             ui.updatedAt.textContent = `Обновлено ${moscowNow().time} МСК`;
             ui.updatedAt.classList.remove('is-stale');
+            state.errorShown = false;
         } catch (error) {
             if (
                 version !== state.requestVersion ||
@@ -2000,9 +2009,15 @@
                 return;
             }
 
-            notifyError(error);
+            // Автообновление повторяется каждые 30 секунд: об одном и том же сбое говорим один раз
+            if (!silent || !state.errorShown) notifyError(error);
+            else console.warn('[Calendar] Автообновление:', error);
+            state.errorShown = true;
 
-            // Видно, что цифры на экране устарели
+            // Видно, что цифры на экране устарели. Чаще всего истёк вход в Datsy
+            const login = linkButton('войти или повторить', 'calendarRetry', '');
+            login.title = 'Проверить вход в Datsy и обновить';
+            ui.updatedAt.replaceChildren('Не обновляется, ', login);
             ui.updatedAt.classList.add('is-stale');
 
             if (!silent) {
@@ -2321,7 +2336,11 @@
 
             return true;
         } catch (error) {
-            if (error?.code === 'BOOKING_CLOSED' || error?.code === 'SLOT_TAKEN') {
+            if (error?.code === 'KEPT') {
+                // Оператор оставил текст коллеги — сообщать не о чем
+            } else if (error?.code === 'NOT_SAVED') {
+                notify(error.message, 'error');
+            } else if (error?.code) {
                 notify(error.message, 'warning');
             } else {
                 console.error(
@@ -2350,17 +2369,56 @@
         }
     }
 
-    /** Перед записью: место могли занять после последнего обновления сетки. */
-    async function ensureSlotIsFree(date, time) {
+    const calendarError = (code, message) => Object.assign(new Error(message), { code });
+    const plainEventText = value => String(value ?? '')
+        .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ').trim();
+
+    async function readDay(date) {
         const response = await request(`/api/main-events/?date=${encodeURIComponent(date)}`);
-        const slot = readCalendar(responseJson(response), date).slots.find(item => item.time === time);
+        return readCalendar(responseJson(response), date);
+    }
+
+    /** Перед записью: место могли занять после последнего обновления сетки. Возвращает события этого времени. */
+    async function ensureSlotIsFree(date, time) {
+        const { slots, events } = await readDay(date);
+        const slot = slots.find(item => item.time === time);
 
         if (!slot || slot.countEvents >= slot.countSlots) {
-            throw Object.assign(
-                new Error('Это место только что заняли. Выберите другое время, текст подставится сам.'),
-                { code: 'SLOT_TAKEN' }
-            );
+            throw calendarError('SLOT_TAKEN', 'Это место только что заняли. Выберите другое время, текст подставится сам.');
         }
+
+        return events.filter(event => event.slotTime === time);
+    }
+
+    /**
+     * Отправляет изменение и перечитывает день: Datsy отвечает «успешно» и тогда, когда ничего не записал.
+     * Нет ответа — тоже проверяем: запись могла пройти, и повтор создал бы вторую.
+     */
+    async function sendAndCheck(date, send, isDone, failText) {
+        let sendError = null;
+
+        try {
+            await send();
+        } catch (error) {
+            sendError = error;
+        }
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, 1000));
+
+            let day;
+            try {
+                day = await readDay(date);
+            } catch (error) {
+                console.error('[Calendar] Проверка записи:', error);
+                throw sendError ?? calendarError('UNCHECKED', 'Не удалось проверить, записал ли Datsy изменение. Обновите календарь, прежде чем повторять.');
+            }
+
+            if (isDone(day.events)) return;
+        }
+
+        throw sendError ?? calendarError('NOT_SAVED', failText);
     }
 
     /** Перечитывает день, не теряя текст в остальных строках редактора. */
@@ -2410,51 +2468,78 @@
             return;
         }
 
-        let taken = false;
+        let code = '';
 
         const success = await mutate(async () => {
-            if (eventId) {
-                // Существующее событие редактировать
-                // разрешено независимо от времени.
-                return postForm(
-                    '/api/slot-event/save.php',
-                    {
-                        'event-text': text,
-                        'save-slot': eventId
-                    }
-                );
-            }
-
-            // Повторная проверка непосредственно перед
-            // вызовом API создания события.
-            if (bookingIsClosed(slot.date, slot.time)) {
-                const error = new Error(
-                    'Нельзя занять слот: до начала осталось 5 минут или меньше.'
-                );
-
-                error.code = 'BOOKING_CLOSED';
-                throw error;
-            }
-
             try {
-                await ensureSlotIsFree(slot.date, slot.time);
+                if (eventId) await updateEvent(slot, input, text);
+                else await addEvent(slot, text);
             } catch (error) {
-                taken = error.code === 'SLOT_TAKEN';
+                code = error.code || '';
                 throw error;
             }
-
-            return postForm(
-                '/api/slot-event/add.php',
-                {
-                    addinput: text,
-                    slotname: slot.time,
-                    date: slot.date
-                }
-            );
         });
 
-        if (success) await reloadKeeping(input);
-        else if (taken) await reloadKeeping();
+        // Место заняли или слот удалили — перечитываем день, набранный текст остаётся.
+        // Datsy не записал — ничего не трогаем: текст так и стоит в поле.
+        if (success || code === 'KEPT') await reloadKeeping(input);
+        else if (code === 'SLOT_TAKEN' || code === 'SLOT_GONE') await reloadKeeping();
+    }
+
+    /** Редактировать занятый слот можно в любое время, но не поверх чужой правки. */
+    async function updateEvent(slot, input, text) {
+        const { eventId, original } = input.dataset;
+        const find = events => events.find(event => event.eventId === eventId);
+        const current = find((await readDay(slot.date)).events);
+
+        if (!current) {
+            throw calendarError('SLOT_GONE', 'Этот слот уже удалили. Если место свободно, сохраните текст как новый.');
+        }
+
+        const was = plainEventText(current.eventText);
+
+        if (was !== plainEventText(original) && was !== plainEventText(text)) {
+            const replace = await chmafDialog.confirm({
+                title: 'Слот изменили, пока вы писали',
+                message: `Сейчас в нём:\n${current.eventText || 'пусто'}\n\nВаш текст:\n${text}`,
+                okText: 'Заменить моим',
+                cancelText: 'Оставить как есть',
+                danger: true,
+                modal: true
+            });
+
+            if (!replace) throw calendarError('KEPT', '');
+        }
+
+        await sendAndCheck(
+            slot.date,
+            () => postForm('/api/slot-event/save.php', { 'event-text': text, 'save-slot': eventId }),
+            events => {
+                const now = plainEventText(find(events)?.eventText);
+                // Datsy мог подрезать или поправить текст: важно, что прежнего уже нет
+                return Boolean(find(events)) && (now === plainEventText(text) || now !== was);
+            },
+            'Datsy не сохранил изменение. Ваш текст остался в поле, попробуйте ещё раз.'
+        );
+    }
+
+    async function addEvent(slot, text) {
+        // Повторная проверка непосредственно перед вызовом API создания события
+        if (bookingIsClosed(slot.date, slot.time)) {
+            throw calendarError('BOOKING_CLOSED', 'Нельзя занять слот: до начала осталось 5 минут или меньше.');
+        }
+
+        const before = new Set((await ensureSlotIsFree(slot.date, slot.time)).map(event => event.eventId));
+
+        await sendAndCheck(
+            slot.date,
+            () => postForm('/api/slot-event/add.php', { addinput: text, slotname: slot.time, date: slot.date }),
+            events => events.some(event =>
+                event.slotTime === slot.time && !before.has(event.eventId) &&
+                (isMyEvent(event) || plainEventText(event.eventText) === plainEventText(text))
+            ),
+            'Datsy не записал слот. Ваш текст остался в поле, попробуйте ещё раз.'
+        );
     }
 
     async function deleteSlot(eventId) {
@@ -2488,15 +2573,13 @@
             return;
         }
 
-        const success = await mutate(
-            () => postForm(
-                '/api/slot-event/delete.php',
-                {
-                    deleteslot: eventId,
-                    reason
-                }
-            )
-        );
+        const date = ui.date.value;
+        const success = await mutate(() => sendAndCheck(
+            date,
+            () => postForm('/api/slot-event/delete.php', { deleteslot: eventId, reason }),
+            events => !events.some(event => event.eventId === String(eventId)),
+            'Datsy не удалил слот. Попробуйте ещё раз.'
+        ));
 
         if (success) {
             await reloadKeeping(
@@ -2517,7 +2600,8 @@
 
         detectOperator();
 
-        ui.date.value = moscowNow().date;
+        ui.date.value = state.today = moscowNow().date;
+        state.errorShown = false;
 
         try {
             ui.autoRefresh.checked =
@@ -2773,6 +2857,21 @@
         void refreshWithAuth().catch(
             notifyError
         );
+    });
+
+    ui.updatedAt.addEventListener('click', event => {
+        if (event.target.closest('[name="calendarRetry"]')) ui.refresh.click();
+    });
+
+    // Скрытую вкладку не обновляем, а при возвращении — сразу
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden || !isVisible()) return;
+        followToday();
+        updateBookingAvailability();
+
+        if (ui.autoRefresh.checked && !state.dirty && !state.mutationRunning && !state.authRunning) {
+            void loadSlots({ silent: true });
+        }
     });
 
     ui.openDatsy.addEventListener('click', () => {

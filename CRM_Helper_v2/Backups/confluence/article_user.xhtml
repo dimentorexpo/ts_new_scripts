@@ -1,0 +1,65 @@
+<p>Расширение CRM Helper было написано сотрудниками AutoFAQ для более эффективной обработки задач от клиентов. Сейчас оно активно развивается и используется как основной инструмент работы отдела технической поддержки в CRM2.</p>
+<!-- THANKS: сюда перенести абзац с благодарностью из текущей версии статьи вместе с упоминаниями -->
+<p><em>Статья актуализирована 23.12.2026 по версии 2.0.54. Техническая документация: <a href="https://confluence.skyeng.link/pages/viewpage.action?pageId=442712377">💢Техническая информация/документация по расширению CRM Helper</a>.</em></p>
+<h1>Меню расширения</h1>
+<p>Все инструменты открываются из кнопки <strong>«Меню»</strong> в верхней панели CRM. Окна можно перетаскивать за заголовок и закрывать крестиком.</p>
+<p><ac:image ac:width="240"><ri:attachment ri:filename="crmh_menu.png"/></ac:image></p>
+<ul><li><strong>Поиск и тексты:</strong> Шаблоны ответов, База знаний, Поиск в Confluence, Поиск в Jira, Поиск в Mattermost</li><li><strong>Ученик и уроки:</strong> Статусы уроков, Автоподбор, Тестовый урок, Smartroom: пожелания</li><li><strong>Работа:</strong> Ссылки и инструменты, Напоминания, Настройки</li><li><strong>Логинер: Тест У / Тест П</strong> — копируют ссылку входа тестового ученика или преподавателя (ID задаются в Настройках). Справа — номер установленной версии.</li></ul>
+<h1>Установка расширения</h1>
+<ol><li>Установите расширение из <a href="https://chromewebstore.google.com/detail/crmhelper/cfplpfkllnhpnhlpllnninhbgepincid?hl=ru">Chrome Web Store</a> (подходит для Chrome и Яндекс Браузера).</li><li>Откройте <code>chrome://extensions/</code> (в Яндекс Браузере — <code>browser://extensions/</code>) и убедитесь, что CRM Helper включён.</li><li>Обновите страницу CRM.</li><li>При первом запуске выберите отдел: <strong>ТП</strong> или <strong>Другие отделы</strong>.</li></ol>
+<p>Новые версии браузер ставит сам. Проверить сразу можно кнопкой <strong>«Проверить обновления»</strong>: Настройки → «Копия и версия». После обновления перезагрузите вкладки CRM.</p>
+<h2>📄 Шаблоны ответов</h2>
+<p><ac:image ac:width="700"><ri:attachment ri:filename="crmh_templates.png"/></ac:image></p>
+<ul><li>Слева — поиск по названию и тексту и шаблоны по разделам.</li><li>Шаблон открывается справа, текст можно поправить перед отправкой, правки сохраняются как черновик.</li><li><strong>Вставить в поле</strong>, <strong>Копировать</strong>, <strong>Сбросить правки</strong>.</li><li>Кнопки в заголовке: обновить список, свернуть, закрыть.</li></ul>
+<h2>📚 База знаний</h2>
+<p><ac:image ac:width="800"><ri:attachment ri:filename="crmh_knowledge.png"/></ac:image></p>
+<p>Кейсы из раздела TSUP «Кейсы и их обработка» прямо в CRM. Нужен вход в Confluence.</p>
+<ul><li>Разделы → кейсы → чтение с чек-листами.</li><li>Поиск по всем кейсам, избранное и недавние.</li><li>Клавиши: <code>/</code> поиск, <code>↑ ↓</code> по списку, <code>Enter</code> открыть, <code>Esc</code> назад или закрыть. Клик по коду копирует его.</li></ul>
+<h2>📖 Поиск в Confluence</h2>
+<p><ac:image ac:width="600"><ri:attachment ri:filename="crmh_confluence.png"/></ac:image></p>
+<ul><li>Страницы, блоги и вложения.</li><li>Фильтры по типу, сортировке и пространству (TSUP, CSW и другие), поиск только в заголовках.</li><li>Недавние запросы — под фильтрами. Нужен вход в Confluence.</li></ul>
+<h2>🔎 Поиск в Jira</h2>
+<p><ac:image ac:width="700"><ri:attachment ri:filename="crmh_jira.png"/></ac:image></p>
+<p>Нужна авторизация в <a href="https://jira.skyeng.link">Jira</a>, статус виден в заголовке.</p>
+<p><strong>Разделы поиска:</strong></p>
+<ul><li><strong>Основной</strong> — открытые баги и задачи с Support Tab &gt; 0.</li><li><strong>Zero Bug</strong> — закрытые по Zero Bug Policy.</li><li><strong>Свежие</strong> — по дате создания, включая Support Tab = 0.</li><li><strong>Свой JQL</strong> — ручной запрос.</li><li><strong>PS</strong> — проект PS.</li><li><strong>iOS / Android</strong> — открытые баги платформы.</li><li><strong>Избранное</strong> — сохранённые задачи.</li></ul>
+<p>Введите слово или номер задачи и нажмите <strong>Найти</strong> или Enter. Текст запроса открывается ссылкой <strong>«Показать JQL»</strong>. Под строкой поиска — недавние запросы.</p>
+<p>В строке задачи: приоритет, Support Tab, ключ и название, вставка ссылки в задачу CRM, <strong>+1</strong> к Support Tab (проверяйте значение до и после) и ☆ в избранное.</p>
+<h2>💬 Поиск в Mattermost</h2>
+<p><ac:image ac:width="700"><ri:attachment ri:filename="crmh_mattermost.png"/></ac:image></p>
+<p>Поиск по сообщениям <a href="https://mm-time.skyeng.tech">mm-time.skyeng.tech</a>. Нужен вход в Mattermost в этом же браузере.</p>
+<ul><li>Команда, запрос, режим (все слова или любое) и период.</li><li>Результаты сгруппированы по каналам: фильтр каналов, тред целиком, вложения, ссылка на сообщение.</li></ul>
+<h2>🎓 Статусы уроков</h2>
+<p><ac:image ac:width="850"><ri:attachment ri:filename="crmh_lessonstatus.png"/></ac:image></p>
+<ol><li>Период (по Москве), стрелки сдвигают его на день.</li><li><strong>ID преподавателя</strong> — обязательно.</li><li><strong>ID ученика</strong> — по желанию.</li><li><strong>Показать уроки</strong>.</li></ol>
+<p>В таблице: ученик, время урока, статус, когда и кем отмечен, тип, комментарий, дата удаления. Клик по ID ученика открывает карточку, правый клик копирует ID.</p>
+<h2>🗓️ Автоподбор</h2>
+<p><ac:image ac:width="700"><ri:attachment ri:filename="crmh_autoschedule.png"/></ac:image></p>
+<p>Введите ID ученика и нажмите <strong>Проверить</strong>. Для каждой услуги видно, доступен ли автоподбор: ссылку можно скопировать, а если недоступен — указана причина.</p>
+<h2>🧪 Тестовый урок</h2>
+<p><ac:image ac:width="420"><ri:attachment ri:filename="crmh_testlesson.png"/></ac:image></p>
+<ol><li>Тип урока и предмет.</li><li>ID П и ID У (несколько учеников — через запятую) или кнопки «Мой тест П», «Мой тест У», «Из задачи».</li><li><strong>Создать урок</strong>.</li></ol>
+<p><a href="https://confluence.skyeng.tech/pages/viewpage.action?pageId=82244638">Регламент тестовых комнат</a>. Кнопки «Мой тест» работают, если тестовые аккаунты заданы в Настройках.</p>
+<h2>🦐 Smartroom: пожелания</h2>
+<p><ac:image ac:width="460"><ri:attachment ri:filename="crmh_smartroom.png"/></ac:image></p>
+<p>Форма отправляет пожелания <strong>преподавателей</strong> в Google-форму Smartroom. <strong>Пожелания учеников вручную не передаём</strong>: при выборе «Ученик» окно даёт скопировать ссылку на <a href="https://ux.skyeng.ru/feedback">доску идей</a> и открыть <a href="https://confluence.skyeng.link/pages/viewpage.action?pageId=442718540">шаблоны ответа</a>.</p>
+<ul><li>Формат обучения: F2F, F2G, Вебинар, ПУ.</li><li>ID преподавателя и комментарий можно подставить из открытой задачи.</li><li>Тема и подтема из списка формы.</li><li><strong>Отправить в документ</strong>.</li></ul>
+<h2>🧰 Ссылки и инструменты</h2>
+<p><ac:image ac:width="800"><ri:attachment ri:filename="crmh_links.png"/></ac:image></p>
+<ul><li><strong>Ссылки</strong> на рабочие ресурсы, есть поиск по названию.</li><li><strong>+</strong> добавляет свою кнопку, правый клик по ней — редактирование.</li><li><strong>Переход по ID:</strong> процессор, рассрочки, IP, группа LGS/KGL, stepUUID, схемы оплаты, пуши, хеш комнаты, пароль МП, включение и пропуск АП, пропуск онбординга.</li><li>Внизу: <strong>Classwork</strong> (команда перезапуска урока) и версии мобильных приложений.</li></ul>
+<h3>👥 Состав группы</h3>
+<p><ac:image ac:width="500"><ri:attachment ri:filename="crmh_grlist.png"/></ac:image></p>
+<p>Кнопка «Список гр.»: преподаватель и ученики группы, ссылка в LGS, копирование ID всех учеников. Клик по ID открывает карточку, правый клик копирует.</p>
+<h2>⏰ Напоминания</h2>
+<p><ac:image ac:width="430"><ri:attachment ri:filename="crmh_reminders.png"/></ac:image></p>
+<p>Текст и время, при необходимости <strong>«Каждый день»</strong>. Напоминание показывается, пока открыта вкладка CRM (в фоне может опоздать примерно на минуту), его можно отложить на 5 или 15 минут. Пропущенное покажется при открытии CRM.</p>
+<h1>⚙️ Настройки</h1>
+<p>Разделы переключаются слева.</p>
+<p><ac:image ac:width="620"><ri:attachment ri:filename="crmh_settings.png"/></ac:image></p>
+<p><ac:image ac:width="620"><ri:attachment ri:filename="crmh_settings_student.png"/></ac:image></p>
+<ul><li><strong>Звук:</strong> звук новой задачи, мелодия, громкость, повтор, «Без звука начала урока».</li><li><strong>Автовзятие:</strong> SkyAuto. Работает на <code>/customer-support/start</code> в статусе «В работе».</li><li><strong>Отдел и полоса:</strong> отдел, полоса по ученику и её тема.</li><li><strong>Внешний вид:</strong> тема TroubleShooter, новогоднее оформление.</li><li><strong>Тестовые У и П:</strong> ID тестовых аккаунтов.</li><li><strong>Копия и версия:</strong> экспорт, импорт, проверка обновлений.</li></ul>
+<h1>Полоса «Вспомогательная информация по У»</h1>
+<p>Появляется под верхним меню на странице ученика или родителя. Свёрнутая показывает главное: КМ, рассрочку, задачи и уроки сегодня.</p>
+<ul><li>ТП — компактный вид.</li><li>Другие отделы — подробный: услуги, баланс, преподаватель, отпуск, промокод.</li><li>Шаблоны ученику для чата и почты; поля в <code>{фигурных скобках}</code> расширение попросит заполнить.</li></ul>
+<h1>Дополнительно (работает автоматически)</h1>
+<ul><li><strong>Просмотр скриншотов</strong> из карточки задачи: листание, зум, поворот, открыть в новой вкладке, скопировать ссылку.</li><li><strong>Бейдж статуса пользователя</strong> на <code>/persons/:id</code>.</li><li><strong>TroubleShooter</strong> — подписи (У)/(П) и имя у ID, тёмная тема, аналитика связи и диагностика WebRTC.</li><li><strong>Анализ платежей</strong> на accounting.skyeng.ru — подсветка по статусу, отметка систем с автоплатежами и отключённых.</li></ul>

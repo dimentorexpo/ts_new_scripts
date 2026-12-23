@@ -5,7 +5,17 @@
 let requesttojiratext;
 // Топ-уровень модуля: битый JSON здесь валил бы весь JiraSearch,
 // поэтому только через защитный readJsonLocal (из utils.js)
-let favissues = readJsonLocal('bugsarray', []);
+let favissues = [];
+
+/** Избранное читаем перед каждым изменением: его могла поменять другая вкладка AutoFAQ. */
+function loadFavorites() {
+    const saved = readJsonLocal('bugsarray', []);
+    favissues = Array.isArray(saved) ? saved.filter((fav) => fav && fav.id != null) : [];
+}
+function saveFavorites() {
+    try { localStorage.setItem('bugsarray', JSON.stringify(favissues)); } catch (error) { console.error('[Jira] Избранное не сохранено:', error); }
+}
+loadFavorites();
 
 // --- SVG-иконки (Lucide, stroke = currentColor) ---
 const JIRA_ICO_PATHS = {
@@ -404,15 +414,20 @@ const JQLTemplates = { // шаблоны JQL запросов
     PSqueryitem: 'project = PS AND text ~ "${testJira.value}" ORDER BY Created'
 };
 
-// передача запросов в форму через геттеры
-// Кавычки и обратный слэш в тексте поиска экранируем, иначе JQL ломается
-// (например, поиск по фразе с ") и Jira возвращает ошибку вместо задач.
-const escapeJqlText = (value) => String(value ?? '').replace(/[\\"]/g, '\\$&');
+// Знаки вроде ( ) [ ] : ! ? для Jira — команды поиска: на «ошибка (403» она отвечала ошибкой. Ищем по словам
+const jiraSearchWords = (value) => String(value ?? '').replace(/[\\"'(){}[\]^~*?:!+&|/]+/g, ' ').replace(/(^|\s)-+/g, ' ').replace(/\s+/g, ' ').trim(); // дефис внутри слова нужен: VIM-123
 
+// передача запросов в форму через геттеры
 Object.entries(JQLTemplates).forEach(([key, template]) => {
     Object.defineProperty(window, key, {
-        // Функция-замена: строка-замена интерпретировала бы $& и $' в тексте поиска.
-        get: () => template.replace('${testJira.value}', () => escapeJqlText(document.getElementById('testJira').value))
+        get: () => {
+            const words = jiraSearchWords(document.getElementById('testJira').value);
+            // Пустую строку Jira искать не умеет — тогда показываем все задачи этого запроса
+            return words
+                // Функция-замена: строка-замена интерпретировала бы $& и $' в тексте поиска
+                ? template.replace('${testJira.value}', () => words)
+                : template.replace(' AND text ~ "${testJira.value}"', '');
+        }
     });
 });
 
@@ -432,6 +447,7 @@ function toggleAndDeactivateQueries(currentId) {
 let jiraRequestId = 0;
 // «iOS» и «Android» сами подставляют слово поиска. Своё, набранное руками, не стираем
 let jiraAutoText = '';
+let jiraManualJql = false; // JQL поправили руками
 
 function showelemonpages() {
     const field = document.getElementById('testJira');
@@ -444,12 +460,49 @@ function showelemonpages() {
     document.getElementById('favouriteissuetable').style.display = "none";
 }
 
-// Функции фильтрации и замены
-const filterItems = (item, index) => index % 2 !== 0 ? item : null;
+/**
+ * Строки таблицы Jira: [{ id, key, item, count, icon }]. Каждую читаем отдельно: раньше числа и приоритеты
+ * собирались со всей таблицы, и строка без репортов забирала число следующей.
+ */
+function parseJiraRows(table, issueKeys, start = 0) {
+    const linkText = (link) => link.slice(link.indexOf('>') + 1).replace(/<[^>]*>/g, '').trim(); // значок без текста — не название
+    return [...table.matchAll(/<tr\b([^>]*\bid="issuerow(\d+)"[^>]*)>([\s\S]*?)<\/tr>/gi)].map(([, attrs, id, row], index) => {
+        const key = attrs.match(/data-issuekey="([^"]+)"/i)?.[1] || issueKeys[start + index] || '';
+        // Ссылок в строке несколько (номер, название, родительская задача) — название самое длинное из своих
+        const links = row.match(/(\w+-\d+">.*?)<\/a>/gi) || [];
+        const own = links.filter((link) => link.toUpperCase().startsWith(`${key.toUpperCase()}"`));
+        const item = (own.length ? own : links).reduce((best, link) => (!best || linkText(link).length > linkText(best).length ? link : best), '');
+        const cell = row.match(/<td\b[^>]*customfield_15410[^>]*>([\s\S]*?)<\/td>/i)?.[1].replace(/<[^>]*>/g, '')
+            ?? row.match(/>\s*(\d+)\s*\n/)?.[1] ?? '';
+        return {
+            id, key, item,
+            count: cell.match(/\d+/)?.[0] || 0,
+            icon: row.match(/https:\/\/jira\.skyeng\.link\/images\/icons\/priorities\/[^"'\s]*?\.svg/i)?.[0] || ''
+        };
+    }).filter(({ key, item }) => key && item);
+}
+
+/** Рисует найденные задачи и вешает кнопки. */
+function drawJiraRows(rows) {
+    const searchText = document.getElementById('testJira').value;
+    const box = document.getElementById('issuetable');
+    box.innerHTML = rows.map((row) => formatIssue(row.item, row.count, row.key, searchText, row.icon, row.id)).join('')
+        || '<div class="jiras-empty">Jira ответила, но список не удалось прочитать. Откройте поиск в самой Jira</div>';
+    hydratePriorityImages(box);
+
+    addJiraIssueOnClickEvent(box.querySelectorAll('.jiraissues'), []);
+    addFavouritesOnClickEvent(
+        box.querySelectorAll('[name="addtofavourites"]'),
+        box.querySelectorAll('[name="buglinks"]'),
+        box.querySelectorAll('[name="issueIds"]')
+    );
+    addRefreshIssueOnClickEvent(box.querySelectorAll('.refreshissues'), []);
+}
+
 const replaceItem = (item) => item ? item.replace('">', ' – ').replace(/<\/a>\s*$/, '') : item;
 
 // Хелпер для проверки, в избранном ли задача
-const isFavorite = (issueId) => favissues.some(fav => fav.id === issueId);
+const isFavorite = (issueId) => favissues.some(fav => String(fav.id) === String(issueId));
 
 // ============================================================
 // ИКОНКИ ПРИОРИТЕТОВ JIRA
@@ -551,7 +604,7 @@ function formatIssue(item, currentNumber, issueKey, searchText, currentpic, curr
     return `
         <div class="jiras-glass-issue-row" data-id="${jiraEsc(currentIds)}" data-issue-key="${jiraEsc(issueKey)}">
             <span class="newcount" title="Репорты">${jiraEsc(currentNumber || 0)}</span>
-            <img class="jiras-priority-img" data-src="${jiraEsc(currentpic)}" title="Приоритет">
+            ${currentpic ? `<img class="jiras-priority-img" data-src="${jiraEsc(currentpic)}" title="Приоритет">` : '<span class="jiras-prio-dot" style="--pc:#94a3b8" title="Приоритет не указан"></span>'}
             <span class="jiraissues jiras-glass-icon-btn jiras-btn-chat" title="Отправить в чат">${jIco('chat')}</span>
             <span class="refreshissues jiras-glass-icon-btn jiras-btn-plus" title="Увеличить Support Tab">+1</span>
             <span name="addtofavourites" class="jiras-glass-icon-btn jiras-btn-heart${isAlreadyFav ? ' is-fav' : ''}" title="${heartTitle}">${jIco('heart')}</span>
@@ -583,14 +636,23 @@ function addJiraIssueOnClickEvent(barray, issueKeys) {
 }
 
 /** Ссылка на задачу: заметкой в открытый чат и в поле «Ссылка на Jira». Об ошибках скажут тосты. */
-function sendIssueToChat(issueUrl) {
+let jiraSending = false;
+async function sendIssueToChat(issueUrl) {
     const chatId = getChatId();
     if (!chatId) {
         createAndShowButton('Сначала откройте чат', 'warning');
         return;
     }
-    if (window.location.href.includes('tickets/assigned')) sendCommentQuiet(issueUrl, chatId);
-    setChatPayload(chatId, [{ name: 'taskUrl', value: issueUrl }], 'Ссылка на задачу не записана в чат');
+    if (jiraSending) return;
+    jiraSending = true;
+    try {
+        const withNote = window.location.href.includes('tickets/assigned');
+        // Заметка — только после записи ссылки, иначе повтор после сбоя создаёт вторую такую же
+        if (!await setChatPayload(chatId, [{ name: 'taskUrl', value: issueUrl }], 'Ссылка на задачу не записана в чат')) return;
+        if (withNote) await sendCommentQuiet(issueUrl, chatId);
+    } finally {
+        jiraSending = false;
+    }
 }
 
 const jiraCountBusy = new Set(); // задачи, у которых счётчик сейчас увеличивается
@@ -621,10 +683,11 @@ async function increaseJiraCount(issueId) {
             }
         });
 
+        loadFavorites();
         const fav = favissues.find(f => String(f.id) === String(issueId));
         if (fav) {
             fav.num = next;
-            localStorage.setItem('bugsarray', JSON.stringify(favissues));
+            saveFavorites();
         }
         return next;
     } catch (error) {
@@ -641,9 +704,6 @@ async function increaseJiraCount(issueId) {
 function renderFavorites() {
     const outputTable = document.getElementById('favouriteissuetable');
     if (!outputTable) return;
-
-    // Сохраняем состояние в localStorage при каждом рендере для надежности
-    localStorage.setItem('bugsarray', JSON.stringify(favissues));
 
     if (favissues.length === 0) {
         outputTable.innerHTML = '<div class="jiras-empty">Список избранного пуст</div>';
@@ -677,12 +737,13 @@ function renderFavorites() {
     // Навешиваем события ПОСЛЕ отрисовки
     outputTable.querySelectorAll('.jiras-glass-issue-row').forEach((row, index) => {
         const id = row.getAttribute('data-id');
-        const currentFav = favissues.find(f => f.id === id);
+        const currentFav = favissues.find(f => String(f.id) === String(id));
 
         // Кнопка удаления
         row.querySelector('[name="removefromfavourites"]').onclick = () => {
+            loadFavorites();
             favissues = favissues.filter(fav => String(fav.id) !== String(id));
-            localStorage.setItem('bugsarray', JSON.stringify(favissues));
+            saveFavorites();
 
             // КЛЮЧЕВОЙ МОМЕНТ: Синхронизируем иконку в основном поиске (если он отрисован)
             const mainSearchBtn = document.querySelector(`#issuetable .jiras-glass-issue-row[data-id="${id}"] [name="addtofavourites"]`);
@@ -706,10 +767,22 @@ function renderFavorites() {
     });
 }
 
+// Избранное изменили в другой вкладке — обновляем список и сердечки
+window.addEventListener('storage', (event) => {
+    if (event.key !== 'bugsarray') return;
+    loadFavorites();
+    renderFavorites();
+    document.querySelectorAll('#issuetable .jiras-glass-issue-row').forEach((row) => {
+        const heart = row.querySelector('[name="addtofavourites"]');
+        if (heart) setJiraHeart(heart, isFavorite(row.dataset.id));
+    });
+});
+
 function addFavouritesOnClickEvent(addtofarr, tagsarray, massivissueids) {
     addtofarr.forEach((btn, v) => {
         btn.onclick = () => {
-            const issueId = massivissueids[v].innerText;
+            const issueId = massivissueids[v].textContent;
+            loadFavorites();
             const isFav = favissues.some(fav => String(fav.id) === String(issueId));
 
             if (!isFav) {
@@ -728,7 +801,7 @@ function addFavouritesOnClickEvent(addtofarr, tagsarray, massivissueids) {
                 setJiraHeart(btn, false);
             }
 
-            localStorage.setItem('bugsarray', JSON.stringify(favissues));
+            saveFavorites();
 
             // Если вкладка избранного открыта в фоне, обновляем её
             if (document.getElementById('favouriteissuetable').style.display === "block") {
@@ -762,9 +835,9 @@ function getJiraTask(requestOptions) {
         if (tasksresponse?.success) {
             // Jira может вернуть HTML (страница логина/502): без try/catch
             // JSON.parse ронял обработчик и оставлял таблицу пустой навсегда.
-            let issueKeys, table, issueIds;
+            let issueKeys, table;
             try {
-                ({ issueKeys, table, issueIds } = JSON.parse(tasksresponse.fetchansver).issueTable);
+                ({ issueKeys, table } = JSON.parse(tasksresponse.fetchansver).issueTable);
             } catch {
                 document.getElementById('issuetable').innerHTML = '<div class="jiras-empty">Не удалось разобрать ответ Jira — вероятно, нет авторизации. Войдите в Jira и повторите поиск.</div>';
                 return;
@@ -775,34 +848,12 @@ function getJiraTask(requestOptions) {
                 return;
             }
 
-            const matchedItems = table.match(/(\w+-\d+">.*?).<\/a>/gmi)?.filter(filterItems) || [];
-            const matchedNumbers = table.match(/(">.)*?([0-9]+)\n/gm);
-            const searchText = document.getElementById('testJira').value;
-            const currentpics = table.match(/https:\/\/jira.skyeng.link\/images\/icons\/priorities\/.*svg/gm) || [];
-
-            let issues = '';
-            for (let i = 0; i < Math.min(issueKeys.length, 50); i++) {
-                if (matchedItems[i] && issueKeys[i]) {
-                    issues += formatIssue(matchedItems[i], matchedNumbers?.[i], issueKeys[i], searchText, currentpics[i], issueIds[i]);
-                }
-            }
-
-            document.getElementById('issuetable').innerHTML = issues;
-            hydratePriorityImages(document.getElementById('issuetable'));
+            drawJiraRows(parseJiraRows(table, issueKeys));
             const foundIssuesAmount = issueKeys.length;
 
             // ceil: при ровно 50 задачах раньше появлялась пустая вторая страница.
             addPageSwitcher(Math.ceil(foundIssuesAmount / 50));
             document.getElementById('foundIssuesAmount').innerHTML = `Всего найдено задач: ${foundIssuesAmount}`;
-
-            addJiraIssueOnClickEvent(document.querySelectorAll('.jiraissues'), issueKeys);
-            addFavouritesOnClickEvent(
-                document.getElementsByName('addtofavourites'),
-                document.getElementsByName('buglinks'),
-                document.getElementsByName('issueIds'),
-                document.getElementById('favouriteissuetable')
-            );
-            addRefreshIssueOnClickEvent(document.querySelectorAll('.refreshissues'), issueIds);
 
             switchJiraPages();
         } else {
@@ -833,9 +884,9 @@ function switchJiraPages() {
                     if (response?.success) {
                         // Ответ может быть HTML (логин/502) — снимаем скелетон
                         // и показываем понятное сообщение вместо вечной загрузки.
-                        let issueKeys, table, displayed;
+                        let issueKeys, table;
                         try {
-                            ({ issueKeys, table, displayed } = JSON.parse(response.fetchansver).issueTable);
+                            ({ issueKeys, table } = JSON.parse(response.fetchansver).issueTable);
                         } catch {
                             document.getElementById('issuetable').innerHTML = '<div class="jiras-empty">Не удалось разобрать ответ Jira — вероятно, нет авторизации. Войдите в Jira и повторите поиск.</div>';
                             return;
@@ -846,31 +897,7 @@ function switchJiraPages() {
                             return;
                         }
 
-                        const matchedItems = table.match(/(\w+-\d+">.*?).<\/a>/gmi)?.filter(filterItems) || [];
-                        const matchedNumbers = table.match(/(">.)*?([0-9]+)\n/gm);
-                        const ids = Array.from(table.matchAll(/<tr id="issuerow(\d+)"/g), m => m[1]);
-                        const currentpics = table.match(/https:\/\/jira.skyeng.link\/images\/icons\/priorities\/.*svg/gm) || [];
-                        const searchText = document.getElementById('testJira').value;
-                        const switcher = Number(page.getAttribute('value'));
-
-                        let issues = '';
-                        for (let i = 0; i < displayed; i++) {
-                            if (matchedItems[i] && issueKeys[+i + switcher]) {
-                                issues += formatIssue(matchedItems[i], matchedNumbers?.[i], issueKeys[+i + switcher], searchText, currentpics[i], ids[i]);
-                            }
-                        }
-
-                        document.getElementById('issuetable').innerHTML = issues;
-                        hydratePriorityImages(document.getElementById('issuetable'));
-
-                        addJiraIssueOnClickEvent(document.querySelectorAll('.jiraissues'), issueKeys);
-                        addFavouritesOnClickEvent(
-                            document.getElementsByName('addtofavourites'),
-                            document.getElementsByName('buglinks'),
-                            document.getElementsByName('issueIds'),
-                            document.getElementById('favouriteissuetable')
-                        );
-                        addRefreshIssueOnClickEvent(document.querySelectorAll('.refreshissues'), ids);
+                        drawJiraRows(parseJiraRows(table, issueKeys, Number(page.getAttribute('value'))));
                     } else {
                         document.getElementById('issuetable').innerHTML = '<div class="jiras-empty">Не удалось получить задачи Jira. Повторите поиск.</div>';
                         console.log('Ошибка при запросе: ', response?.error);
@@ -932,6 +959,7 @@ function getJiraOpenFormPress() {
         const jqlQuery = document.getElementById('JQLquery');
         if (jqlQuery) {
             jqlQuery.value = defqueryitem;
+            jiraManualJql = false;
         }
 
         // ═══ ЗАЩИТА ОТ ДУБЛЕЙ СЛУШАТЕЛЕЙ ═══
@@ -984,13 +1012,8 @@ function getJiraOpenFormPress() {
 
         checkJiraToken();
 
-        if (localStorage.getItem('bugsarray')) {
-            // Повреждённый кэш не должен ронять панель Jira
-            const parsedFavs = readJsonLocal('bugsarray', []);
-            favissues = Array.isArray(parsedFavs) ? parsedFavs : [];
-
-            renderFavorites();
-        }
+        loadFavorites();
+        renderFavorites();
 
         if (!isFirstOpen) {
             // Повторное открытие: только обновили токен/избранное — слушатели уже висят
@@ -1031,6 +1054,7 @@ function getJiraOpenFormPress() {
 
                     if (testJira) {
                         testJira.value = jiraAutoText = btn.val();
+                        jiraManualJql = false;
                     }
 
                     getJiraTasks?.click();
@@ -1039,16 +1063,22 @@ function getJiraOpenFormPress() {
 
                     if (jqlQueryEl) {
                         jqlQueryEl.value = btn.val();
-
-                        if (btn.custom) {
-                            jqlQueryEl.oninput = function () {
-                                localStorage.setItem('customquery', this.value);
-                            };
-                        }
+                        jiraManualJql = false;
                     }
                 }
             });
         });
+
+        // Запрос поправили руками — выполним его. Как «Custom» сохраняем только набранное в самом «Custom»
+        document.getElementById('JQLquery')?.addEventListener('input', function () {
+            if (document.getElementById('customQuery')?.classList.contains('active-query')) {
+                localStorage.setItem('customquery', this.value);
+            } else {
+                jiraManualJql = true;
+            }
+        });
+        // Снова ищут словом — возвращаемся к запросу выбранной кнопки
+        document.getElementById('testJira')?.addEventListener('input', () => { jiraManualJql = false; });
 
         // Favourite logic
         document.getElementById('favouriteBugs')?.addEventListener('click', function () {
@@ -1095,7 +1125,7 @@ function getJiraOpenFormPress() {
                     const jqlQueryEl = document.getElementById('JQLquery');
 
                     if (jqlQueryEl) {
-                        jqlQueryEl.value = queries[id];
+                        if (!jiraManualJql || !jqlQueryEl.value.trim()) jqlQueryEl.value = queries[id];
                         // encodeURIComponent: encodeURI не кодирует & и +, и запрос
                         // «C++» или «A&B» обрезался/искажался в теле формы.
                         requesttojiratext = encodeURIComponent(jqlQueryEl.value);
@@ -1108,7 +1138,8 @@ function getJiraOpenFormPress() {
         });
 
         const handleSearchJiraByEnter = event => {
-            if (event.key === 'Enter') {
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault(); // в JQL не добавляем перенос строки, для него — Shift+Enter
                 document.getElementById('getJiraTasks')?.click();
             }
         };

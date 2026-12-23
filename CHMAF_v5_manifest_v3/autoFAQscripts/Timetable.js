@@ -20,6 +20,7 @@ const win_TimetableUI = `
     #AF_TimetableUI .tt-les b { color: #fff; font-weight: 600; }
     #AF_TimetableUI .tt-les.dim { opacity: .2; }
     #AF_TimetableUI .tt-free { padding: 7px 8px; border: 1px dashed #2f6b52; border-radius: 9px; color: #86efac; font-size: 13px; line-height: 1.3; }
+    #AF_TimetableUI .tt-free.part { border-color: #2f5b7a; color: #93d5f7; }
     #AF_TimetableUI .tt-free.no { border-color: #66552a; color: #fde08a; }
 </style>
 <div class="cx" style="--w:1050px">
@@ -53,10 +54,12 @@ hideWindowOnDoubleClick('AF_TimetableUI');
 const ttEl = (id) => document.getElementById(id);
 const ttArray = (value) => (Array.isArray(value) ? value : []);
 const ttGuard = cxGuard();
-const ttState = { week: 0, asked: false, tab: 'week', lessons: [], slots: [], regular: [], filter: null, open: null };
+const ttState = { week: 0, asked: false, tab: 'week', lessons: [], slots: [], regular: [], filter: null, open: null, loadedId: '', loadedAt: 0 };
 
 const TT_DAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const TT_HOUR = 60 * 60 * 1000;
+const TT_MIN_FREE = 25;               // самый короткий урок, мин: меньший остаток слота не показываем
+const TT_FRESH = 5 * 60 * 1000;       // старше — при открытии окна обновляем
 const ttPad = (n) => String(n).padStart(2, '0');
 
 // ── Время: всё показываем по Москве ─────────────────────────
@@ -73,7 +76,7 @@ function ttWeekly(value) {
     const match = String(value ?? '').match(/T(\d+):(\d+):/);
     if (!match) return null;
     const hours = Number(match[1]) + 3;
-    return { day: Math.floor(hours / 24) % 7, time: `${ttPad(hours % 24)}:${match[2]}` };
+    return { day: Math.floor(hours / 24) % 7, time: `${ttPad(hours % 24)}:${match[2]}`, min: (hours % (7 * 24)) * 60 + Number(match[2]) };
 }
 
 /** Понедельник 00:00 и воскресенье 23:59:59 по Москве. */
@@ -105,6 +108,9 @@ function ttMessage(text, tone = '') {
 async function loadTimetable() {
     const teacherId = ttEl('tt-teacher-id').value.trim();
     if (!/^[1-9]\d{0,14}$/.test(teacherId)) {
+        ttGuard.cancel(); // ответ прошлого запроса не должен заменить это сообщение
+        ttEl('tt-load-btn').disabled = false;
+        ttEl('inputTeachInfo').textContent = '';
         ttMessage('Введите числовой ID преподавателя', 'bad');
         return;
     }
@@ -114,6 +120,8 @@ async function loadTimetable() {
     const button = ttEl('tt-load-btn');
     ttState.asked = true;
     button.disabled = true;
+    if (ttState.loadedId !== teacherId) ttEl('inputTeachInfo').textContent = `· ${teacherId}`;
+    ttState.loadedAt = 0;
     ttEl('tt-legend').replaceChildren();
     ttEl('tt-details').hidden = true;
     ttEl('tt-result-table').innerHTML = chmafSkeletons(6);
@@ -190,13 +198,24 @@ function ttAccept(rawData, teacherId) {
             tone: status[0], status: status[1]
         };
     };
+    // Сервер присылает и занятия за пределами недели — берём только её
+    const weekFrom = getWeekDates(ttState.week).days[0].getTime();
+    const weekTo = weekFrom + 7 * 24 * TT_HOUR;
     const dated = (item) => {
-        const d = ttMsk(item.startAt);
-        return d && { day: (d.getUTCDay() + 6) % 7, time: ttTime(item.startAt), end: ttTime(item.endAt) };
+        const start = ttMsk(item.startAt)?.getTime();
+        if (start == null) return null;
+        const end = ttMsk(item.endAt)?.getTime() ?? start;
+        const range = { from: start / 60000, to: end / 60000, end: ttTime(item.endAt) };
+        if (start < weekFrom && end > weekFrom) return { ...range, day: 0, time: '00:00' }; // отпуск, начавшийся раньше
+        if (start < weekFrom || start >= weekTo) return null;
+        return { ...range, day: (new Date(start).getUTCDay() + 6) % 7, time: ttTime(item.startAt) };
     };
     const weekly = (item) => {
         const start = ttWeekly(item.startAt);
-        return start && { ...start, end: ttWeekly(item.endAt)?.time || '—' };
+        if (!start) return null;
+        const end = ttWeekly(item.endAt);
+        const to = end ? end.min + (end.min < start.min ? 7 * 24 * 60 : 0) : start.min;
+        return { day: start.day, time: start.time, end: end?.time || '—', from: start.min, to };
     };
     const place = (list, where, make) => ttArray(list).map((item) => { const p = where(item); return p && make(item, p); }).filter(Boolean);
     const slot = (item, p) => ({ ...p, blocked: ttArray(item.types).some((t) => String(t).includes('no_new')), types: ttArray(item.types).join(', ') });
@@ -211,17 +230,54 @@ function ttAccept(rawData, teacherId) {
     ttState.regularSlots = place(data.regularSlots, weekly, slot);
     ttState.filter = null;
     ttState.open = null;
+    ttState.loadedId = teacherId;
+    ttState.loadedAt = Date.now();
 
     const name = [data.user?.name, data.user?.surname].filter(Boolean).join(' ');
     ttEl('inputTeachInfo').textContent = `· ${name ? `${name}, ` : ''}${teacherId}`;
     ttDraw();
+    if (ttState.week === 0) ttScrollToNow();
 }
 
 // ── Отрисовка ───────────────────────────────────────────────
+/** Свободные части слота: занятия вырезаем, остаток короче самого короткого урока отбрасываем. */
+function ttFreeParts(slot, busy) {
+    let parts = [[slot.from, slot.to]];
+    for (const l of busy) {
+        parts = parts.flatMap(([from, to]) => (l.to <= from || l.from >= to ? [[from, to]] : [[from, l.from], [l.to, to]].filter(([a, b]) => b > a)));
+    }
+    if (parts.length === 1 && parts[0][0] === slot.from && parts[0][1] === slot.to) return parts; // не занят — показываем любой длины
+    return parts.filter(([from, to]) => to - from >= TT_MIN_FREE);
+}
+const ttClock = (minutes) => { const m = ((minutes % 1440) + 1440) % 1440; return `${ttPad(Math.floor(m / 60))}:${ttPad(m % 60)}`; };
+
+/** Прокручивает сетку к текущему часу и сегодняшнему дню. */
+function ttScrollToNow() {
+    const scroll = ttEl('tt-result-table').querySelector('.tt-scroll');
+    if (!scroll || ttState.tab !== 'week') return;
+    const now = ttTime(Date.now() - TT_HOUR); // час назад: видно и урок, который идёт сейчас
+    const row = [...scroll.querySelectorAll('.tt-hour')].find((el) => el.textContent >= now);
+    const day = scroll.querySelector('.tt-day.now');
+    const box = scroll.getBoundingClientRect();
+    if (row && now < '23') scroll.scrollTop += row.getBoundingClientRect().top - box.top - (day?.offsetHeight || 0);
+    if (day) scroll.scrollLeft += day.getBoundingClientRect().left - box.left - 60;
+}
+
 function ttDraw() {
     const weekTab = ttState.tab === 'week';
     const lessons = weekTab ? ttState.lessons : ttState.regular;
     const slots = weekTab ? ttState.slots : ttState.regularSlots;
+
+    // Отменённые и перенесённые занятия время освобождают
+    const busy = lessons.filter((l) => !['cancel', 'gone', 'moved'].includes(l.tone));
+    const free = slots.map((slot) => {
+        const parts = ttFreeParts(slot, busy);
+        const whole = parts.length === 1 && parts[0][0] === slot.from && parts[0][1] === slot.to;
+        return { ...slot, parts, kind: slot.blocked ? 'no' : whole ? 'open' : 'part' };
+    }).filter((s) => s.parts.length);
+    const freeCount = (kind) => free.filter((s) => s.kind === kind).length;
+    const old = ttEl('tt-result-table').querySelector('.tt-scroll');
+    const scrolled = old && [old.scrollTop, old.scrollLeft];
 
     const counts = new Map();
     for (const l of lessons) counts.set(l.status, { tone: l.tone, n: (counts.get(l.status)?.n || 0) + 1 });
@@ -229,25 +285,28 @@ function ttDraw() {
         cxSeg('tt-tabs', [['week', `Эта неделя · ${ttState.lessons.length}`], ['regular', `Постоянные · ${ttState.regular.length}`]], ttState.tab) +
         (weekTab ? [...counts].sort((a, b) => b[1].n - a[1].n).map(([label, c]) =>
             `<button type="button" class="cx-t cx-tb cx-ls s-${c.tone}" data-status="${chmafEsc(label)}" aria-pressed="${ttState.filter === label}" title="Показать только эти занятия">${chmafEsc(label)} ${c.n}</button>`).join('') : '') +
-        (slots.length ? `<span class="cx-t ok">Открытых слотов ${slots.length}</span>` : '');
+        [['open', 'ok', 'Открыто', 'Слот свободен целиком'], ['part', 'bl', 'Частично', `Часть слота занята, свободно от ${TT_MIN_FREE} минут`], ['no', 'wr', 'Без новых', 'Свободно, но не для новых учеников']]
+            .map(([kind, tone, label, hint]) => (freeCount(kind) ? `<span class="cx-t ${tone}" title="${hint}">${label} ${freeCount(kind)}</span>` : '')).join('');
 
     const root = ttEl('tt-result-table');
-    if (!lessons.length && !slots.length) {
+    if (!lessons.length && !free.length) {
         root.innerHTML = cxEmpty(weekTab ? 'На этой неделе занятий и открытых слотов нет' : 'Постоянных занятий нет');
         return;
     }
 
-    // Слот под занятием не рисуем: видно занятие. Отменённые и перенесённые время освобождают
-    const busy = new Set(lessons.filter((l) => !['cancel', 'gone', 'moved'].includes(l.tone)).map((l) => `${l.day} ${l.time}`));
     const cells = new Map();
     const put = (day, time, html) => cells.set(`${day} ${time}`, (cells.get(`${day} ${time}`) || '') + html);
     lessons.forEach((l, i) => put(l.day, l.time,
         `<button type="button" class="tt-les s-${l.tone}" data-i="${i}" title="${chmafEsc(`${l.name} · ${l.time}–${l.end}`)}">` +
         `<b>${chmafEsc(l.name)}</b><span>${l.isGroup ? 'Группа ' : ''}${chmafEsc(l.id || 'без ID')}</span><span>${chmafEsc(weekTab ? l.status : `до ${l.end}`)}</span></button>`));
-    slots.filter((s) => !busy.has(`${s.day} ${s.time}`)).forEach((s) => put(s.day, s.time,
-        `<div class="tt-free ${s.blocked ? 'no' : ''}" title="${chmafEsc(s.types)}">${s.blocked ? 'Без новых' : 'Открыт'}<br>до ${s.end}</div>`));
+    free.forEach((s) => {
+        const whole = s.parts.length === 1 && s.parts[0][0] === s.from && s.parts[0][1] === s.to;
+        const label = { open: 'Открыт', part: 'Частично', no: 'Без новых' }[s.kind];
+        const when = whole ? `до ${s.end}` : s.parts.map(([from, to]) => `${ttClock(from)}–${ttClock(to)}`).join('<br>');
+        put(s.day, s.time, `<div class="tt-free ${s.kind}" title="${chmafEsc(`Слот ${s.time}–${s.end}${s.types ? ` · ${s.types}` : ''}`)}">${label}<br>${when}</div>`);
+    });
 
-    const times = [...new Set([...lessons, ...slots].map((x) => x.time))].sort();
+    const times = [...new Set([...lessons, ...free].map((x) => x.time))].sort();
     const { days } = getWeekDates(ttState.week);
     const today = new Date(Date.now() + 3 * TT_HOUR).toISOString().slice(0, 10);
     const head = TT_DAYS.map((d, i) => weekTab
@@ -255,6 +314,8 @@ function ttDraw() {
         : `<div class="tt-day">${d}</div>`).join('');
     root.innerHTML = `<div class="tt-scroll"><div class="tt-grid"><div class="tt-day"><small>МСК</small></div>${head}${times.map((time) =>
         `<div class="tt-hour">${time}</div>${TT_DAYS.map((_, day) => `<div class="tt-cell">${cells.get(`${day} ${time}`) || ''}</div>`).join('')}`).join('')}</div></div>`;
+    const scroll = root.querySelector('.tt-scroll');
+    if (scrolled) [scroll.scrollTop, scroll.scrollLeft] = scrolled;
     ttDim();
     ttShowDetails();
 }
@@ -308,6 +369,10 @@ ttEl('tt-next-week').addEventListener('click', () => changeWeek(ttState.week + 1
 ttEl('tt-this-week').addEventListener('click', () => changeWeek(0));
 ttEl('tt-load-btn').addEventListener('click', loadTimetable);
 ttEl('tt-refresh').addEventListener('click', loadTimetable);
+ttEl('tt-teacher-id').addEventListener('input', (event) => {
+    const clean = event.target.value.replace(/\D/g, '');
+    if (clean !== event.target.value) event.target.value = clean;
+});
 ttEl('tt-teacher-id').addEventListener('keydown', (event) => { if (event.key === 'Enter') loadTimetable(); });
 ttEl('tt-viz-search').addEventListener('input', ttDim);
 ttEl('tt-legend').addEventListener('click', (event) => {
@@ -341,6 +406,8 @@ ttMessage('Введите ID преподавателя. Если открыт �
 function getbutTimetableButtonPress() {
     if (!cxToggle('AF_TimetableUI')) return;
     updateWeekDisplay();
-    if (cxAutofill(ttEl('tt-teacher-id'), cxChatUser().teacherId)) loadTimetable();
+    const changed = cxAutofill(ttEl('tt-teacher-id'), cxChatUser().teacherId);
+    const stale = ttState.asked && ttEl('tt-teacher-id').value && Date.now() - ttState.loadedAt > TT_FRESH;
+    if (changed || stale) loadTimetable();
 }
 window.getbutTimetableButtonPress = getbutTimetableButtonPress;

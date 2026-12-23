@@ -5,8 +5,8 @@
  *     к внутренним API блокирует CORS, а service worker ходит с правами расширения.
  *     Разрешены только адреса из GET_RULES / POST_RULES — новый эндпоинт в модуле
  *     нужно добавить и сюда, иначе вернётся «Запрещённый адрес запроса».
- *  2. Хранит напоминания. Время отслеживают вкладки CRM, а сработавшее напоминание
- *     этот файл отдаёт одной из них — поэтому сигнал приходит один раз.
+ *  2. Хранит напоминания. Время отслеживают вкладки CRM,
+ *     а сработавшее напоминание этот файл отдаёт одной вкладке — поэтому сигнал приходит один раз.
  *
  * Ответ на запрос: { success: true, fetchansver, fetchAnswer, status, url, redirected }
  *              или { success: false, error, status }.
@@ -14,8 +14,15 @@
  * отличают «нужна авторизация» от прочих ошибок.
  */
 
-/** Лимит одного запроса: зависший сервер не должен подвешивать окна расширения. */
-const FETCH_TIMEOUT_MS = 30000;
+/**
+ * Лимит одного запроса: зависший сервер не должен подвешивать окна расширения.
+ * Меньше 30 с: если ответа на fetch нет 30 с, Chrome может остановить service worker,
+ * и вместо понятной ошибки вкладка увидит закрытый порт.
+ */
+const FETCH_TIMEOUT_MS = 25000;
+
+/** Лимит размера картинки из Confluence. */
+const IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 
 /* ============================================================
  *  РАЗРЕШЁННЫЕ АДРЕСА: [хост, путь]
@@ -69,9 +76,10 @@ function isTrustedSender(sender) {
     }
 }
 
-const timeoutSignal = () => (typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-    ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
-    : undefined);
+/** Текст ошибки для оператора. Прерывает запросы только таймаут; старые версии Chrome называют его AbortError. */
+const fetchErrorText = (error) => (error.name === 'TimeoutError' || error.name === 'AbortError'
+    ? `Сервер не ответил за ${FETCH_TIMEOUT_MS / 1000} с`
+    : error.message);
 
 async function handleFetch(request) {
     let status = 0;
@@ -80,7 +88,7 @@ async function handleFetch(request) {
         const method = String(options.method || 'GET').toUpperCase();
         if (!isAllowedRequest(request.fetchURL, method)) throw new Error('Запрещённый адрес запроса');
 
-        const init = { method, signal: timeoutSignal() };
+        const init = { method, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) };
         for (const key of OPTION_KEYS) if (options[key] !== undefined) init[key] = options[key];
 
         const response = await fetch(request.fetchURL, init);
@@ -93,10 +101,7 @@ async function handleFetch(request) {
         // fetchansver — исторический ключ, его ждут все модули.
         return { success: true, fetchansver: text, fetchAnswer: text, status, url: response.url, redirected: response.redirected };
     } catch (error) {
-        const message = error.name === 'TimeoutError'
-            ? `Сервер не ответил за ${FETCH_TIMEOUT_MS / 1000} с`
-            : error.message;
-        return { success: false, error: message, status };
+        return { success: false, error: fetchErrorText(error), status };
     }
 }
 
@@ -107,18 +112,23 @@ async function handleImage(request) {
         if (u.protocol !== 'https:' || !/^confluence\.skyeng\.(link|tech)$/i.test(u.hostname)) {
             throw new Error('Запрещённый адрес запроса');
         }
-        const response = await fetch(u.href, { credentials: 'include', signal: timeoutSignal() });
+        const response = await fetch(u.href, { credentials: 'include', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const type = (response.headers.get('content-type') || '').split(';')[0].trim();
         if (!/^image\//i.test(type)) throw new Error('Не изображение');
+        // Размер по заголовку — чтобы не качать лишнее; заголовка может не быть, поэтому ниже проверяем и сам файл.
+        if (Number(response.headers.get('content-length')) > IMAGE_MAX_BYTES) {
+            response.body?.cancel().catch(() => {});
+            throw new Error('Файл слишком большой');
+        }
         const buf = await response.arrayBuffer();
-        if (buf.byteLength > 12 * 1024 * 1024) throw new Error('Файл слишком большой');
+        if (buf.byteLength > IMAGE_MAX_BYTES) throw new Error('Файл слишком большой');
         let bin = '';
         const bytes = new Uint8Array(buf);
         for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
         return { success: true, dataUrl: `data:${type};base64,${btoa(bin)}` };
     } catch (error) {
-        return { success: false, error: error.message };
+        return { success: false, error: fetchErrorText(error) };
     }
 }
 
@@ -176,14 +186,14 @@ async function showReminder(r) {
     tabs.sort((a, b) => Number(b.active) - Number(a.active));
     for (const tab of tabs) {
         try {
-            await chrome.tabs.sendMessage(tab.id, { action: 'reminderFired', title, message });
+            await chrome.tabs.sendMessage(tab.id, { action: 'reminderFired', title, message, text: r.text });
             return true;
         } catch (_) { /* во вкладке нет контент-скрипта — пробуем следующую */ }
     }
     return false;
 }
 
-/** Вкладка сообщила, что время подошло. Запросы идут по очереди: второй вкладке показывать уже нечего. */
+/** Время подошло: об этом сообщила вкладка. Запросы идут по очереди: второй вкладке показывать уже нечего. */
 function fireDueReminders() {
     return withReminders(async (list) => {
         const now = Date.now();

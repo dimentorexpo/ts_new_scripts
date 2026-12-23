@@ -75,7 +75,7 @@
     const SELECTORS = {
         container: '[class*="Operator_DialogsList"]',
         card: '[class*="DialogsCard_Card"]',
-        timer: '[class*="DialogsCard_Timer"]'
+        timers: '[class*="DialogsCard_Timers"]'
     };
 
     // Вспомогательная функция для получения текущего "живого" iframe
@@ -110,25 +110,60 @@
     }
 
     function savePinned() {
-        if (pinnedOrder.length > 100) pinnedOrder = pinnedOrder.slice(-100);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(pinnedOrder));
-    }
-
-    function getSecondsFromCard(card) {
-        // Используем универсальный селектор таймера
-        const timerEl = card.querySelector(SELECTORS.timer);
-        let timeStr = timerEl ? timerEl.textContent.trim() : null;
-        if (!timeStr) {
-            const match = card.textContent.match(/\b(\d{2}:\d{2}(?::\d{2})?)\b/);
-            if (match) timeStr = match[1];
+        // Лишними считаем давно закрытые чаты: тот, что на экране, из списка не выпадает
+        if (pinnedOrder.length > 100) {
+            const onScreen = new Set([...(activeContainer?.querySelectorAll(SELECTORS.card) || [])].map((card) => card.dataset.convId));
+            let extra = pinnedOrder.length - 100;
+            pinnedOrder = pinnedOrder.filter((id) => onScreen.has(id) || extra-- <= 0);
         }
-        if (!timeStr) return Infinity;
-
-        const parts = timeStr.split(':').map(Number);
-        if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-        if (parts.length === 2) return parts[0] * 60 + parts[1];
-        return Infinity;
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(pinnedOrder)); } catch (e) { console.error('ChMAF: LS Save Error', e); }
     }
+
+    // Закрепили чат в другой вкладке AutoFAQ — показываем и здесь
+    window.addEventListener('storage', (event) => {
+        if (event.key !== STORAGE_KEY) return;
+        pinnedOrder = [];
+        loadPinned();
+        if (activeContainer) sortDialogs(activeContainer);
+    });
+
+    // ─── Порядок чатов ───
+    // Таймеры карточки: [0] общее время диалога, растёт; [1] ожидание ответа; [2] до автозакрытия, убывает.
+    const toSeconds = (text) => {
+        const time = String(text || '').match(/\d{1,3}(?::\d{2}){1,2}/)?.[0];
+        return time ? time.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : null;
+    };
+
+    // Растёт таймер ответа или убывает, AutoFAQ нигде не говорит — узнаём сами, сравнивая соседние проверки
+    const TIMER_KEY = 'chmafAnswerTimerDir';
+    let answerDir = 0; // 1 — растёт, -1 — убывает, 0 — ещё не знаем
+    try { answerDir = Math.sign(Number(localStorage.getItem(TIMER_KEY))) || 0; } catch (e) { /* узнаем заново */ }
+    let dirVotes = 0;
+    const lastAnswer = new Map(); // чат → прошлое значение
+    function learnAnswerDir(id, value) {
+        const step = value - lastAnswer.get(id);
+        lastAnswer.set(id, value);
+        if (!step || Math.abs(step) > 10) return; // NaN, без изменений или таймер начался заново
+        dirVotes = Math.max(-5, Math.min(5, dirVotes + Math.sign(step)));
+        if (Math.abs(dirVotes) < 3 || Math.sign(dirVotes) === answerDir) return;
+        answerDir = Math.sign(dirVotes);
+        try { localStorage.setItem(TIMER_KEY, String(answerDir)); } catch (e) { /* узнаем заново */ }
+    }
+
+    /** [очередь, время]: меньше — выше. Новые → ждут нашего ответа → ждём клиента. */
+    function cardRank(card) {
+        const [total, answer, close] = [...(card.querySelector(SELECTORS.timers)?.children || [])].map((node) => toSeconds(node.textContent));
+        const id = card.dataset.convId;
+        if (id && answer != null) learnAnswerDir(id, answer);
+
+        if (close != null) return [2, close];                         // ближайшие к автозакрытию выше
+        if (answer == null) return [0, -(total ?? 0)];                // ещё не отвечали: дольше ждущие выше
+        return [1, answerDir > 0 ? -answer : answerDir < 0 ? answer : -(total ?? 0)];
+    }
+
+    /** Курсор над списком и недавно двигался: сейчас кликнут, карточки из-под него не убираем. */
+    let pointerAt = 0;
+    const isPointing = () => Date.now() - pointerAt < 5000;
 
     const PIN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4-1-6zM12 15v6"/></svg>';
 
@@ -139,7 +174,7 @@
         pinnedOrder = pinnedOrder.includes(id) ? pinnedOrder.filter((x) => x !== id) : [...pinnedOrder, id];
         savePinned();
         const container = card.closest(SELECTORS.container);
-        if (container) sortDialogs(container);
+        if (container) sortDialogs(container, true);
     }
 
     /** Булавка на карточке: у закреплённых видна всегда, у остальных — при наведении. */
@@ -166,7 +201,8 @@
         if (pin.title !== title) { pin.title = title; pin.setAttribute('aria-label', title); }
     }
 
-    function sortDialogs(container) {
+    /** force — порядок меняет сам оператор: курсор над списком не мешает. */
+    function sortDialogs(container, force = false) {
         if (isDragging || !container || !container.parentNode) return;
 
         // ИСПРАВЛЕНО: querySelectorAll вместо querySelector для получения всех карточек
@@ -188,7 +224,9 @@
         });
 
         pinnedElements.sort((a, b) => pinnedOrder.indexOf(a.dataset.convId) - pinnedOrder.indexOf(b.dataset.convId));
-        autoDialogs.sort((a, b) => getSecondsFromCard(a) - getSecondsFromCard(b));
+        const ranks = new Map(autoDialogs.map((card) => [card, cardRank(card)]));
+        autoDialogs.sort((a, b) => ranks.get(a)[0] - ranks.get(b)[0] || ranks.get(a)[1] - ranks.get(b)[1]);
+        if (!force && isPointing()) return;
 
         const finalOrder = [...pinnedElements, ...autoDialogs];
         let orderChanged = false;
@@ -250,7 +288,7 @@
                 savePinned();
             }
 
-            sortDialogs(currentContainer);
+            sortDialogs(currentContainer, true);
         });
 
         card.addEventListener('dragover', function (e) {
@@ -378,6 +416,8 @@
             // Если вернулись на /assigned и фреймворк создал новый контейнер
             if (container !== activeContainer) {
                 activeContainer = container;
+                container.addEventListener('pointermove', () => { pointerAt = Date.now(); }, { passive: true });
+                container.addEventListener('pointerleave', () => { pointerAt = 0; });
                 if (listObserver) listObserver.disconnect();
 
                 // Универсальный поиск карточек
@@ -422,6 +462,11 @@
 
                 const doc = getActiveIframeDoc();
                 if (!doc) return setCloseBlocked(null, false);
+
+                // AutoFAQ может отдать карточку другому чату — отметка прежнего на ней не нужна
+                doc.querySelectorAll('[data-my-tag="no-tag"]').forEach((mark) => {
+                    if (mark.dataset.conv !== mark.closest('[data-conv-id]')?.dataset.convId) mark.remove();
+                });
                 const currentUrl = doc.location ? doc.location.pathname : window.location.pathname;
                 const urlParts = currentUrl.split('/').filter(Boolean);
                 const currentConvId = urlParts[urlParts.length - 1];
@@ -453,6 +498,7 @@
                 if (!existing) {
                     existing = doc.createElement('span');
                     existing.setAttribute("data-my-tag", "no-tag");
+                    existing.dataset.conv = convElement.dataset.convId;
                     existing.classList.add('skyeng-mod-tag');
                     convElement.append(existing);
                 }

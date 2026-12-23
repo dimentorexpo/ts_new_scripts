@@ -141,6 +141,7 @@ async function whoAmI() {
         if (!parsed) continue;
         operatorFullTitle = parsed.title;
         opsection = parsed.section; // ⚡ уже trim → строгие сравнения 'ТП' везде работают
+        operatorIdCheckAt = Date.now();
         findOperator(operatorFullTitle);
         whoAmICompleted = true;
         return true;
@@ -148,6 +149,14 @@ async function whoAmI() {
     return false;
 }
 window.whoAmI = whoAmI;
+
+// ID нужен «Моим чатам» и «Забрать». Запрос мог сорваться при входе — повторяем, пока ID не найдётся
+let operatorIdCheckAt = 0;
+function ensureOperatorId() {
+    if (operatorId || !whoAmICompleted || document.hidden || Date.now() - operatorIdCheckAt < 15_000) return;
+    operatorIdCheckAt = Date.now();
+    findOperator(operatorFullTitle);
+}
 
 function readCsrfFromCookie() {
     const match = document.cookie.match(/csrf_token=([^;]*)/);
@@ -388,7 +397,10 @@ async function setChatPayload(chatId, elements, failText) {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ conversationId: chatId, elements })
         });
-        if (response.ok) return true;
+        if (response.ok) {
+            window.dispatchEvent(new CustomEvent('chmafPayloadSaved', { detail: { chatId, elements } })); // окно «Темы и теги» отметит новое
+            return true;
+        }
         window.showCustomAlert?.(`${failText} (HTTP ${response.status})`, 'error');
     } catch (error) {
         console.error('[ChMAF] payload:', error);
@@ -397,10 +409,6 @@ async function setChatPayload(chatId, elements, failText) {
     return false;
 }
 window.setChatPayload = setChatPayload;
-
-function newTaggg(tagName) {
-    return setChatPayload(getChatId(), [{ name: 'tags', value: [tagName] }], 'Тег не поставлен');
-}
 
 async function doOperationsWithHistory(body = '') {
     if (typeof body !== 'string' && typeof body !== 'object') throw new Error('body must be string or object');
@@ -486,12 +494,19 @@ function initObservers() {
         return;
     }
     new MutationObserver(scheduleProcessAll).observe(document.body, { childList: true, subtree: true });
-    if (location.host.includes('autofaq')) {
-        waitForIframeDoc((doc) => {
-            new MutationObserver(scheduleProcessAll).observe(doc.body, { childList: true, subtree: true });
-            scheduleProcessAll();
-        });
-    }
+}
+
+/**
+ * Область чатов живёт в iframe. AutoFAQ может перезагрузить его без обновления страницы,
+ * поэтому наблюдение за картинками и горячие клавиши подключаем к каждому новому документу (раз в секунду из uiTick).
+ */
+const watchedChatDocs = new WeakSet();
+function watchChatDoc(doc) {
+    if (!doc?.body || watchedChatDocs.has(doc)) return;
+    watchedChatDocs.add(doc);
+    new MutationObserver(scheduleProcessAll).observe(doc.body, { childList: true, subtree: true });
+    doc.addEventListener('keydown', onStatusHotkey);
+    scheduleProcessAll();
 }
 
 function getIframeDoc() {
@@ -501,15 +516,6 @@ function getIframeDoc() {
     if (!iframe) return null;
     try { return iframe.contentDocument || iframe.contentWindow?.document || null; }
     catch { return null; }
-}
-
-function waitForIframeDoc(callback) {
-    const tryGet = () => {
-        const doc = getIframeDoc();
-        if (doc && doc.body) callback(doc);
-        else setTimeout(tryGet, 200);
-    };
-    tryGet();
 }
 
 function processAll() {
@@ -523,23 +529,40 @@ const MEDIA_PLAYER_CSS = 'max-width:300px;display:block;margin-top:8px;border-ra
 
 function handleRootDocument(root, isOldUi) {
     const selector = isOldUi ? '.chat-messages a[href]' : 'div[class*="ChatMessages_RegularMessageContent"] a[href]';
+    // Сообщение перерисовали и ссылки больше нет — её картинка тоже не нужна
+    root.querySelectorAll('img[data-chmaf-preview]').forEach((img) => {
+        if (!img.chmafLink?.isConnected) img.remove();
+    });
+
     const links = root.querySelectorAll(selector);
     if (!links.length) return;
     links.forEach((link) => {
         if (link.dataset.processed === '1') return;
         const href = link.href || '';
         if (!href) return;
-        const mediaType = MEDIA_TYPES.find((t) => t.extensions.test(href));
+        // Расширение файла смотрим без параметров: у ссылок бывает хвост вида ?sig=…
+        let path = '';
+        try { path = new URL(href).pathname; } catch { return; }
+        const mediaType = MEDIA_TYPES.find((t) => t.extensions.test(path));
         if (mediaType) {
             link.dataset.processed = '1';
             insertMediaPreview(root, link, href, mediaType);
-        } else if (IMAGE_EXTENSIONS.test(href)) {
+        } else if (IMAGE_EXTENSIONS.test(path)) {
             link.dataset.processed = '1';
             const img = root.createElement('img');
+            img.dataset.chmafPreview = '1';
+            img.chmafLink = link;
+            // Ссылку прячем, а не убираем: AutoFAQ ею управляет, и без неё его интерфейс падал с ошибкой.
+            // Картинка не загрузилась — возвращаем ссылку, чтобы открыть её отдельно.
+            img.addEventListener('error', () => {
+                img.remove();
+                link.style.removeProperty('display');
+            }, { once: true });
             img.src = href; img.style.width = '120px'; img.style.cursor = 'zoom-in';
             img.dataset.full = href;
             img.addEventListener('click', openImageViewer);
-            link.replaceWith(img);
+            link.style.setProperty('display', 'none', 'important');
+            link.after(img);
         }
     });
 }
@@ -555,6 +578,8 @@ function insertMediaPreview(root, link, href, mediaType) {
     player.src = href; player.controls = true; player.preload = 'metadata';
     player.style.cssText = MEDIA_PLAYER_CSS + 'opacity:0;transition:opacity 0.3s ease;';
     player.dataset.type = mediaType.playerType;
+    // Не открылось — остаётся обычная ссылка над плеером
+    player.addEventListener('error', () => { label.remove(); player.remove(); }, { once: true });
     player.addEventListener('loadedmetadata', () => { player.style.opacity = '1'; }, { once: true });
     setTimeout(() => { if (player.style.opacity === '0') player.style.opacity = '1'; }, 1000);
     parent.insertAdjacentElement('afterend', label);
@@ -572,7 +597,21 @@ function openImageViewer(e) {
     img.style.cssText = 'max-width:90%;max-height:90%;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,0.7);';
     overlay.appendChild(img);
     document.body.appendChild(overlay);
-    overlay.addEventListener('click', () => overlay.remove());
+
+    const before = document.activeElement;
+    const close = () => {
+        overlay.remove();
+        before?.focus?.({ preventScroll: true });
+    };
+    overlay.addEventListener('click', close);
+    overlay.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        close();
+    });
+    overlay.tabIndex = -1;
+    overlay.style.outline = 'none';
+    overlay.focus({ preventScroll: true }); // клик был в области чата, без этого Esc сюда не дойдёт
 }
 
 initObservers();
@@ -1066,8 +1105,11 @@ function uiTick() {
     updateContactPlaceholders();
     updateRecipientLabel();
     window.afSyncDraft?.();
+    window.themesSyncChat?.();
     applyLoginStatus();
     injectChatCardStyle();
+    watchChatDoc(getIframeDoc());
+    ensureOperatorId();
 }
 
 function ensureMaskButtonsPlacement() {
@@ -1163,6 +1205,8 @@ function findUuidIn(rootDoc, selector) {
 function getChatId() {
     const hrefnow = window.location.href;
     if (hrefnow.includes('skyeng.autofaq.ai/logs')) {
+        const fromAddress = window.location.pathname.split('/').find((part) => UUID_RE.test(part));
+        if (fromAddress) return fromAddress;
         const doc = getIframeDoc();
         const candidates = [];
         if (doc) {
@@ -1243,8 +1287,7 @@ function checkchats() {
 }
 window.checkchats = checkchats;
 
-// ⚡ injectChatCardStyle: пишем CSS только при изменении (кэш)
-let lastCssText = '';
+// ⚡ injectChatCardStyle: пишем CSS только при изменении
 function injectChatCardStyle() {
     const doc = getIframeDoc();
     if (!doc || !doc.head) return;
@@ -1255,8 +1298,7 @@ function injectChatCardStyle() {
         doc.head.appendChild(style);
     }
     const cssText = `[class*="DialogsCard_Card"] { background-color: var(--chat-card-bg, transparent) !important; transition: background-color 0.3s ease; }`;
-    if (lastCssText === cssText) return;
-    lastCssText = cssText;
+    if (style.textContent === cssText) return; // после перезагрузки области чатов стиль пустой — запишем снова
     style.textContent = cssText;
 }
 
@@ -1328,14 +1370,12 @@ window.applyEnLangHue = applyEnLangHue;
 applyEnLangHue();
 
 // Горячие клавиши
-if (window.location.host === 'skyeng.autofaq.ai' && window.location.pathname !== '/login') {
-    document.addEventListener('keydown', (event) => {
-        if (!event.altKey) return;
-        if (event.repeat) return;
-        if (event.code === 'KeyO') setStatusByOperator('Offline');
-        else if (event.code === 'KeyI') setStatusByOperator('Busy');
-    });
+function onStatusHotkey(event) {
+    if (!event.altKey || event.repeat || window.location.pathname === '/login') return;
+    if (event.code === 'KeyO') setStatusByOperator('Offline');
+    else if (event.code === 'KeyI') setStatusByOperator('Busy');
 }
+if (window.location.host === 'skyeng.autofaq.ai') document.addEventListener('keydown', onStatusHotkey);
 
 // ⚡ Banner removal С CLEANUP (было: setInterval навсегда)
 if (location.hostname === 'student.skyeng.ru') {

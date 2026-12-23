@@ -10,6 +10,7 @@
     const CF_BASE_DEFAULT = 'https://confluence.skyeng.link';
     const BASE_KEY = 'cfs_base';        // необязательный свой адрес Confluence (https, *.skyeng.link / *.skyeng.tech)
     const RECENT_KEY = 'cfs_recent';    // история поисковых запросов
+    const FILTERS_KEY = 'cfs_filters';  // { type, sort, title, space, spaceName }
     const RECENT_MAX = 8;
     const PAGE_SIZE = 20;
     const PINNED_SPACES = [
@@ -83,7 +84,7 @@
     hideWindowOnClick('AF_Confluence', 'cfs-hide');
 
     const $ = (id) => document.getElementById(id);
-    const state = { q: '', start: 0, total: 0, loading: false, authorized: false, searchId: 0, spaceKey: '' };
+    const state = { q: '', cql: '', start: 0, total: 0, loading: false, authorized: false, searchId: 0, spaceKey: '', needLogin: false };
 
     /* ---------- API ---------- */
 
@@ -114,8 +115,14 @@
         $('cfs-banner').classList.toggle('crm-hidden', !text);
     }
 
-    /** Проверка: залогинен ли оператор в Confluence. */
-    async function checkAuth() {
+    let authCheck = null;
+    /** Проверка: залогинен ли оператор в Confluence. Одновременные вызовы ждут одну проверку. */
+    function checkAuth() {
+        authCheck = authCheck || requestAuth().finally(() => { authCheck = null; });
+        return authCheck;
+    }
+
+    async function requestAuth() {
         setAuth('warn', 'проверка…');
         try {
             const user = await cfJson('/rest/api/user/current');
@@ -127,7 +134,7 @@
             state.authorized = false;
             if (isAuthError(e)) {
                 setAuth('bad', 'Нет авторизации');
-                showBanner('Вы не авторизованы в Confluence. Войдите на сайте в этом же браузере, затем вернитесь и нажмите «обновить».');
+                showBanner('Вы не авторизованы в Confluence. Войдите на сайте в этом же браузере и вернитесь сюда: вход проверится сам.');
             } else {
                 setAuth('bad', 'Confluence недоступен');
                 showBanner(`Не удалось связаться с Confluence (${e.message}). Проверьте VPN/сеть и нажмите «обновить».`);
@@ -135,6 +142,14 @@
         }
         return state.authorized;
     }
+
+    // Вернулись во вкладку, а входа не было — проверяем снова и повторяем поиск, который из-за этого не удался.
+    async function recheckAuth() {
+        if (document.hidden || win.style.display === 'none' || state.authorized || authCheck) return;
+        if (await checkAuth() && state.needLogin) runSearch(false);
+    }
+    document.addEventListener('visibilitychange', recheckAuth);
+    window.addEventListener('focus', recheckAuth);
 
     /* ---------- История запросов ---------- */
 
@@ -209,32 +224,38 @@
 
     function setLoading(on) {
         state.loading = on;
-        crmSetBusy($('cfs-go'), on);
         const more = $('cfs-more');
         if (more) { more.disabled = on; more.textContent = on ? 'Загрузка…' : 'Показать ещё'; }
     }
 
+    const LOGIN_TEXT = 'Войдите в Confluence и повторите поиск.';
+    const errorHtml = (text) => `<div class="crm-empty is-error">${crmEsc(text)}</div>`;
+
+    /**
+     * Новый поиск (append = false) начинается сразу, даже если прошлый ещё идёт: ответ на прошлый отбросим по searchId.
+     * append — следующая страница того же запроса, что на экране.
+     */
     async function runSearch(append) {
+        if (append && state.loading) return;
         const q = (append ? state.q : $('cfs-query').value).trim();
-        if (!q || state.loading) return;
+        if (!q) return;
         const box = $('cfs-results');
         const id = ++state.searchId;
 
-        if (!state.authorized && !(await checkAuth())) {
-            box.innerHTML = '<div class="crm-empty is-error">Нужна авторизация в Confluence — войдите и нажмите «обновить».</div>';
-            $('cfs-meta').textContent = '';
-            return;
-        }
-
         if (!append) {
-            state.q = q; state.start = 0; state.total = 0;
-            box.innerHTML = '<div class="crm-empty">Ищу…</div>';
+            state.q = q; state.cql = buildCql(q); state.start = 0; state.total = 0;
+            state.needLogin = false;
+            box.innerHTML = '<div class="crm-loading"><span class="crm-spinner"></span>Ищу…</div>';
             $('cfs-meta').textContent = '';
-            addRecent(q);
         }
+        box.querySelector('.is-error')?.remove();
         setLoading(true);
         try {
-            const path = `/rest/api/search?cql=${encodeURIComponent(buildCql(q))}&limit=${PAGE_SIZE}&start=${state.start}&excerpt=highlight`;
+            if (!state.authorized && !(await checkAuth())) throw Object.assign(new Error('нет входа'), { status: 401 });
+            if (id !== state.searchId) return;
+            if (!append) addRecent(q);
+
+            const path = `/rest/api/search?cql=${encodeURIComponent(state.cql)}&limit=${PAGE_SIZE}&start=${state.start}&excerpt=highlight`;
             const data = await cfJson(path);
             if (id !== state.searchId) return; // пришёл ответ на устаревший запрос
             const results = Array.isArray(data.results) ? data.results : [];
@@ -244,7 +265,8 @@
             box.querySelector('#cfs-more')?.remove();
             if (!append) box.innerHTML = '';
             if (!results.length && !append) {
-                box.innerHTML = '<div class="crm-empty">Ничего не найдено.<br>Попробуйте другие слова или уберите фильтры.</div>';
+                box.innerHTML = '<div class="crm-empty">Ничего не найдено.<br>Попробуйте другие слова или уберите фильтры.' +
+                    (state.spaceKey ? '<br><button type="button" class="crm-btn crm-btn-sm" id="cfs-all-spaces" style="margin-top:10px">Искать во всех пространствах</button>' : '') + '</div>';
             } else {
                 box.insertAdjacentHTML('beforeend', results.map(itemHtml).join(''));
                 if (state.start < state.total && results.length) {
@@ -254,12 +276,27 @@
             $('cfs-meta').textContent = `Найдено: ${state.total} · показано: ${Math.min(state.start, state.total)}`;
         } catch (e) {
             if (id !== state.searchId) return;
-            if (isAuthError(e)) { state.authorized = false; await checkAuth(); }
-            if (!append) box.innerHTML = '';
-            box.insertAdjacentHTML('beforeend', `<div class="crm-empty is-error">Ошибка поиска: ${crmEsc(e.message)}</div>`);
+            let text = e.status === 400 ? 'Confluence не поняла запрос. Попробуйте другие слова.' : `Поиск не выполнен: ${e.message}. Повторите попытку.`;
+            if (isAuthError(e)) {
+                // Уточняем: вход действительно истёк или это разовый сбой
+                if (state.authorized) { state.authorized = false; await checkAuth(); }
+                if (id !== state.searchId) return;
+                state.needLogin = !append && !state.authorized;
+                text = state.authorized ? 'Confluence не отдала результаты. Повторите попытку.' : LOGIN_TEXT;
+            }
+            if (!append) box.innerHTML = errorHtml(text);
+            else if ($('cfs-more')) $('cfs-more').insertAdjacentHTML('beforebegin', errorHtml(text)); // кнопка остаётся для повтора
         } finally {
-            setLoading(false);
+            if (id === state.searchId) setLoading(false);
         }
+    }
+
+    /** Сменили фильтр — повторяем поиск с ним. */
+    function repeatSearch() {
+        saveFilters();
+        if (!state.q) return;
+        if (!$('cfs-query').value.trim()) $('cfs-query').value = state.q;
+        runSearch(false);
     }
 
     /* ---------- Выбор пространства ---------- */
@@ -311,12 +348,38 @@
         }
     }
 
-    function setSpace(key, name) {
+    let spaceName = '';
+
+    function showSpace(key, name) {
         state.spaceKey = key || '';
+        spaceName = key ? name || key : '';
         $('cfs-space-label').textContent = key ? `${key} · ${name || key}` : 'Все пространства';
         $('cfs-space-btn').classList.toggle('is-set', !!key);
+    }
+
+    function setSpace(key, name) {
+        showSpace(key, name);
         popToggle(false);
-        if (state.q) runSearch(false);
+        repeatSearch();
+    }
+
+    function saveFilters() {
+        try {
+            localStorage.setItem(FILTERS_KEY, JSON.stringify({
+                type: $('cfs-type').value, sort: $('cfs-sort').value, title: $('cfs-title-only').checked, space: state.spaceKey, spaceName
+            }));
+        } catch (_) { /* не критично */ }
+    }
+
+    function restoreFilters() {
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(FILTERS_KEY) || 'null'); } catch (_) { /* битое значение */ }
+        if (!saved || typeof saved !== 'object') return;
+        for (const [id, value] of [['cfs-type', saved.type], ['cfs-sort', saved.sort]]) {
+            if ([...$(id).options].some((o) => o.value === value)) $(id).value = value;
+        }
+        $('cfs-title-only').checked = saved.title === true;
+        if (/^[~A-Za-z0-9_-]{1,40}$/.test(saved.space || '')) showSpace(saved.space, String(saved.spaceName || saved.space).slice(0, 120));
     }
 
     function renderSpaceList() {
@@ -361,12 +424,16 @@
 
     $('cfs-go').onclick = () => runSearch(false);
     $('cfs-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(false); });
-    ['cfs-type', 'cfs-sort', 'cfs-title-only'].forEach((id) => $(id).addEventListener('change', () => { if (state.q) runSearch(false); }));
+    ['cfs-type', 'cfs-sort', 'cfs-title-only'].forEach((id) => $(id).addEventListener('change', repeatSearch));
     $('cfs-refresh').onclick = checkAuth;
     $('cfs-open').onclick = () => window.open(cfBase(), '_blank', 'noopener');
     $('cfs-login').onclick = () => window.open(cfBase(), '_blank', 'noopener');
-    $('cfs-results').addEventListener('click', (e) => { if (e.target.closest('#cfs-more')) runSearch(true); });
+    $('cfs-results').addEventListener('click', (e) => {
+        if (e.target.closest('#cfs-more')) runSearch(true);
+        if (e.target.closest('#cfs-all-spaces')) setSpace('', '');
+    });
 
+    restoreFilters();
     renderRecent();
 
     $('confluencefinder').onclick = () => {

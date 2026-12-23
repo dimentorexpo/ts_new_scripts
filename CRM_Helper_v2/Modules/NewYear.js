@@ -1,8 +1,8 @@
 /**
  * NewYear.js — новогоднее оформление: гирлянда отдельной полосой над шапкой CRM и на окнах, шапка Деда Мороза
  * на кнопке «Меню», в открытом меню — мягкие снежинки. Включается в «Настройках».
- * Хранение: localStorage `crm_ny` ('1' / '0'). Пока ключ не задан, оформление включено
- * с 1 декабря по 15 января. Стили — в CSS/styles.css (.crm-ny, .crm-ny-*).
+ * Работает только в сезон, с 1 декабря по 15 января: тогда включено, если его не выключили.
+ * Хранение: localStorage `crm_ny` ('1' / '0'). Стили — в CSS/styles.css (.crm-ny, .crm-ny-*).
  */
 (function () {
     'use strict';
@@ -10,16 +10,15 @@
     const KEY = 'crm_ny';
     const GARLAND_ID = 'crm-ny-garland';
 
-    /** Сезон по умолчанию: 1 декабря — 15 января. */
+    /** Сезон: 1 декабря — 15 января. */
     function inSeason() {
         const d = new Date();
         return d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 15);
     }
+    window.crmNyInSeason = inSeason;
     window.crmNyEnabled = () => {
-        try {
-            const v = localStorage.getItem(KEY);
-            return v === null ? inSeason() : v !== '0';
-        } catch (_) { return inSeason(); }
+        if (!inSeason()) return false;
+        try { return localStorage.getItem(KEY) !== '0'; } catch (_) { return true; }
     };
     window.crmNySet = (on) => {
         try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (_) { /* нет доступа */ }
@@ -96,4 +95,5 @@
     window.addEventListener('storage', (e) => { if (e.key === KEY) window.crmApplyNewYear(); });
 
     window.crmApplyNewYear();
+    setInterval(window.crmApplyNewYear, 60 * 60 * 1000); // вкладка открыта сутками — сезон мог начаться или закончиться
 })();

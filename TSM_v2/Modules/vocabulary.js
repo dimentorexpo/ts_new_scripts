@@ -37,6 +37,9 @@ const VOCAB_DEFAULT_LANG = "english";
 let vocabSubject = VOCAB_DEFAULT_LANG;
 let vocabPageLang = null;
 
+/* Разделы сайта, которые в адресе стоят на месте языка: /student/vocabulary — это английский по умолчанию */
+const VOCAB_NOT_LANGS = new Set(["kids", "student", "teacher"]);
+
 /* Язык из адреса страницы. На самой странице словаря подходит любой предмет, даже новый для TSM;
    на остальных — только языки из списка: у математики и других предметов словаря нет */
 function detectVocabLang(url = location.href) {
@@ -45,7 +48,7 @@ function detectVocabLang(url = location.href) {
     const [, subject = "", rest = ""] = path.match(/^\/(?:kids\/)?([a-z][a-z-]*)(\/.*)?$/i) || [];
     const key = subject.toLowerCase();
     if (Object.hasOwn(VOCAB_LANGS, key)) return key;
-    return /\/vocabulary(\/|$)/.test(rest) && key !== "kids" ? key : "";
+    return /\/vocabulary(\/|$)/.test(rest) && !VOCAB_NOT_LANGS.has(key) ? key : "";
 }
 
 const vocabLangLabel = (key) => (Object.hasOwn(VOCAB_LANGS, key) ? VOCAB_LANGS[key] : key);
@@ -427,7 +430,12 @@ function deleteSelectedWords() {
 /* ---------- Загрузка словаря ---------- */
 
 async function getwordsets(studentId) {
-    studentId = String(studentId || "").replace(/\D/g, "");
+    const parsed = parseSingleId(studentId);
+    if (parsed.several) {
+        createNotify("В поле несколько ID или лишние цифры — оставьте один ID ученика", "error");
+        return;
+    }
+    studentId = parsed.id;
     if (!studentId) {
         createNotify("Введите ID ученика", "error");
         return;
@@ -1102,6 +1110,11 @@ function startWordSearch() {
         createNotify("Дождитесь окончания текущей операции или нажмите «Очистить»", "error");
         return;
     }
+    if (vocabMode !== "mobile" && parseSingleId(tsmById("iduserwords").value).several) {
+        /* Уже загруженный словарь и выбор не трогаем — только сообщаем об ошибке в поле */
+        createNotify("В поле несколько ID или лишние цифры — оставьте один ID ученика", "error");
+        return;
+    }
     clearTimeout(vocabSearchTimer);
     tsmById("searchwordinput").value = "";
     selectedWordIds.clear();
@@ -1126,9 +1139,8 @@ tsmById("hideVocabularyMenu").onclick = () => {
     /* Идущую операцию скрытие окна (в том числе по Escape) не прерывает: итог придёт уведомлением */
     if (isTaskRunning && vocabTaskIsOperation) {
         createNotify("Операция продолжается в фоне. Откройте словарь, чтобы увидеть ход или остановить её");
-        return;
     }
-    resetVocabularyState();
+    /* Загруженные слова и отмеченные галочки сохраняются: очищает их только кнопка «Очистить окно» */
 };
 tsmById("selectallwords").onclick = toggleAllWordSelection;
 tsmById("delunlearnallwords").onclick = () => (vocabMode === "mobile" ? mobileHideLearned() : deleteLearnedWords());

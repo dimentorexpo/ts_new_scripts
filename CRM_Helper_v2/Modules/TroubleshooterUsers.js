@@ -131,7 +131,8 @@ function setInputBadge(input, info) {
 
   const badge = document.createElement('span');
   badge.className = `${BADGE_CLASS} ${INPUT_BADGE_CLASS}`;
-  badge.textContent = typeStyle.label;
+  badge.textContent = typeStyle.text.slice(1, -1); // «П»: длинное слово закрывало последние цифры ID
+  badge.title = typeStyle.label;
   badge.style.setProperty('--chmaf-badge-color', typeStyle.color);
   wrapper.appendChild(badge);
 

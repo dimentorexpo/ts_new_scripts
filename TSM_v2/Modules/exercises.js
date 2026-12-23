@@ -181,6 +181,19 @@ function collapsibleHTML(title, count, inner, open = false) {
     <div class="tsm-slide-box${open ? "" : " tsm-hidden"}">${inner}</div>`;
 }
 
+/* Перерисовка с сохранением раскрытых секций */
+function renderKeepingSections(container, html) {
+    const title = (head) => head.querySelector(".tsm-collapsible-title").textContent;
+    const open = new Set(Array.from(container.querySelectorAll(".tsm-collapsible.active"), title));
+    container.innerHTML = html;
+    container.querySelectorAll(".tsm-collapsible").forEach((head) => {
+        if (!open.has(title(head))) return;
+        head.classList.add("active");
+        head.setAttribute("aria-expanded", "true");
+        head.nextElementSibling.classList.remove("tsm-hidden");
+    });
+}
+
 /* Один обработчик на контейнер: раскрытие секций + действия по data-action */
 function bindExerciseContainer(container, actions) {
     const toggle = (head) => {
@@ -366,9 +379,9 @@ function renderSmartroom() {
         container.innerHTML = tsmEmptyState("monitor", "В комнате не найден план ученика");
         return;
     }
-    container.innerHTML =
+    renderKeepingSections(container,
         smartroomCategoryHTML("🎓 План урока", lesson, room.subject, false) +
-        smartroomCategoryHTML("💼 План домашки", homework, room.subject, true);
+        smartroomCategoryHTML("💼 План домашки", homework, room.subject, true));
 }
 
 /* Номер загрузки: ответ на устаревший запрос отбрасывается, показывается последняя комната */
@@ -378,6 +391,10 @@ async function loadSmartroom() {
     const loadId = ++smartroomLoadId;
     const button = tsmById("getroomdatakids");
     const container = tsmById("exercisebarskysmart");
+    /* Имя и ID прошлого ученика не должны висеть над новой комнатой или над ошибкой */
+    tsmById("identityKids").classList.add("tsm-hidden");
+    smartroomState.data = null;
+    smartroomState.room = null;
     let room;
     try {
         room = parseKidsRoomLink(tsmById("roomhashhwkids").value);
@@ -639,10 +656,10 @@ function renderComplect() {
 
     const hasDiagnostic = Array.isArray(diagnostic?.themes) && diagnostic.themes.some((t) => (t.cards || []).length > 0);
 
-    container.innerHTML =
+    renderKeepingSections(container,
         (lesson ? collapsibleHTML("🎓 План урока", lesson.cardsCount, categoryStatsHTML(lesson) + complectTableHTML(lesson.themes, room.subject, blockVariantId(lesson))) : "") +
         (homework ? collapsibleHTML("💼 План домашки", homework.cardsCount, categoryStatsHTML(homework) + complectTableHTML(homework.themes, room.subject, blockVariantId(homework))) : "") +
-        (hasDiagnostic ? collapsibleHTML("🧪 Diagnostic", diagnostic.cardsCount, categoryStatsHTML(diagnostic) + complectTableHTML(diagnostic.themes, room.subject, "")) : "");
+        (hasDiagnostic ? collapsibleHTML("🧪 Diagnostic", diagnostic.cardsCount, categoryStatsHTML(diagnostic) + complectTableHTML(diagnostic.themes, room.subject, "")) : ""));
 }
 
 /* Номер загрузки: ответ на устаревший запрос отбрасывается, показывается последняя комната */
@@ -653,6 +670,9 @@ async function loadComplect() {
     const button = tsmById("getroomdataComplect");
     const container = tsmById("exercisebarComplect");
     const rawLink = tsmById("roomhashhwComplect").value.trim();
+    tsmById("identityComplect").classList.add("tsm-hidden");
+    complectState.data = null;
+    complectState.room = null;
     let room;
     try {
         room = parseKidsRoomLink(rawLink);

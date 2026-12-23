@@ -103,6 +103,17 @@ function chmafParseTs(value) {
     return new Date(text.replace(/\s*\[[^\]]*\]\s*$/, '')).getTime();
 }
 
+/** Ответ клиенту от оператора: вручную, шаблоном или быстрым ответом. То, что отправил сам бот, не считается. */
+function chmafIsOperatorAnswer(message) {
+    const author = message?.operatorId;
+    if (author === 'autoFAQ') return false;
+    if (message?.tpe === 'AnswerOperatorQuickReply') return Boolean(author);
+    return ['AnswerOperator', 'AnswerOperatorWithBot'].includes(message?.tpe);
+}
+
+/** Закрыт ли чат. Статус не пришёл — считаем закрытым: так отдаёт только архив. */
+const chmafIsClosedChat = (chat) => !chat?.status || /^Closed/.test(chat.status);
+
 /**
  * AFRT чата: { afrt, seconds, reason }.
  *   afrt    — 1 (ответ за 60 с), 0 (позже) или null (AFRT для чата не считается никому)
@@ -140,7 +151,7 @@ function chmafCalcAfrt(messages) {
             if (startedInTp && !reply && group !== CHMAF_GROUP_TP && group !== CHMAF_GROUP_TP_OS) leftTp = true;
         }
 
-        if (!reply && ['AnswerOperator', 'AnswerOperatorWithBot'].includes(message?.tpe)) {
+        if (!reply && chmafIsOperatorAnswer(message)) {
             reply = message;
             if (startedInTp) break;
         }
@@ -2291,10 +2302,12 @@ function scheduleOperatorRetry() {
             try {
                 const ready = await waitForOperator(30_000);
 
-                if (
-                    !ready ||
-                    location.pathname === '/login'
-                ) {
+                if (cleanupRegistry.signal?.aborted || location.pathname === '/login') {
+                    return;
+                }
+
+                if (!ready) {
+                    scheduleOperatorRetry(); // пробуем, пока AutoFAQ не отдаст имя
                     return;
                 }
 
@@ -2342,6 +2355,8 @@ async function move_again_AF() {
         if (getOpSection() && lastDepartmentData) {
             buildModuleMenu(panel, isTpOperator());
             setupDepartment(lastDepartmentData);
+        } else if (!moveAgainRunning) {
+            scheduleOperatorRetry();
         }
 
         return;
@@ -3163,7 +3178,7 @@ window.getText = getText;
         const text = String(message ?? '');
 
         if (type === 'message') {
-            if (/error|ошибка|fail/i.test(text)) {
+            if (/error|ошибка|fail|не удалось|не получилось|нет связи|нет ответа|не отправ(?:лен|ил)/i.test(text)) {
                 normalizedType = 'error';
             } else if (/warning|внимание/i.test(text)) {
                 normalizedType = 'warning';
@@ -3185,6 +3200,16 @@ window.getText = getText;
             ].includes(normalizedType)
         ) {
             normalizedType = 'info';
+        }
+
+        // Такое же уведомление уже на экране — увеличиваем счётчик, а не занимаем угол копиями
+        const same = opts.action ? null : activeToasts.find(item =>
+            item.chmafKey === `${normalizedType}|${opts.title || ''}|${text}`
+        );
+
+        if (same) {
+            same.chmafRepeat();
+            return same;
         }
 
         let container = document.getElementById(
@@ -3329,6 +3354,7 @@ window.getText = getText;
             }
 
             closed = true;
+            toast.chmafKey = '';
             clearTimeout(timer);
             toast.classList.add('closing');
 
@@ -3357,7 +3383,9 @@ window.getText = getText;
             remaining -= Date.now() - startedAt;
             remaining = Math.max(remaining, 500);
 
+            // Полоска замирает там, где была
             progressElement.style.transition = 'none';
+            progressElement.style.transform = `scaleX(${remaining / duration})`;
         });
 
         toast.addEventListener('mouseleave', () => {
@@ -3374,6 +3402,34 @@ window.getText = getText;
 
             timer = setTimeout(closeToast, remaining);
         });
+
+        if (!opts.action) {
+            let repeats = 1;
+            const counter = document.createElement('span');
+            counter.style.marginLeft = '6px';
+
+            toast.chmafKey = `${normalizedType}|${opts.title || ''}|${text}`;
+            toast.chmafRepeat = () => {
+                counter.textContent = `×${++repeats}`;
+                titleElement.append(counter);
+                remaining = duration;
+
+                if (toast.matches(':hover')) {
+                    progressElement.style.transform = 'scaleX(1)';
+                    startedAt = Date.now();
+                    return;
+                }
+
+                clearTimeout(timer);
+                startedAt = Date.now();
+                progressElement.style.transition = 'none';
+                progressElement.style.transform = 'scaleX(1)';
+                void progressElement.offsetWidth; // начать полоску заново
+                progressElement.style.transition = `transform ${duration}ms linear`;
+                progressElement.style.transform = 'scaleX(0)';
+                timer = setTimeout(closeToast, duration);
+            };
+        }
 
         return toast;
     };
@@ -3491,7 +3547,7 @@ window.getText = getText;
                 finish(resolveOnCancel);
                 return;
             }
-            if (event.key === 'Enter' && event.target !== cancelBtn) {
+            if (event.key === 'Enter' && event.target !== cancelBtn && event.target !== closeBtn) {
                 event.preventDefault();
                 finish(resolveOnOk);
                 return;
@@ -3793,10 +3849,6 @@ window.showToast = showToast;
 // ================================================================
 
 function hideWindowOnDoubleClick(id) {
-    if (readLocalStorage('dblhidewindow') !== '0') {
-        return;
-    }
-
     const element = document.getElementById(id);
 
     if (!element) return;
@@ -3804,6 +3856,9 @@ function hideWindowOnDoubleClick(id) {
     element.addEventListener(
         'dblclick',
         event => {
+            // Настройку читаем в момент клика: её могли сменить только что
+            if (readLocalStorage('dblhidewindow', '0') !== '0') return;
+
             if (
                 event.target
                     ?.closest
@@ -4130,7 +4185,13 @@ function sanitizeHTML(html) {
 
             for (const attribute of [...child.attributes]) {
                 if (
-                    !allowedAttributes.has(attribute.name)
+                    !allowedAttributes.has(attribute.name) &&
+                    // объединённые ячейки: без них таблица съезжает
+                    !(
+                        /^(TD|TH)$/.test(child.tagName) &&
+                        /^(col|row)span$/.test(attribute.name) &&
+                        /^\d{1,3}$/.test(attribute.value)
+                    )
                 ) {
                     child.removeAttribute(
                         attribute.name
