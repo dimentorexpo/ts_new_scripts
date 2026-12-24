@@ -8,10 +8,11 @@ const win_TimetableUI = `
     #AF_TimetableUI .tt-grid { display: grid; grid-template-columns: 52px repeat(7, minmax(122px, 1fr)); gap: 4px; min-width: 940px; padding: 0 6px 6px; }
     #AF_TimetableUI .tt-day { position: sticky; top: 0; z-index: 2; padding: 8px 0 6px; text-align: center; font-weight: 700; background: #0f192a; }
     #AF_TimetableUI .tt-day small { display: block; font-weight: 500; font-size: 12px; color: #a6b4cb; }
-    #AF_TimetableUI .tt-day.now { color: #a9c0ff; } #AF_TimetableUI .tt-day.now small { color: #a9c0ff; }
+    #AF_TimetableUI .tt-day.now { color: #fff; background: #2f4f9e; border-radius: 0 0 10px 10px; } #AF_TimetableUI .tt-day.now small { color: #d5e0ff; }
     #AF_TimetableUI .tt-hour { padding-top: 8px; text-align: right; padding-right: 6px; font-size: 13px; font-weight: 600; color: #a6b4cb; }
     #AF_TimetableUI .tt-cell { display: grid; gap: 4px; align-content: start; min-height: 34px; border-radius: 9px; background: rgba(38, 52, 76, .28); min-width: 0; }
     #AF_TimetableUI .tt-cell:has(> *) { background: none; }
+    #AF_TimetableUI .tt-cell.now { background: rgba(92, 130, 235, .2); box-shadow: 0 0 0 2px rgba(92, 130, 235, .2); }
     #AF_TimetableUI .tt-les { display: grid; gap: 1px; width: 100%; padding: 6px 7px; text-align: left; border: 1px solid transparent; border-radius: 9px; background: var(--b); color: var(--t); cursor: pointer; font-size: 13px; line-height: 1.3; transition: filter .15s, opacity .15s; }
     #AF_TimetableUI .tt-les:hover { filter: brightness(1.2); }
     #AF_TimetableUI .tt-les.sel { border-color: var(--t); }
@@ -220,11 +221,29 @@ function ttAccept(rawData, teacherId) {
     const place = (list, where, make) => ttArray(list).map((item) => { const p = where(item); return p && make(item, p); }).filter(Boolean);
     const slot = (item, p) => ({ ...p, blocked: ttArray(item.types).some((t) => String(t).includes('no_new')), types: ttArray(item.types).join(', ') });
 
+    /* У постоянного урока запись на конкретный день появляется, только когда ему поставили статус
+       или перенесли его. Остальные уроки недели строим из постоянного расписания сами. */
+    const upcomingRegular = (known) => {
+        const thisWeek = known.map((item) => ({ item, at: dated(item) })).filter((x) => x.at);
+        const recorded = new Set(thisWeek.map((x) => String(x.item.classRegularId || '')));
+        const vacations = thisWeek.filter((x) => x.item.isVacation).map((x) => x.at);
+        return ttArray(data.classesRegular).flatMap((item) => {
+            const at = weekly(item);
+            if (!at || recorded.has(String(item.id))) return [];
+            const start = weekFrom - 3 * TT_HOUR + at.from * 60000;
+            const end = start + (at.to - at.from) * 60000;
+            if (start < Date.parse(item.firstExemplarOn) || start > Date.parse(item.lastExemplarOn)) return []; // ещё не начался или уже закончился
+            const mskMinutes = (ms) => (ms + 3 * TT_HOUR) / 60000;
+            if (vacations.some((v) => v.from < mskMinutes(end) && v.to > mskMinutes(start))) return [];
+            return [{ ...item, id: null, classRegularId: item.id, type: 'regular', startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString() }];
+        });
+    };
+
     const all = [...ttArray(data.classes), ...ttArray(data.futureSingleClasses)];
     const seen = new Set();
     const unique = all.filter((i) => i?.id == null || (!seen.has(i.id) && seen.add(i.id))); // одно занятие бывает в обоих списках
 
-    ttState.lessons = place(unique, dated, (i, p) => lesson(i, p, ttStatusOf(i)));
+    ttState.lessons = place([...unique, ...upcomingRegular(unique)], dated, (i, p) => lesson(i, p, ttStatusOf(i)));
     ttState.slots = place(data.singleSlots, dated, slot);
     ttState.regular = place(data.classesRegular, weekly, (i, p) => lesson(i, p, ['plan', 'Постоянное']));
     ttState.regularSlots = place(data.regularSlots, weekly, slot);
@@ -309,11 +328,14 @@ function ttDraw() {
     const times = [...new Set([...lessons, ...free].map((x) => x.time))].sort();
     const { days } = getWeekDates(ttState.week);
     const today = new Date(Date.now() + 3 * TT_HOUR).toISOString().slice(0, 10);
+    // В «Постоянных» дат нет — отмечаем сегодняшний день недели
+    const isToday = (i) => (weekTab ? days[i] : getWeekDates(0).days[i]).toISOString().slice(0, 10) === today;
+    const now = (i) => (isToday(i) ? ' now' : '');
     const head = TT_DAYS.map((d, i) => weekTab
-        ? `<div class="tt-day ${days[i].toISOString().slice(0, 10) === today ? 'now' : ''}">${d}<small>${days[i].getUTCDate()}.${ttPad(days[i].getUTCMonth() + 1)}</small></div>`
-        : `<div class="tt-day">${d}</div>`).join('');
+        ? `<div class="tt-day${now(i)}">${d}<small>${days[i].getUTCDate()}.${ttPad(days[i].getUTCMonth() + 1)}</small></div>`
+        : `<div class="tt-day${now(i)}">${d}</div>`).join('');
     root.innerHTML = `<div class="tt-scroll"><div class="tt-grid"><div class="tt-day"><small>МСК</small></div>${head}${times.map((time) =>
-        `<div class="tt-hour">${time}</div>${TT_DAYS.map((_, day) => `<div class="tt-cell">${cells.get(`${day} ${time}`) || ''}</div>`).join('')}`).join('')}</div></div>`;
+        `<div class="tt-hour">${time}</div>${TT_DAYS.map((_, day) => `<div class="tt-cell${now(day)}">${cells.get(`${day} ${time}`) || ''}</div>`).join('')}`).join('')}</div></div>`;
     const scroll = root.querySelector('.tt-scroll');
     if (scrolled) [scroll.scrollTop, scroll.scrollLeft] = scrolled;
     ttDim();

@@ -404,13 +404,13 @@
         const isTpOsOp = (op) => !!op.fullName?.toUpperCase().includes('ТП ОС');
         const STATUS_TEXT = { Online: 'онлайн', Busy: 'занят', Pause: 'перерыв' };
 
-        // Сверху те, кто сейчас берёт чаты, и среди них самые свободные.
+        // Сверху те, кто сейчас берёт чаты, дальше по алфавиту. По числу чатов не сортируем:
+        // строки постоянно менялись местами. Кто свободнее всех, показывает стрелка справа.
         // По алфавиту статусов «занят» (Busy) оказывался выше «онлайн» (Online).
         const STATUS_ORDER = { Online: 0, Busy: 1, Pause: 2 };
         const orderOf = (op) => STATUS_ORDER[op.status] ?? 3;
         uniqueOps.sort((a, b) =>
             orderOf(a.operator) - orderOf(b.operator) ||
-            countOf(a) - countOf(b) ||
             (a.operator.fullName || '').localeCompare(b.operator.fullName || '', 'ru'));
 
         // Следующий чат получит онлайн-оператор с минимумом чатов (отдельно для ТП и ТП ОС)
