@@ -8,7 +8,7 @@
 //   nyPanel — панель «Вспомогательная информация по У»
 //   nySet   — окно настроек
 //   nySnow  — лёгкий снежный шлейф за курсором
-//   nyCount — чип «До Нового года» (клик — конфетти, в полночь 1 января — салют)
+//   nyCount — чип «До Нового года» (клик — большое табло и конфетти)
 //   nySanta — сани Деда Мороза: пролетают раз в 10–15 минут
 //   nySnowman — бегущий снеговик: раз в 8–12 минут
 //   nyFight — битва снеговиков: раз в 20–30 минут, последние снежки летят в экран (Esc — прекратить)
@@ -177,8 +177,6 @@
             d.style.top = `${Math.round(top)}px`;
         });
     }
-    setInterval(() => { try { decorate(); } catch { /* ignore */ } }, 2000);
-
     // ── Светлая тема: класс ny-light, чтобы снежинки на фоне были видны ──
     function detectLight() {
         try {
@@ -193,6 +191,7 @@
             if (sw > 0) document.documentElement.style.setProperty('--ny-side', sw + 'px');
         } catch (e) {}
     }
+    // Работает круглый год: класс ny-light нужен и кнопкам статуса (StatusButton.js)
     detectLight();
     setInterval(detectLight, 2000);
 
@@ -239,7 +238,7 @@
     }
     applyGMode();
 
-    // ═══ Праздничные штучки: отсчёт до Нового года, Дед Мороз, конфетти и салют, 🎄 во вкладке ═══
+    // ═══ Праздничные штучки: отсчёт до Нового года, Дед Мороз, конфетти, 🎄 во вкладке ═══
     const FUN_COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#38bdf8', '#a78bfa', '#f472b6', '#fde047'];
     const rnd = (a, b) => a + Math.random() * (b - a);
     const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -270,35 +269,16 @@
         for (let i = fxParts.length - 1; i >= 0; i--) {
             const p = fxParts[i];
             p.life++;
-            if (p.type === 'rocket') {
-                p.x += p.vx; p.y += p.vy; p.vy += 0.14;
-                fxCtx.globalCompositeOperation = 'lighter';
-                fxCtx.globalAlpha = 1;
-                fxCtx.fillStyle = '#fde68a';
-                fxCtx.beginPath(); fxCtx.arc(p.x, p.y, 2, 0, 6.2832); fxCtx.fill();
-                if (p.vy >= -1) { fxParts.splice(i, 1); fxBurst(p.x, p.y); }
-            } else if (p.type === 'spark') {
-                p.vx *= 0.985; p.vy = p.vy * 0.985 + 0.05; p.x += p.vx; p.y += p.vy;
-                const a = 1 - p.life / p.max;
-                if (a <= 0) { fxParts.splice(i, 1); continue; }
-                fxCtx.globalCompositeOperation = 'lighter';
-                fxCtx.globalAlpha = a;
-                fxCtx.fillStyle = p.color;
-                fxCtx.beginPath(); fxCtx.arc(p.x, p.y, 1 + a * 1.4, 0, 6.2832); fxCtx.fill();
-            } else {
-                p.vx *= 0.99; p.vy += 0.26; p.x += p.vx; p.y += p.vy; p.rot += p.vr;
-                if (p.life >= p.max || p.y > H + 20) { fxParts.splice(i, 1); continue; }
-                fxCtx.globalCompositeOperation = 'source-over';
-                fxCtx.globalAlpha = p.life > p.max - 35 ? (p.max - p.life) / 35 : 1;
-                fxCtx.save();
-                fxCtx.translate(p.x, p.y); fxCtx.rotate(p.rot);
-                fxCtx.fillStyle = p.color;
-                fxCtx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
-                fxCtx.restore();
-            }
+            p.vx *= 0.99; p.vy += 0.26; p.x += p.vx; p.y += p.vy; p.rot += p.vr;
+            if (p.life >= p.max || p.y > H + 20) { fxParts.splice(i, 1); continue; }
+            fxCtx.globalAlpha = p.life > p.max - 35 ? (p.max - p.life) / 35 : 1;
+            fxCtx.save();
+            fxCtx.translate(p.x, p.y); fxCtx.rotate(p.rot);
+            fxCtx.fillStyle = p.color;
+            fxCtx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+            fxCtx.restore();
         }
         fxCtx.globalAlpha = 1;
-        fxCtx.globalCompositeOperation = 'source-over';
         if (fxParts.length) fxRaf = requestAnimationFrame(fxFrame);
         else { fxCanvas.remove(); fxCanvas = null; fxCtx = null; }
     }
@@ -307,61 +287,12 @@
         x = x ?? window.innerWidth / 2; y = y ?? window.innerHeight / 3;
         for (let i = 0; i < cnt; i++) {
             fxParts.push({
-                type: 'c', x, y, vx: rnd(-5, 5), vy: rnd(-11, -3), w: rnd(5, 10), h: rnd(3, 7),
+                x, y, vx: rnd(-5, 5), vy: rnd(-11, -3), w: rnd(5, 10), h: rnd(3, 7),
                 rot: rnd(0, 6.28), vr: rnd(-0.3, 0.3), color: pick(FUN_COLORS), life: 0, max: rnd(120, 190),
             });
         }
         fxStart();
     }
-    function fxBurst(x, y) {
-        const c1 = pick(FUN_COLORS), c2 = Math.random() < 0.5 ? pick(FUN_COLORS) : c1;
-        for (let i = 0; i < 80; i++) {
-            const ang = rnd(0, 6.2832), sp = 4.4 * Math.sqrt(Math.random()) + 0.6;
-            fxParts.push({ type: 'spark', x, y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: 0, max: rnd(55, 100), color: i % 2 ? c1 : c2 });
-        }
-        fxStart();
-    }
-    function fxRocket() {
-        const W = window.innerWidth, H = window.innerHeight;
-        const vy = -Math.sqrt(2 * 0.14 * H * rnd(0.5, 0.78));
-        fxParts.push({ type: 'rocket', x: W * rnd(0.15, 0.85), y: H, vx: rnd(-0.8, 0.8), vy, life: 0 });
-        fxStart();
-    }
-    function banner(text) {
-        document.getElementById('chmaf-ny-banner')?.remove();
-        const b = document.createElement('div');
-        b.id = 'chmaf-ny-banner';
-        b.textContent = text;
-        document.body.appendChild(b);
-        setTimeout(() => b.remove(), 9500);
-    }
-    function fireworks(ms) {
-        if (reduced) return;
-        const end = Date.now() + (ms || 60000);
-        fxRocket();
-        const id = setInterval(() => {
-            if (Date.now() > end) { clearInterval(id); return; }
-            if (!document.hidden) { fxRocket(); if (Math.random() < 0.4) setTimeout(fxRocket, 150); }
-        }, 550);
-    }
-    function celebrate(text, key, val) {
-        try { if (key) localStorage.setItem(key, val); } catch {}
-        banner(text || 'С Новым годом! 🎉');
-        confetti(undefined, undefined, 160);
-        fireworks(60000);
-    }
-    // Салют по расписанию смен (московское время): 31 декабря — перед концом смены в 19:00,
-    // 1 января — к началу смены в 12:00 (и в полночь, если кто-то на линии)
-    function checkCelebrate() {
-        const m = new Date(Date.now() + 3 * 3600e3); // «московские» поля читаем через getUTC*
-        const mo = m.getUTCMonth(), d = m.getUTCDate(), h = m.getUTCHours(), mi = m.getUTCMinutes();
-        const y = String(mo === 11 ? m.getUTCFullYear() + 1 : m.getUTCFullYear());
-        if (mo === 11 && d === 31 && ((h === 18 && mi >= 55) || (h === 19 && mi < 30)) && ls('nyCelebratedEve') !== y)
-            celebrate('С наступающим Новым годом! 🎉', 'nyCelebratedEve', y);
-        else if (mo === 0 && d === 1 && (h === 0 && mi < 10 || h === 12) && ls('nyCelebrated') !== y)
-            celebrate('С Новым годом! 🎉', 'nyCelebrated', y);
-    }
-
     // ── Чип «До Нового года» ────────────────────────────────────────────────
     let chip = null;
     function nyState(now = new Date()) {
@@ -464,10 +395,7 @@
             chip.lastChild.update(v);
             popClock?.update(v);
         }
-        checkCelebrate();
     }
-    setInterval(tickChip, 1000);
-
     // ── Дед Мороз на санях ──────────────────────────────────────────────────
     const SANTA_DEFS = `<defs>
         <linearGradient id="htRed" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ef3b36"/><stop offset=".6" stop-color="#cc1717"/><stop offset="1" stop-color="#8e0d0d"/></linearGradient><linearGradient id="htRed2" x1="0" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#ff5148"/><stop offset="1" stop-color="#c21313"/></linearGradient><linearGradient id="htGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b8"/><stop offset=".55" stop-color="#f5c84c"/><stop offset="1" stop-color="#d59a1c"/></linearGradient><radialGradient id="htFur" cx=".4" cy=".25" r=".9"><stop offset="0" stop-color="#fff"/><stop offset=".6" stop-color="#f1f6fc"/><stop offset="1" stop-color="#bccde1"/></radialGradient>
@@ -547,7 +475,6 @@
         const width = Math.round(Math.min(660, Math.max(420, W * 0.48))), height = Math.round(width * SANTA_VIEW.h / SANTA_VIEW.w);
         const el = document.createElement('div');
         el.id = 'chmaf-ny-santa';
-        el.title = 'Ho-ho-ho!';
         el.innerHTML = santaSvg(width);
         const right = Math.random() < 0.5;            // слева направо или справа налево
         const x0 = right ? -width - 30 : W + 30, x1 = right ? W + 30 : -width - 30;
@@ -564,16 +491,12 @@
             // надпись на баннере не должна читаться зеркально
             svg.querySelector('.ny-bt')?.setAttribute('transform', 'translate(-108 0) scale(-1 1) translate(108 0)');
         }
-        el.addEventListener('click', () => {
-            const r = el.getBoundingClientRect();
-            confetti(r.left + r.width / 2, r.top + r.height / 2, 80);
-        });
         document.body.appendChild(el);
         santaEl = el;
         const anim = el.animate(
             [{ transform: `translate(${x0}px, ${y0}px) rotate(${tilt}deg)` },
              { transform: `translate(${x1}px, ${y1}px) rotate(${tilt}deg)` }],
-            { duration: rnd(16000, 23000), easing: 'linear', fill: 'forwards' });
+            { duration: rnd(9000, 12000), easing: 'linear', fill: 'forwards' });
         anim.onfinish = () => { el.remove(); if (santaEl === el) santaEl = null; };
     }
     function scheduleSanta(first) {
@@ -644,7 +567,6 @@
         const el = document.createElement('div');
         el.id = 'chmaf-ny-snowman';
         el.className = 'ny-sm run';
-        el.title = 'С Новым годом!';
         el.style.setProperty('--sc', pick(SM_SCARVES));
         el.innerHTML = smArt({ tree: what !== 'gift', gift: what === 'gift', sled });
         const width = sled ? 280 : 140;
@@ -652,15 +574,11 @@
         const y = Math.max(40, H - rnd(155, 235));      // бежит по нижней части экрана
         const x0 = right ? -width - 20 : W + 20, x1 = right ? W + 20 : -width - 20;
         if (!right) el.firstElementChild.style.transform = 'scaleX(-1)';
-        el.addEventListener('click', () => {
-            const r = el.getBoundingClientRect();
-            confetti(r.left + r.width / 2, r.top + r.height / 2, 70);
-        });
         document.body.appendChild(el);
         smEl = el;
         const anim = el.animate(
             [{ transform: `translate(${x0}px, ${y}px)` }, { transform: `translate(${x1}px, ${y}px)` }],
-            { duration: rnd(11000, 15000), easing: 'linear', fill: 'forwards' });
+            { duration: rnd(7000, 9000), easing: 'linear', fill: 'forwards' });
         anim.onfinish = () => { el.remove(); if (smEl === el) smEl = null; };
     }
     function scheduleSnowman(first) {
@@ -930,11 +848,12 @@
     }
     function opTick(now) {
         const box = document.querySelector('.op-st-main-container');
-        if (!opCv || !box || !active('ops')) { opSnowStop(); return; }
+        if (!opCv || !box || !box.clientHeight || !active('ops')) { opSnowStop(); return; }
+        opRaf = requestAnimationFrame(opTick);
+        if (now - opLast < 30) return; // до 30 кадров в секунду: на вид то же, нагрузка вдвое меньше
         if (!box.contains(opCv)) box.appendChild(opCv);
         const dt = Math.min(now - opLast, 50); opLast = now;
         const w = box.clientWidth, h = box.clientHeight;
-        if (!w || !h) { opRaf = requestAnimationFrame(opTick); return; }
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         if (opCv.width !== Math.round(w * dpr) || opCv.height !== Math.round(h * dpr)) {
             opCv.width = Math.round(w * dpr); opCv.height = Math.round(h * dpr);
@@ -961,11 +880,11 @@
             opCtx.beginPath(); opCtx.arc(f.x, f.y, f.r, 0, 6.2832); opCtx.fill();
         }
         opCtx.globalAlpha = 1; opCtx.shadowBlur = 0;
-        opRaf = requestAnimationFrame(opTick);
     }
     function opSnowEnsure() {
         const box = document.querySelector('.op-st-main-container');
-        if (!box || !active('ops') || reduced) { if (opCv) opSnowStop(); return; }
+        // Панель скрыта — не рисуем; покажут снова — следующая проверка запустит снег
+        if (!box || !box.clientHeight || !active('ops') || reduced) { if (opCv) opSnowStop(); return; }
         if (opCv && box.contains(opCv)) return;
         if (opCv) opSnowStop();
         opCv = document.createElement('canvas');
@@ -978,8 +897,6 @@
         opLast = performance.now();
         opRaf = requestAnimationFrame(opTick);
     }
-    setInterval(opSnowEnsure, 2000);
-
     // ── Заголовок и иконка вкладки ──────────────────────────────────────────
     const TREE = '🎄 ';
     const FAV = 'data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><text y='52' font-size='52'>🎄</text></svg>");
@@ -1026,7 +943,21 @@
         if (fight && !active('fight')) stopFight();
     }
 
+    // Проверки, нужные только оформлению: вне сезона и при выключенном оформлении стоят
+    let timers = [];
+    function runTimers() {
+        const need = active();
+        if (need === timers.length > 0) return;
+        timers.forEach(clearInterval);
+        timers = need ? [
+            setInterval(tickChip, 1000),
+            setInterval(() => { try { decorate(); } catch { /* панель ещё не готова */ } }, 2000),
+            setInterval(opSnowEnsure, 2000)
+        ] : [];
+    }
+
     function refresh() {
+        runTimers();
         applyClasses();
         stopDisabled();
         applyGMode();
@@ -1041,6 +972,6 @@
     // Сезон может начаться/закончиться без перезагрузки страницы
     setInterval(refresh, 30 * 60 * 1000);
 
-    window.chmafNY = { active, inSeason, refresh, santa, snowman, snowballFight, confetti, fireworks, celebrate };
+    window.chmafNY = { active, inSeason, refresh, santa, snowman, snowballFight, confetti };
     refresh();
 })();

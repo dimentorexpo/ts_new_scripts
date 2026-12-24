@@ -299,7 +299,7 @@ html.ny-win #AF_helper .chmaf-drag-handle:active { cursor: grabbing; }
 @keyframes nyPopIn { from { opacity: 0; } to { opacity: 1; } }
 #chmaf-ny-santa {
     position: fixed; top: 0; left: 0; z-index: 2147483050;
-    cursor: pointer; will-change: transform;
+    pointer-events: none; will-change: transform;
     filter: drop-shadow(0 4px 6px rgba(0, 0, 0, .35));
 }
 #chmaf-ny-santa svg { display: block; overflow: visible; }
@@ -324,21 +324,6 @@ html.ny-win #AF_helper .chmaf-drag-handle:active { cursor: grabbing; }
 @keyframes nyDeerLegB { 0%, 100% { transform: rotate(-34deg); } 50% { transform: rotate(40deg); } }
 @keyframes nyGlow { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 @keyframes nyDust { 0% { opacity: 0; transform: translateX(14px); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(-46px, 12px); } }
-#chmaf-ny-banner {
-    position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%);
-    z-index: 2147483300; pointer-events: none;
-    font: 800 clamp(34px, 6vw, 84px)/1.1 system-ui, sans-serif; text-align: center; color: #fff;
-    text-shadow: 0 0 18px rgba(251, 191, 36, .9), 0 0 40px rgba(239, 68, 68, .7), 0 4px 14px rgba(0, 0, 0, .6);
-    animation: nyBanner 9s ease both;
-}
-@keyframes nyBanner {
-    0% { opacity: 0; transform: translate(-50%, -50%) scale(.6); }
-    12% { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
-    18% { transform: translate(-50%, -50%) scale(1); }
-    85% { opacity: 1; }
-    100% { opacity: 0; }
-}
-
 /* Окно шаблонов: кнопки и поля «матовые» — снежинки за ними размыты и притушены, текст читается */
 html.ny-win #AF_helper #addTmpWrapper :is(button, input, textarea, select) {
     -webkit-backdrop-filter: blur(8px) brightness(.5);
@@ -348,7 +333,7 @@ html.ny-win #AF_helper #addTmpWrapper :is(button, input, textarea, select) {
 /* ── Снеговик: пробежка и битва снежками ───────────────────────────────── */
 .ny-sm { position: fixed; top: 0; left: 0; height: 140px; will-change: transform; filter: drop-shadow(0 3px 4px rgba(0, 0, 0, .35)); }
 .ny-sm svg { display: block; overflow: visible; }
-#chmaf-ny-snowman { z-index: 2147483040; cursor: pointer; }
+#chmaf-ny-snowman { z-index: 2147483040; pointer-events: none; }
 #chmaf-ny-fight { position: fixed; inset: 0; z-index: 2147483040; overflow: hidden; pointer-events: none; }
 #chmaf-ny-fight .ny-sm { position: absolute; width: 140px; }
 /* Поворот — вокруг снеговика (x = 66 из 150), а не вокруг середины рисунка */

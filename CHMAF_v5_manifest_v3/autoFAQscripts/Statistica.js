@@ -79,6 +79,13 @@ function ensureStatStyle(id, css) {
 }
 
 /** Отдел: часть полного имени до первого «-» («ТП-Иванов Иван» → «ТП»). */
+// Строка «Вне раб. времени: N» в подробностях AFRT и SLA
+const statOffHoursLine = (count) => {
+    if (!count) return '';
+    const { from, to } = chmafWorkTime();
+    return `<span title="Пришли вне рабочего времени (${from}–${to} МСК), в процент не входят"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#a9c0ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg> Вне раб. времени: <b>${count}</b></span><br>`;
+};
+
 const getSectionOf = (fullName) => String(fullName ?? '').split('-')[0].trim();
 
 // Номер текущего запуска: повторное нажатие кнопки отменяет предыдущий расчёт,
@@ -655,6 +662,8 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
     let totalGroupClosedChatsForAHT = 0;
 
     let massivchikUntarget = new Set(), massivchikTarget = new Set(), massivchikQueue = new Set();
+    const afrtOffHours = new Set(); // пришли вне рабочего времени
+    let allOffHoursClosed = 0;
     const afrtTransferred = new Set(); // переведены до первого ответа — в AFRT не входят
 
     const legacyCells = {
@@ -715,7 +724,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
         const cells = cellsFor(i);
         const opName = nameFor(i);
 
-        let operclschatcount = 0, csatcount = 0, csatsumma = 0, overduecount = 0, aclschtscount = 0;
+        let operclschatcount = 0, offHoursClosed = 0, csatcount = 0, csatsumma = 0, overduecount = 0, aclschtscount = 0;
         let page = 1, maxpage = 0;
         let localAFRTUntarget = 0, localAFRTTarget = 0;
 
@@ -803,6 +812,8 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                     localAFRTTarget++;
                 } else if (reason === 'transfer-in' || reason === 'transfer-out') {
                     afrtTransferred.add(fres.id);
+                } else if (reason === 'off-hours') {
+                    afrtOffHours.add(fres.id);
                 }
 
                 // 🎯 СТРОГАЯ ПРОВЕРКА ПО ОПЕРАТОРУ (для %АЗ, CSAT, SLA)
@@ -839,7 +850,9 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                         arraycsatcount[i] = csatcount; arraycsatsumma[i] = csatsumma;
                     }
 
-                    if ((item.stats?.conversationDuration / 60000) > CONFIGSTAT.SLA_THRESHOLD_MINUTES) {
+                    if (chmafIsOffHoursChat(fres)) {
+                        offHoursClosed++;
+                    } else if ((item.stats?.conversationDuration / 60000) > CONFIGSTAT.SLA_THRESHOLD_MINUTES) {
                         overduecount++; operatorOverdueChats[i] = overduecount;
                     }
                 }
@@ -892,7 +905,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
 
         // ОБНОВЛЕНИЕ ЯЧЕЕК ТАБЛИЦЫ
         if (cells.chtcnt?.textContent === '⏳') cells.chtcnt.textContent = '-'; // список не загрузился
-        if (cells.sladata) cells.sladata.textContent = operclschatcount > 0 ? (100 - ((operatorOverdueChats[i] || 0) / operclschatcount * 100)).toFixed(1) + '%' : '-';
+        if (cells.sladata) cells.sladata.textContent = operclschatcount > offHoursClosed ? (100 - ((operatorOverdueChats[i] || 0) / (operclschatcount - offHoursClosed) * 100)).toFixed(1) + '%' : '-';
         if (cells.chtclosed) cells.chtclosed.textContent = operclschatcount > 0 ? operclschatcount : '0';
         if (cells.csatdata) cells.csatdata.textContent = (arraycsatcount[i] && arraycsatsumma[i]) ? (arraycsatsumma[i] / arraycsatcount[i]).toFixed(2) : '-';
 
@@ -932,6 +945,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
         if (operatorOverdueChats[i]) { alloperSLAclsed += operatorOverdueChats[i]; }
         // Фикс логики, чтобы правильно считались все закрытые чаты для отдела (а не только тех, у кого были просрочки)
         if (totalChatsClosed[i]) { alloperChatsclsed += totalChatsClosed[i]; }
+        allOffHoursClosed += offHoursClosed;
         if (localAFRTUntarget || localAFRTTarget) alloperaboveAFRT += (localAFRTUntarget + localAFRTTarget);
 
         // Считаем общее кол-во АЗ по всем операторам
@@ -960,7 +974,8 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
     });
 
     const uniquedArrayAllLength = massivchikUntarget.size + massivchikTarget.size;
-    const calcChatsClsContainer = alloperChatsclsed > 0 ? ((((alloperChatsclsed - alloperSLAclsed) * 100) / SLA_TARGET_PERCENT) - alloperChatsclsed).toFixed(1) : '0.0';
+    const slaChats = alloperChatsclsed - allOffHoursClosed; // в SLA — только пришедшие в рабочее время
+    const calcChatsClsContainer = slaChats > 0 ? ((((slaChats - alloperSLAclsed) * 100) / SLA_TARGET_PERCENT) - slaChats).toFixed(1) : '0.0';
     const calcAFRTContainer = uniquedArrayAllLength > 0 ? (((massivchikTarget.size * 100) / AFRT_TARGET_PERCENT) - uniquedArrayAllLength).toFixed(1) : '0.0';
 
     // Значение пришло — снимаем «мигание загрузки» (раньше цифры мигали бесконечно)
@@ -983,17 +998,18 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
         ? `<span style="color:#fcd34d; font-weight:bold; font-size:16px;">${avgAHTValue}s</span> <span style="font-size:11px; color:#aaa;">(${totalGroupClosedChatsForAHT} чатов)</span>`
         : '<span style="color:#64748b;">N/A</span>');
 
-    const slaPercent = alloperChatsclsed > 0 ? ((alloperChatsclsed - alloperSLAclsed) / alloperChatsclsed * 100).toFixed(1) + '%' : '100%';
+    const slaPercent = slaChats > 0 ? ((slaChats - alloperSLAclsed) / slaChats * 100).toFixed(1) + '%' : '100%';
     const slaCalcColor = Number(calcChatsClsContainer) < 0 ? 'coral' : 'rgb(83, 219, 75)';
     const slaOk = parseFloat(slaPercent) >= SLA_TARGET_PERCENT;
     setHTML('SLAonGroup', `
         <span style="color:${slaOk ? '#86efac' : 'coral'}">${slaPercent}</span>
-        <span style="font-size:12px;color:#aaa;font-weight:500">(${alloperChatsclsed} чатов, таргет ${SLA_TARGET_PERCENT}%)</span>
+        <span style="font-size:12px;color:#aaa;font-weight:500">(${slaChats} чатов, таргет ${SLA_TARGET_PERCENT}%)</span>
         <details class="stat-more">
             <summary>Подробнее</summary>
             <div class="stat-more-body">
                 🚫 Вне таргета: <b>${alloperSLAclsed}</b><br>
-                ✅ В таргете: <b>${alloperChatsclsed - alloperSLAclsed}</b><br>
+                ✅ В таргете: <b>${slaChats - alloperSLAclsed}</b><br>
+                ${statOffHoursLine(allOffHoursClosed)}
                 🎯 Можем позволить просрочить:
                 <span style="color:${slaCalcColor}; font-weight:700">${calcChatsClsContainer}</span> чатов
             </div>
@@ -1013,6 +1029,7 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                 <span class="afrt-untarget-popup-btn" style="color:#fca5a5; cursor:pointer; border-bottom:1px dashed #fca5a5; font-weight:700;" title="Нажмите, чтобы посмотреть список чатов вне таргета">🚫 Вне таргета: ${massivchikUntarget.size} 📋</span><br>
                 ✅ В таргете: <b>${massivchikTarget.size}</b><br>
                 ↪️ Не считаем, переведены до первого ответа: <b>${afrtTransferred.size}</b><br>
+                ${statOffHoursLine(afrtOffHours.size)}
                 🎯 Можем позволить просрочить:
                 <span style="color:${afrtCalcColor}; font-weight:700">${calcAFRTContainer}</span> чатов${afrtExtra}
             </div>
@@ -2460,7 +2477,8 @@ function kclAnalyzeChat(item, conv, res) {
         const auto = (conv.messages || []).find(msg => msg.eventTpe === 'CloseConversation' && ['inactivity_timer', 'pause'].includes(msg.payload?.src));
         if (auto) res.auto.push({ id: item.conversationId, src: auto.payload.src });
         const dur = (item.stats?.conversationDuration || 0) / 60000;
-        if (dur > CONFIGSTAT.SLA_THRESHOLD_MINUTES) res.slaBad.push({ id: item.conversationId, min: dur, ts: item.ts });
+        if (chmafIsOffHoursChat(conv)) res.offHours++;
+        else if (dur > CONFIGSTAT.SLA_THRESHOLD_MINUTES) res.slaBad.push({ id: item.conversationId, min: dur, ts: item.ts });
         if (conv.payload?.topicId?.value === '') res.noTopic.push(item.conversationId);
     }
 
@@ -2487,7 +2505,7 @@ async function kclScan(what, force = false) {
     const t = document.getElementById('dateToStat')?.value;
     if (!f || !t) throw new Error('Выберите даты');
     const myId = typeof operatorId !== 'undefined' ? String(operatorId || '') : '';
-    const key = `${f}|${t}|${myId}`;
+    const key = `${f}|${t}|${myId}|${JSON.stringify(chmafWorkTime())}`;
     if (!force && kclScans[what].key === key) return kclScans[what].data || kclScans[what].promise;
 
     const [from, to] = getDateRangeStata(f, t);
@@ -2499,7 +2517,7 @@ async function kclScan(what, force = false) {
     };
 
     const job = (async () => {
-        const res = { key, myId, from: f, to: t, touched: 0, closed: 0, line2Mine: 0, rates: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, csatSum: 0, csatCnt: 0, line2: [], failed: 0, total: 0, mineTotal: 0, auto: [], slaBad: [], noTopic: [], byRate: { 1: [], 2: [], 3: [], 4: [], 5: [] } };
+        const res = { key, myId, from: f, to: t, touched: 0, closed: 0, line2Mine: 0, rates: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, csatSum: 0, csatCnt: 0, line2: [], failed: 0, total: 0, mineTotal: 0, offHours: 0, auto: [], slaBad: [], noTopic: [], byRate: { 1: [], 2: [], 3: [], 4: [], 5: [] } };
         let page = 1, done = 0;
         res.at = Date.now();
         while (current() && (myId || what === 'line2')) {
@@ -2595,7 +2613,8 @@ function kclChipList(items, kind, compact = false) {
 }
 
 function kclMyDetails(res) {
-    const slaPct = res.mineTotal ? 100 - (res.slaBad.length * 100 / res.mineTotal) : 100;
+    const slaTotal = res.mineTotal - res.offHours;
+    const slaPct = slaTotal ? 100 - (res.slaBad.length * 100 / slaTotal) : 100;
     const slaLvl = slaPct >= 95 ? 'kcl-lvl-ok' : slaPct >= 85 ? 'kcl-lvl-busy' : 'kcl-lvl-alert';
     const panel = (cls, icon, title, body) => `<div class="kcl-panel ${cls}"><div class="kcl-panel-title">${KCL_ICONS[icon]}<span>${title}</span></div>${body}</div>`;
     const csatChats = Object.values(res.byRate).some(a => a.length);
@@ -2603,7 +2622,7 @@ function kclMyDetails(res) {
             <div class="kcl-card ${slaLvl}">
                 <div class="kcl-head">${KCL_ICONS.queue}<span>SLA закрытия</span></div>
                 <div class="kcl-num">${slaPct.toFixed(1).replace(/\.0$/, '')}%</div>
-                <div class="kcl-sub">просрочено ${res.slaBad.length} из ${res.mineTotal}</div>
+                <div class="kcl-sub">просрочено ${res.slaBad.length} из ${slaTotal}${res.offHours ? ` · вне раб. времени: ${res.offHours}` : ''}</div>
             </div>
             <div class="kcl-card kcl-green">
                 <div class="kcl-head">${KCL_ICONS.bot}<span>Автозакрытия</span></div>

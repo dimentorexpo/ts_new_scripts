@@ -3106,6 +3106,9 @@ async function init_settings() {
             #AF_Settings .checkbox-audio input[type=checkbox]:checked + .checkbox-audio-switch:before { background: #fff; transform: translateX(20px); }
 
             /* Галочки поведения — маленькие переключатели */
+            #AF_Settings .set-worktime { display: flex; align-items: center; gap: 6px; }
+            #AF_Settings .set-worktime .set-input { width: 110px; flex: none; color-scheme: dark; }
+            #AF_Settings .set-worktime .set-input:disabled { opacity: .5; }
             #AF_Settings .set-toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; padding: 6px 0; }
             #AF_Settings .set-toggle {
                 display: flex; align-items: center; gap: 8px;
@@ -3227,9 +3230,9 @@ async function init_settings() {
                         <label class="set-toggle" title="Праздничная полоска на панели «Вспомогательная информация по У»"><input type="checkbox" id="nyPanel"> Панель по ученику</label>
                         <label class="set-toggle" title="Снежинки у заголовков и праздничная рамка в окне настроек"><input type="checkbox" id="nySet"> Окно настроек</label>
                         <label class="set-toggle" title="Лёгкие снежинки тянутся за курсором"><input type="checkbox" id="nySnow"> Снег за курсором</label>
-                        <label class="set-toggle" title="Чип «До Нового года» в шапке; клик — конфетти, в полночь 31 декабря — салют"><input type="checkbox" id="nyCount"> Отсчёт до Нового года</label>
-                        <div class="set-with-play"><label class="set-toggle" title="Раз в 10–15 минут пролетают сани Деда Мороза с оленями; клик — конфетти"><input type="checkbox" id="nySanta"> Дед Мороз на санях</label><button class="set-play" id="nyShowSanta" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
-                        <div class="set-with-play"><label class="set-toggle" title="Раз в 8–12 минут по экрану пробегает снеговик с ёлкой, подарком или санками; клик — конфетти"><input type="checkbox" id="nySnowman"> Бегущий снеговик</label><button class="set-play" id="nyShowSnowman" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
+                        <label class="set-toggle" title="Чип «До Нового года» в шапке; клик — большое табло и конфетти"><input type="checkbox" id="nyCount"> Отсчёт до Нового года</label>
+                        <div class="set-with-play"><label class="set-toggle" title="Раз в 10–15 минут пролетают сани Деда Мороза с оленями. Кликать и печатать не мешают"><input type="checkbox" id="nySanta"> Дед Мороз на санях</label><button class="set-play" id="nyShowSanta" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
+                        <div class="set-with-play"><label class="set-toggle" title="Раз в 8–12 минут по экрану пробегает снеговик с ёлкой, подарком или санками. Кликать и печатать не мешает"><input type="checkbox" id="nySnowman"> Бегущий снеговик</label><button class="set-play" id="nyShowSnowman" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
                         <div class="set-with-play"><label class="set-toggle" title="Раз в 20–30 минут снеговики сбегаются, кидаются снежками, а потом и в экран. Кликать и печатать не мешают, Esc — прекратить"><input type="checkbox" id="nyFight"> Битва снеговиков</label><button class="set-play" id="nyShowFight" type="button" title="Посмотреть сейчас" aria-label="Посмотреть сейчас">${cxIcon('play')}</button></div>
                         <label class="set-toggle" title="🎄 перед названием вкладки и ёлочка вместо значка"><input type="checkbox" id="nyTab"> Заголовок и значок вкладки</label>
                     </div>
@@ -3366,6 +3369,14 @@ async function init_settings() {
                             <option value="dark">Тёмная</option>
                             <option value="light">Светлая</option>
                         </select>
+                    </div>
+                    <div class="set-row onlyfortp" title="Чаты ТП, пришедшие в другое время, не считаются в AFRT и SLA: «Статистика», Grabber и «История чатов»">
+                        <label class="set-toggle"><input type="checkbox" id="workTimeOn"> Рабочее время, МСК</label>
+                        <span class="set-worktime">
+                            <input class="set-input" type="time" id="workTimeFrom" aria-label="Начало рабочего времени">
+                            <span>–</span>
+                            <input class="set-input" type="time" id="workTimeTo" aria-label="Конец рабочего времени">
+                        </span>
                     </div>
                     <div class="set-row">
                         <span class="set-label">Шаблоны отдела</span>
@@ -3573,6 +3584,28 @@ async function init_settings() {
             el.value = cur || def;
             el.onchange = () => localStorage.setItem(id, el.value);
         });
+        // Рабочее время ТП (читают chmafCalcAfrt и chmafIsOffHoursChat в utils.js)
+        {
+            const [on, from, to] = ['workTimeOn', 'workTimeFrom', 'workTimeTo'].map((id) => document.getElementById(id));
+            const show = () => {
+                const time = chmafWorkTime();
+                on.checked = time.on;
+                from.value = time.from;
+                to.value = time.to;
+                from.disabled = to.disabled = !time.on;
+            };
+            const save = () => {
+                // Пустое время или одинаковые начало и конец не сохраняем
+                if (from.value && to.value && from.value !== to.value) {
+                    localStorage.setItem(CHMAF_WORK_TIME_KEY, JSON.stringify({ on: on.checked, from: from.value, to: to.value }));
+                }
+                show();
+            };
+            on.onchange = save;
+            // Пока время набирают с клавиатуры, оно меняется по цифрам: сохраняем, когда закончили
+            for (const input of [from, to]) input.onblur = save;
+            show();
+        }
         try { localStorage.removeItem('afStudentHelperDebugMode'); } catch { /* ignore */ } // отладочный режим панели убран
 
         const iconsChanged = () => window.dispatchEvent(new CustomEvent('chmaf:icons-mode'));
@@ -3996,7 +4029,7 @@ async function init_settings() {
         for (const [key, value] of Object.entries(DEFAULTS)) {
             if (!['test_stud', 'test_teach'].includes(key)) Settings.set(key, value);
         }
-        ['afSthModeTP', 'afSthModeOther', 'afSthTheme', 'afStudentHelperTP'].forEach((key) => localStorage.removeItem(key));
+        ['afSthModeTP', 'afSthModeOther', 'afSthTheme', 'afStudentHelperTP', CHMAF_WORK_TIME_KEY].forEach((key) => localStorage.removeItem(key));
         try {
             await chrome.storage.local.set({ tsDarkTheme: true, chmafCrmEmoji: false });
         } catch (e) {

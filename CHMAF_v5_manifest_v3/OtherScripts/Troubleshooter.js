@@ -12,8 +12,11 @@ const pendingUserRequests = new Map();
 
 // Неудачные запросы не повторяем чаще раза в 30 с (иначе при разлогине
 // в CRM каждое изменение страницы отправляло бы новую пачку запросов)
+// id → { at, message, count }: причину храним, чтобы показывать её до следующей попытки.
 const failedUserRequests = new Map();
 const FAILED_RETRY_MS = 30000;
+const AUTO_RETRY_MAX = 10; // сами повторяем около 5 минут, дальше — только вместе с изменениями страницы
+let failedRetryTimer = 0;
 
 const ID_RE = /^\d+$/;
 
@@ -60,7 +63,8 @@ const USER_FIELD_SOURCES = [
 
 const USER_TYPE_STYLES = {
   student: { text: '(У)', label: 'Ученик', color: '#DC143C' },
-  teacher: { text: '(П)', label: 'Преподаватель', color: '#1E90FF' }
+  teacher: { text: '(П)', label: 'Преподаватель', color: '#1E90FF' },
+  parent: { text: '(Р)', label: 'Родитель', color: '#E67E00' }
 };
 
 // Бейдж роли у поля ввода: value поля НЕ трогаем (иначе «11030045(У)»
@@ -179,6 +183,12 @@ function processUserElement(element, type) {
       removeInputBadge(element);
       delete element.dataset.chmafUid;
     }
+    // Вместо ID в ячейке теперь обычный текст — подпись прежнего человека не нужна
+    if (type !== 'input' && element.hasAttribute('info-added')) {
+      for (const old of element.querySelectorAll(`:scope > .${BADGE_CLASS}`)) old.remove();
+      delete element.dataset.chmafUid;
+      element.removeAttribute('info-added');
+    }
     return;
   }
 
@@ -200,8 +210,27 @@ function processUserElement(element, type) {
       if (element.dataset.chmafUid !== userid) return;
       // Сбрасываем отметку, чтобы после паузы попробовать ещё раз
       delete element.dataset.chmafUid;
-      if (type !== 'input') addErrorBadge(element, error);
+      if (type !== 'input') addErrorBadge(element, error, userid);
+      scheduleFailedRetry(userid);
     });
+}
+
+const canAutoRetry = (userid) => (failedUserRequests.get(userid)?.count || 0) < AUTO_RETRY_MAX;
+
+/** Один таймер на все неудачные ID: повторяем, даже если страница больше не меняется. */
+function scheduleFailedRetry(userid) {
+  if (failedRetryTimer || !canAutoRetry(userid)) return;
+  const left = (failedUserRequests.get(userid)?.at || 0) + FAILED_RETRY_MS - Date.now();
+  const run = () => {
+    // Вкладка в фоне — CRM не тревожим, дождёмся возвращения
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', run, { once: true });
+      return;
+    }
+    failedRetryTimer = 0;
+    addusersinfo();
+  };
+  failedRetryTimer = setTimeout(run, Math.max(left, 0) + 50);
 }
 
 /** Данные пользователя из CRM: кэш → запрос в полёте → новый запрос. */
@@ -212,9 +241,9 @@ function getUserInfo(userid) {
   const pending = pendingUserRequests.get(userid);
   if (pending) return pending;
 
-  const failedAt = failedUserRequests.get(userid);
-  if (failedAt && Date.now() - failedAt < FAILED_RETRY_MS) {
-    return Promise.reject(new Error('недавний запрос не удался, повтор позже'));
+  const failed = failedUserRequests.get(userid);
+  if (failed && Date.now() - failed.at < FAILED_RETRY_MS) {
+    return Promise.reject(new Error(failed.message));
   }
 
   const fetchURL = `https://backend.skyeng.ru/api/persons/${userid}?crm2=true&debugParam=person-page`;
@@ -264,7 +293,11 @@ function getUserInfo(userid) {
     }
   })
     .catch((error) => {
-      failedUserRequests.set(userid, Date.now());
+      failedUserRequests.set(userid, {
+        at: Date.now(),
+        message: error.message,
+        count: (failedUserRequests.get(userid)?.count || 0) + 1
+      });
       console.warn(`[ChMAF:TS] Не удалось получить данные пользователя ${userid}:`, error.message);
       throw error;
     })
@@ -294,10 +327,52 @@ function makeBadge(text, color, title) {
 }
 
 /** Вместо alert() на каждую ячейку — тихий серый «(?)» с причиной в подсказке. */
-function addErrorBadge(element, error) {
+function addErrorBadge(element, error, userid) {
   if (element.querySelector(`:scope > .${BADGE_CLASS}`)) return;
   element.appendChild(makeBadge('(?)', '#8a94a6',
-    `Не удалось получить данные из CRM: ${error?.message || error}. Повтор через 30 с.`));
+    `Не удалось получить данные из CRM: ${error?.message || error}. ${canAutoRetry(userid) ? 'Повтор через 30 с.' : 'Обновите страницу.'}`));
+}
+
+const COPY_ICONS = {
+  ok: ['Скопировано', '#2e9e5b', 'M3 8.5l3.2 3.2L13 4.8'],
+  fail: ['Не удалось скопировать', '#DC143C', 'M4 4l8 8M12 4l-8 8']
+};
+const copyIconTimers = new WeakMap();
+
+/** На секунду меняем подпись роли на галочку или крестик. */
+function showCopyResult(element, result) {
+  const badge = element.querySelector(`:scope > .${BADGE_CLASS}`);
+  if (!badge) return;
+  const [label, color, path] = COPY_ICONS[result];
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [name, value] of Object.entries({
+    viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: color, 'stroke-width': 2.2,
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round', role: 'img', 'aria-label': label
+  })) svg.setAttribute(name, value);
+  svg.style.cssText = 'vertical-align:-2px;margin-left:3px';
+  const line = document.createElementNS(NS, 'path');
+  line.setAttribute('d', path);
+  svg.appendChild(line);
+
+  // Повторный клик, пока видна иконка: исходную подпись помним с первого раза
+  const running = copyIconTimers.get(badge);
+  const text = running ? running.text : badge.textContent;
+  clearTimeout(running?.timer);
+  badge.replaceChildren(svg);
+  copyIconTimers.set(badge, {
+    text,
+    timer: setTimeout(() => { badge.textContent = text; copyIconTimers.delete(badge); }, 1200)
+  });
+}
+
+async function copyUserId(element, id) {
+  try {
+    await navigator.clipboard.writeText(id);
+    showCopyResult(element, 'ok');
+  } catch (e) {
+    showCopyResult(element, 'fail');
+  }
 }
 
 function addinginfo(pageelement, userid, elemtype, info = processedUserIds.get(userid)) {
@@ -314,7 +389,8 @@ function addinginfo(pageelement, userid, elemtype, info = processedUserIds.get(u
 
   if (!text) return;
 
-  const span = makeBadge(text, color, elemtype === 'topline' ? info.nameofuser : '');
+  const title = [info.flagusertype === 'parent' && USER_TYPE_STYLES.parent.label, elemtype === 'topline' && info.nameofuser];
+  const span = makeBadge(text, color, title.filter(Boolean).join(': '));
 
   if (elemtype === 'topline') {
     pageelement.style.width = '110px';
@@ -336,14 +412,7 @@ function addinginfo(pageelement, userid, elemtype, info = processedUserIds.get(u
         const id = pageelement.dataset.chmafUid;
         if (!id) return;
         event.preventDefault();
-        // Скрипт живёт изолированно — copyToClipboard недоступен
-        navigator.clipboard?.writeText(id).then(() => {
-          const badge = pageelement.querySelector(`:scope > .${BADGE_CLASS}`);
-          if (!badge) return;
-          const prev = badge.textContent;
-          badge.textContent = '📋';
-          setTimeout(() => { badge.textContent = prev; }, 1200);
-        }).catch(() => { });
+        copyUserId(pageelement, id);
       });
     }
   }
@@ -363,7 +432,8 @@ let userScanTimer = 0;
 const userBadgeObserver = new MutationObserver((mutations) => {
   if (userScanTimer) return;
 
-  const hasForeignNodes = mutations.some((mutation) =>
+  // Angular меняет ID прямо в тексте ячейки, без новых узлов
+  const hasForeignNodes = mutations.some((mutation) => mutation.type === 'characterData' ||
     Array.prototype.some.call(mutation.addedNodes, (node) =>
       !(node.nodeType === Node.ELEMENT_NODE && node.classList.contains(BADGE_CLASS))
     )
@@ -376,7 +446,7 @@ const userBadgeObserver = new MutationObserver((mutations) => {
   }, 150);
 });
 
-userBadgeObserver.observe(document.body, { childList: true, subtree: true });
+userBadgeObserver.observe(document.body, { childList: true, characterData: true, subtree: true });
 
 // ==========================================
 // Тёмная тема страницы TroubleShooter
@@ -750,20 +820,27 @@ const TS_STATS = (() => {
   // Backoff: следующая попытка не раньше чем через 30 с (частоту нормального
   // режима не меняем — успешные данные по-прежнему кэшируются по ключу).
   let failedAt = 0;
+  let failedKey = ''; // к какому уроку относится ошибка: другому её не показываем
+  let good = null;    // последние удачные замеры { key, data, at }: сбой обновления их не стирает
   const ERROR_RETRY_MS = 30000;
+  const ES_TIMEOUT_MS = 30000;
 
   const token = () => {
     try { return localStorage.getItem('token_global') || ''; } catch (e) { return ''; }
   };
 
   async function es(options) {
+    // Ограничение общее на ответ и на чтение его тела
+    const readable = (error) => new Error(error?.name === 'TimeoutError' ? 'сервер не ответил за 30 секунд'
+      : error?.name === 'SyntaxError' ? 'сервер прислал непонятный ответ' : 'нет связи с сервером');
     const response = await fetch(API + encodeURIComponent(JSON.stringify(options)), {
       credentials: 'include',
-      headers: { Authorization: 'Bearer ' + token() }
-    });
+      headers: { Authorization: 'Bearer ' + token() },
+      signal: AbortSignal.timeout(ES_TIMEOUT_MS)
+    }).catch(error => { throw readable(error); });
     if (response.status === 401) throw new Error('нет доступа к API (обновите страницу TroubleShooter и войдите заново)');
     if (!response.ok) throw new Error(`API ответил ${response.status}`);
-    return response.json();
+    return response.json().catch(error => { throw readable(error); });
   }
 
   function pageParams() {
@@ -863,7 +940,7 @@ const TS_STATS = (() => {
 
       let added = 0;
       for (const { _source: item } of hits) {
-        if (!item) continue;
+        if (!item || !(timeOf(item) > 0)) continue; // замер без времени на график не поставить
         const key = `${item.session_id}|${item.handle_id}|${item.event?.media}|${item.event?.mid ?? ''}|${item.timestamp ?? item['@timestamp']}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -872,7 +949,7 @@ const TS_STATS = (() => {
       }
       if (hits.length < PAGE) return { samples, truncated: false };
       if (!added) return { samples, truncated: true };
-      since = timeOf(hits[hits.length - 1]._source) - 5000; // нахлёст: записи могли прийти не по порядку
+      since = timeOf(samples[samples.length - 1]) - 5000; // нахлёст: записи могли прийти не по порядку
     }
     return { samples, truncated: true };
   }
@@ -887,27 +964,32 @@ const TS_STATS = (() => {
   };
   const isStale = () => loadedAt && isLive() && Date.now() - loadedAt > LIVE_REFRESH_MS && !document.hidden;
 
+  const lessonKey = ({ hash, from, to }) => `${hash}|${from}|${to}`;
+
   function loadAll(force = false) {
     const params = pageParams();
-    const key = `${params.hash}|${params.from}|${params.to}`;
+    const key = lessonKey(params);
     if (key === cacheKey && cachePromise && !force && !isStale()) return cachePromise;
 
     // Пауза после ошибки: запросы в ES не отправляем, пока не прошло 30 с.
     // Показываем саму ошибку: по ней понятно, что делать.
-    if (!force && failedAt && Date.now() - failedAt < ERROR_RETRY_MS) return Promise.reject(lastError);
+    if (!force && failedKey === key && Date.now() - failedAt < ERROR_RETRY_MS) return Promise.reject(lastError);
 
     cacheKey = key;
     loadedAt = Date.now();
     const promise = cachePromise = (async () => {
+      if (!params.hash) return { users: new Map(), samples: [], start: null, truncated: false }; // урок не выбран — спрашивать не о чем
       const { map: users, start } = await loadUserSessions(params);
       const all = [...new Set([...users.values()].flatMap(set => [...set]))];
       const { samples, truncated } = await loadStats(all);
-      failedAt = 0;
-      return { users, samples, start, truncated };
+      if (failedKey === key) failedKey = '';
+      const data = { users, samples, start, truncated };
+      if (samples.length) good = { key, data, at: Date.now() };
+      return data;
     })();
     promise.catch((error) => {
       if (cachePromise !== promise) return;
-      failedAt = Date.now(); lastError = error; cacheKey = ''; cachePromise = null; loadedAt = 0;
+      failedAt = Date.now(); failedKey = key; lastError = error; cacheKey = ''; cachePromise = null; loadedAt = 0;
     });
     return promise;
   }
@@ -1692,9 +1774,34 @@ const TS_STATS = (() => {
   }
 
   return {
-    /** Для окна диагностики: сводка по участникам или null, если замеров нет. */
+    /** Для окна диагностики: сводка по участникам или null, если замеров нет.
+     *  warnings — что с данными не так: не всё дошло или не обновилось. */
     async summary(force = false) {
-      return summaryOf(await loadAll(force));
+      const key = lessonKey(pageParams());
+      const warnings = [];
+      let data;
+      try {
+        data = await loadAll(force);
+      } catch (error) {
+        if (good?.key !== key) throw error;
+        data = good.data;
+        warnings.push(`Замеры не обновились: ${error.message}. Показаны данные за ${fmtHm(good.at)}.`);
+      }
+      const summary = summaryOf(data);
+      if (summary && data.truncated) warnings.push(`Замеры показаны до ${fmtHm(summary.to)}, остальные не загрузились.`);
+      return summary && { ...summary, warnings };
+    },
+    /** Почему замеров нет — словами. */
+    async whyEmpty() {
+      if (!pageParams().hash) return 'Урок не выбран: откройте журнал урока, и замеры появятся здесь.';
+      const { users, start } = await loadAll();
+      if (!users.size) return 'К видеосвязи этого урока за выбранное время никто не подключался.';
+      const age = Date.now() - start;
+      if (age < 10 * 60 * 1000) return 'Урок только начался, замеры ещё не пришли. Нажмите «Обновить» через пару минут.';
+      const when = `${new Date(start).toLocaleDateString('ru-RU')} в ${fmtHm(start)}`;
+      return age < 24 * 60 * 60 * 1000
+        ? `Участники подключались ${when}, но замеров сервер не записал.`
+        : `Участники подключались ${when}, но замеров уже нет: сервер хранит их недолго.`;
     },
     compare,
     compareCss: COMPARE_CSS,
@@ -1790,6 +1897,9 @@ if (window.location.href.includes('video-trouble-shooter.skyeng.ru')) {
   document.body.appendChild(diagBtn);
 }
 
+// Записи журнала, которые раскрыло окно диагностики: после закрытия сворачиваем только их
+const diagOpenedPanels = new Set();
+
 // Функция с длинным кодом диагностики
 async function runDiagnostics() {
   const KEY = "__webrtcPremiumDiagnostics";
@@ -1870,6 +1980,17 @@ async function runDiagnostics() {
 
     if (window[KEY]?.destroy === destroy) {
       delete window[KEY];
+      collapsePanels();
+    }
+  }
+
+  async function collapsePanels() {
+    await wait(50);
+    for (const header of diagOpenedPanels) {
+      if (window[KEY]) return; // окно открыли снова — свернём, когда закроют его
+      diagOpenedPanels.delete(header);
+      if (header.isConnected && header.getAttribute("aria-expanded") === "true") header.click();
+      await breathe();
     }
   }
 
@@ -1909,6 +2030,7 @@ async function runDiagnostics() {
     try {
       for (let i = 0; i < headers.length; i++) {
         if (signal.aborted) return;
+        diagOpenedPanels.add(headers[i]);
         headers[i].click();
         if (i % 10 === 9) onProgress(i + 1, headers.length);
         await breathe();
@@ -2005,6 +2127,9 @@ async function runDiagnostics() {
 
         // Периоды подключения с полосы «Устройства пользователя»
         sessions: [],
+
+        hasRecords: false, // есть ли в журнале хоть одна запись
+        lastAt: null,      // время последней записи
 
         lastMicState: null,
         lastMicSource: null,
@@ -2545,8 +2670,8 @@ async function runDiagnostics() {
   }
 
   function minutesOf(time) {
-    const [h, m] = String(time).split(":").map(Number);
-    return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+    const match = /^(\d{1,2}):(\d{2})/.exec(String(time ?? ""));
+    return match ? match[1] * 60 + Number(match[2]) : null;
   }
 
   // Подсказка ds-tooltip создаётся только при наведении (в .cdk-overlay-pane).
@@ -2716,6 +2841,10 @@ async function runDiagnostics() {
         );
 
         if (!cell) continue;
+        if (clean(cell.textContent)) {
+          user.hasRecords = true;
+          if (item.sortTime != null) user.lastAt = Math.max(user.lastAt ?? 0, item.sortTime);
+        }
 
         readBannedServers(user, cell, {
           time: item.time,
@@ -3776,6 +3905,7 @@ async function runDiagnostics() {
     .panel.is-wide { width: min(1560px, calc(100vw - 28px)); max-height: 94vh; }
     .grid.is-network { grid-template-columns: minmax(0, 1fr); }
     .net-source { margin: 0; color: #a6b4cb; font-size: 13px; line-height: 1.5; text-wrap: pretty; } .net-source b { color: #dce5f5; }
+    .net-warn { margin: 0 0 12px; padding: 9px 13px; color: #fdba74; background: rgba(253, 186, 116, .1); border: 1px solid rgba(253, 186, 116, .35); border-radius: 10px; font-size: 13px; line-height: 1.45; }
     .net-wait { padding: 18px; color: #a6b4cb; }
 
     .skeleton { padding: 16px; pointer-events: none; }
@@ -3889,10 +4019,13 @@ async function runDiagnostics() {
   // Вкладка «Связь». Данные не из журнала, а из замеров видеосервера: их считает TS_STATS.
   // undefined — ещё грузим, null — замеров нет
   let network;
-  let networkError = "";
+  let networkError = "", networkEmpty = "";
   async function loadNetwork(force) {
-    networkError = "";
-    try { network = await TS_STATS.summary(force); }
+    networkError = networkEmpty = "";
+    try {
+      network = await TS_STATS.summary(force);
+      if (!network) networkEmpty = await TS_STATS.whyEmpty();
+    }
     catch (error) { network = null; networkError = error.message; }
     if (!signal.aborted && (users.length || activeTab === "network")) render();
   }
@@ -3910,11 +4043,11 @@ async function runDiagnostics() {
     if (!network) {
       grid.replaceChildren(source, el("div", "empty", networkError
         ? `Замеры не загрузились: ${networkError}. Нажмите «Обновить».`
-        : "Замеров по этому уроку нет. Сервер хранит их недолго: у старых уроков они уже удалены."));
+        : networkEmpty || "Замеров по этому уроку нет."));
       return;
     }
 
-    grid.replaceChildren(source, TS_STATS.compare(network));
+    grid.replaceChildren(source, ...network.warnings.map(text => el("p", "net-warn", text)), TS_STATS.compare(network));
   }
 
   function addFact(parent, label, value, tone = "") {
@@ -4012,12 +4145,26 @@ async function runDiagnostics() {
 
   const shortBrowser = (session) => clean(String(session.browser || session.label || "").split(/\s+/)[0]) || "браузер";
 
+  /** Насколько серьёзно, что микрофон отключали: null — нечего сказать.
+   *  Плохо, когда он молчал больше половины времени, а не когда его выключили перед выходом. */
+  function microphoneVerdict(user) {
+    const isOff = user.devices.micStatus === "off";
+    const entries = user.history.microphone.filter(entry => entry.sortTime != null).sort((a, b) => compareByTime(a, b, false));
+    const total = entries.length ? user.lastAt - entries[0].sortTime : 0;
+    if (total < 1000) return isOff ? { tone: "bad", text: "микрофон отключён" } : null; // времени нет — судим по последней записи
+    const off = entries.reduce((sum, entry, i) =>
+      entry.state === "off" ? sum + (entries[i + 1]?.sortTime ?? user.lastAt) - entry.sortTime : sum, 0);
+    if (off > total / 2) return { tone: "bad", text: `микрофон был отключён ${spanText(off)} из ${spanText(total)}` };
+    return isOff ? { tone: "muted", text: "микрофон выключен в конце" } : null;
+  }
+
   function verdictItems(user) {
     const items = [];
     const errors = user.errors.length;
     const webrtc = user.webrtcProblems.length;
     const sessions = user.sessions || [];
-    const { mic, micStatus } = user.devices;
+    const { mic } = user.devices;
+    const micVerdict = microphoneVerdict(user);
 
     if (errors) items.push({ tone: "bad", icon: "alert", text: `${errors} ${plural(errors, "событие", "события", "событий")} подключения` });
     if (webrtc) items.push({ tone: "warn", icon: "warn", text: `${webrtc} ${plural(webrtc, "сбой", "сбоя", "сбоев")} WebRTC` });
@@ -4030,12 +4177,14 @@ async function runDiagnostics() {
     }
 
     if (!unknown(mic) && /стерео|stereo|mixer|микшер/i.test(mic)) items.push({ tone: "bad", icon: "microphone", text: "стереомикшер вместо микрофона" });
-    else if (micStatus === "off") items.push({ tone: "bad", icon: "microphone-off", text: "микрофон отключён" });
+    else if (micVerdict) items.push({ icon: "microphone-off", ...micVerdict });
 
     // Камера и «не определён» видны в строке «Оборудование» — здесь не повторяем
 
     if (!items.some(item => item.tone === "bad" || item.tone === "warn")) {
-      items.unshift({ tone: "ok", icon: "check-circle", text: "В журнале проблем нет" });
+      items.unshift(user.hasRecords
+        ? { tone: "ok", icon: "check-circle", text: "В журнале проблем нет" }
+        : { tone: "muted", icon: "alert", text: "Записей в журнале нет" });
     }
     return items;
   }
@@ -4060,7 +4209,8 @@ async function runDiagnostics() {
     sessions.forEach((session, index) => {
       if (index > 0) {
         const prev = sessions[index - 1];
-        let gap = minutesOf(session.start) - minutesOf(prev.end);
+        const [ended, started] = [minutesOf(prev.end), minutesOf(session.start)];
+        let gap = ended == null || started == null ? NaN : started - ended; // без времени перерыв не считаем
         if (gap < -720) gap += 1440; // урок через полночь
         const changed = `${prev.browser}|${prev.os}` !== `${session.browser}|${session.os}`;
         if (Number.isFinite(gap) || changed) {
@@ -4466,7 +4616,7 @@ async function runDiagnostics() {
   function renderCard(user) {
     const items = verdictItems(user);
     const severity = items.some(item => item.tone === "bad") ? "bad"
-      : items.some(item => item.tone === "warn") ? "warn" : "ok";
+      : items.some(item => item.tone === "warn") ? "warn" : user.hasRecords ? "ok" : "none";
     const card = el("article", `card sev-${severity}`);
 
     // Шапка: роль + ID слева, истории иконками справа (п. 6)
@@ -4496,7 +4646,7 @@ async function runDiagnostics() {
     const cameraStatus = user.devices.cameraStatus === "on" ? "вкл" : user.devices.cameraStatus === "off" ? "выкл" : "";
     const micName = unknown(mic) ? "не определён" : shortDevice(mic);
     const micState = micStatus === "on" ? "вкл" : micStatus === "off" ? "выкл" : "";
-    const micTone = unknown(mic) ? "warn" : micStatus === "off" ? "bad" : micStatus === "on" ? "good" : "";
+    const micTone = unknown(mic) ? "warn" : micStatus === "on" ? "good" : microphoneVerdict(user)?.tone === "bad" ? "bad" : "";
     const audio = unknown(user.codecs.audio) ? "—" : user.codecs.audio;
     const video = unknown(user.codecs.video) ? "—" : user.codecs.video;
 
@@ -4670,7 +4820,13 @@ async function runDiagnostics() {
     const cut = (text, max = 220) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
     const state = { on: "включена", off: "выключена" };
     const lines = [`Диагностика WebRTC · ${new Date().toLocaleString("ru-RU")}`];
+    for (const text of network?.warnings || []) lines.push(text);
     for (const note of network?.notes || []) lines.push(note.text);
+    if (!network) {
+      lines.push(network === undefined ? "Связь: замеры ещё загружались, в отчёт не попали."
+        : networkError ? `Связь: замеры не загрузились, ${networkError}.`
+          : `Связь: ${networkEmpty || "замеров по этому уроку нет."}`);
+    }
 
     for (const user of users) {
       const { mic, micStatus, camera, cameraStatus } = user.devices;
@@ -4754,7 +4910,7 @@ async function runDiagnostics() {
     if (!users.length) grid.replaceChildren(...skeletonCards());
     try {
       network = undefined;
-      const networkReady = loadNetwork(opened); // первый раз хватит кэша, «Обновить» перечитывает
+      loadNetwork(opened); // первый раз хватит кэша, «Обновить» перечитывает
       opened = true;
       // Загружается своим ходом, журнал его не ждёт
       const found = await collect(setProgress);
@@ -4775,7 +4931,6 @@ async function runDiagnostics() {
       render();
       setProgress("Готово", 1);
       progress.classList.add("is-done");
-      await Promise.race([networkReady, wait(5000)]); // отчёт — вместе со связью, если она успела
       copyButton.disabled = !users.length;
     } catch (error) {
       if (!signal.aborted) {
@@ -4842,7 +4997,7 @@ async function runDiagnostics() {
   document.addEventListener("keydown", event => {
     if (event.key !== "Tab") return;
     const scope = activeHistory || panel;
-    const focusable = [...scope.querySelectorAll("button, input")]
+    const focusable = [...scope.querySelectorAll("button, input, summary")]
       .filter(node => !node.disabled && !node.hidden && node.getClientRects().length);
     if (!focusable.length) return;
 

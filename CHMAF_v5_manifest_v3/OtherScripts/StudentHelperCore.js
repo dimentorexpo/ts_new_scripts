@@ -32,7 +32,24 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
     // Бренд по serviceTypeKey (KC.html): есть adult → Skyeng; иначе kids/junior/klp/… → Skysmart; иначе Skyeng
     const KIDS_MARKERS = ['kids', 'junior', 'klp', 'preschool', 'homeschool', 'skysmart', 'chess_kids', 'mini_course_kids', 'f2g_kids', 'computer_courses'];
 
-    const KM_NOTE_RE = /(?<![а-яёa-z])км(?![а-яёa-z])|кризис|работе км/i;
+    // ── КМ по заметке оператора ──────────────────────────────────────────────
+    const KM_WORD = '(?<![а-яёa-z])км(?![а-яёa-z])';
+    // КМ в прошлом: «не на КМ», «был на КМ», «снят с КМ», «КМ снят»
+    const KM_OFF = [
+        new RegExp(`(?:^|[^а-яё])(?:не|был[аи]?|больше\\s+не)\\s+(?:на|в)\\s+(?:${KM_WORD}|кризис\\S*(?:\\s+сопровожд\\S*)?)`, 'gi'),
+        new RegExp(`(?:снят[аы]?|сняли|убрали|выведен[аы]?)(?:\\s+\\S+){0,2}\\s+(?:с|со|из)\\s+(?:${KM_WORD}|кризис\\S*(?:\\s+сопровожд\\S*)?)`, 'gi'),
+        new RegExp(`(?:${KM_WORD}|кризис\\S*(?:\\s+сопровожд\\S*)?)[\\s,:—-]*(?:уже\\s+)?(?:снят[аоы]?|сняли|убрали|завершен\\S*|завершён\\S*|закончен\\S*)(?![а-яё])(?!\\s+(?:\\d|урок|занят|оплат|бонус))`, 'gi'),
+        // «На КМ с 10.12, снят 20.12»: снят сам ученик, а не урок или оплата
+        /(?<!(?:урок|занят|оплат|баланс|бонус|препод|учител|заявк|слот|подпис|долг)[а-яё]*\s+)(?<![а-яё])снята?(?![а-яё])(?!\s+(?:\d+\s+)?(?:урок|занят|ур\b|оплат|бонус))/gi
+    ];
+
+    /** На КМ ли ученик, если судить по заметке. Решает последнее упоминание: «был на КМ, снят, снова на КМ» — да. */
+    function kmByNote(note) {
+        let text = String(note || '').replace(/\d\s*км(?![а-яёa-z])/gi, ' '); // «5 км» — расстояние
+        KM_OFF.forEach((re) => { text = text.replace(re, ' \u0001 '); });
+        const on = [...text.matchAll(new RegExp(`${KM_WORD}|кризис`, 'gi'))].pop();
+        return Boolean(on) && on.index > text.lastIndexOf('\u0001');
+    }
 
     // ── Утилиты ──────────────────────────────────────────────────────────────
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -103,7 +120,16 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
         try {
             const res = await apiGet(url);
             const text = res?.fetchansver ?? '';
-            return text ? JSON.parse(text) : null;
+            if (!text) return null;
+            if (/^\s*</.test(text)) throw new Error('нужно войти на crm2.skyeng.ru');
+            const answer = JSON.parse(text);
+            // Отказ в теле ответа — это «неизвестно», а не «нет»
+            const refused = answer?.error || answer?.errors;
+            if (refused && (!Array.isArray(refused) || refused.length)) {
+                const first = Array.isArray(refused) ? refused[0] : refused;
+                throw new Error(first?.message || (typeof first === 'string' ? first : 'сервер отказал'));
+            }
+            return answer;
         } catch (e) {
             if (/HTTP 404/.test(String(e?.message))) return null;
             throw e;
@@ -158,8 +184,9 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
         const g = gen.ok ? (gen.v?.data ?? gen.v ?? {}) : {};
         const src = { ...base, ...g }; // general полнее списка (operatorNote, isTeacherReplacementInProgress …)
         const note = String(src.operatorNote || '');
-        const km = src.isOnCrisisSupport === true || KM_NOTE_RE.test(note);
-        const kmReason = src.isOnCrisisSupport === true ? 'флаг «Кризисное сопровождение»' : (KM_NOTE_RE.test(note) ? 'отметка в заметке оператора' : '');
+        const byNote = kmByNote(note);
+        const km = src.isOnCrisisSupport === true || byNote;
+        const kmReason = src.isOnCrisisSupport === true ? 'флаг «Кризисное сопровождение»' : (byNote ? 'отметка в заметке оператора' : '');
         // Корпоративная услуга: general.corporate не пустой ИЛИ paymentAgreement.companyContract не пустой
         // и/или договор компании в paymentAgreement (в «обычной» услуге оба поля пустые)
         const corp = !isEmpty(src.corporate) || !isEmpty(src.paymentAgreement?.companyContract) || !isEmpty(base.paymentAgreement?.companyContract);
@@ -183,6 +210,8 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
 
         return {
             id: sid,
+            base, // исходная запись из списка: по ней перечитываем карточку, если она не загрузилась
+            kmUnknown: !gen.ok && !km, // карточка не пришла — на КМ ли ученик, неизвестно
             key: src.serviceTypeKey || '',
             title: src.serviceTypeKey || '—',
             noTeacherNeeded: NO_TEACHER_RE.test(src.serviceTypeKey || ''),
@@ -201,6 +230,17 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
             promo: promo.ok ? (pd ? { name: promoName, expiredAt: pd.expiredAt, expired: promoExpired, offer: pd.promocodeOffer?.offerId ?? null, bf: /черн\S*\s+пятниц/i.test(promoName.toLowerCase().replace(/ё/g, 'е')) } : null) : { unknown: true },
             credit: credit.ok ? (creditItems.length ? { items: creditItems } : null) : { unknown: true }
         };
+    }
+
+    /** Перечитывает только услуги, карточка которых не загрузилась. */
+    async function retryFailed(d, studentId, light = false) {
+        await Promise.all(d.services.map(async (x, i) => {
+            if (x.readOk) return;
+            const again = await loadService(studentId, x.base, light);
+            d.services[i] = Object.assign(again, { lessons: x.lessons, kitCode: x.kitCode });
+        }));
+        d.crosssell = crossSellOf(d.services, d.skipped);
+        d.brand = brandOf(d.services.map((x) => x.key));
     }
 
     const MISS = ['missed_by_student', 'failed_by_student', 'did_not_get_through_student'];
@@ -365,6 +405,20 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
 
     const card = (cls, icon, label, val, sub = '', extra = '') => `<div class="sth-card ${cls}"><div class="sth-lbl">${ico(icon)}${label}</div><div class="sth-val">${val}</div>${sub ? `<div class="sth-sub">${sub}</div>` : ''}${extra}</div>`;
 
+    /** Карточка «Кризисное сопровождение»: да, нет или неизвестно — тогда с кнопкой «Повторить». */
+    function kmCard(sv, okNote = '') {
+        const label = 'Кризисное сопровождение';
+        const km = sv.filter((x) => x.km), lost = sv.filter((x) => x.kmUnknown);
+        if (km.length) return card('bad km', 'shield', label, `Да — на КМ: ${km.length} из ${sv.length}`, km.map((x) => `#${esc(x.id)}: ${esc(x.kmReason)}`).join('<br>'));
+        if (lost.length) return card('warn', 'shield', label, 'Нет данных', `не загрузились: ${lost.map((x) => `#${esc(x.id)}`).join(', ')}`, againBtn);
+        return card('ok', 'shield', label, 'Нет', okNote);
+    }
+    const againBtn = '<button type="button" class="sth-evbtn sth-again" title="Загрузить карточки услуг, которые не пришли">Повторить</button>';
+    const kmPill = (x) => (x.km ? `<span class="sth-pill bad" title="${esc(x.kmReason)}">КМ</span>`
+        : x.kmUnknown ? '<span class="sth-pill warn" title="Карточка услуги не загрузилась">?</span>' : '<span class="sth-pill ok">нет</span>');
+    const kmUnknownChip = (sv) => (!sv.some((x) => x.km) && sv.some((x) => x.kmUnknown)
+        ? '<span class="sth-hchip warn" title="Карточка услуги не загрузилась: раскройте панель и нажмите «Повторить»">КМ: нет данных</span>' : '');
+
     // ── Шаблоны ученику (из KC.html) ────────────────────────────────────────
     const DOCS_URL = 'https://confluence.skyeng.link/pages/viewpage.action?pageId=442713904';
 
@@ -385,6 +439,8 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
                 text: { skyeng: 'Ваш вопрос уже в работе старшего менеджера. Я передам ему ваше сообщение, и он вернётся с ответом.', skysmart: 'Вопрос по занятиям ребёнка уже в работе старшего менеджера. Я передам ему ваше сообщение, и он вернётся с ответом.' } });
             return out;
         }
+        // На КМ ли ученик, неизвестно — не предлагаем ничего: КМ относится ко всему ученику
+        if (sv.some((x) => x.kmUnknown)) return Object.assign(out, { hidden: true });
         const rank = (t) => /Чёрная пятница/.test(t) ? 0 : /отпуск|Каникулы/i.test(t) ? 1 : /Мало уроков|Баланс кончился/.test(t) ? 2 : /преподавател|подбор/i.test(t) ? 3 : 4;
         for (const x of sv) {
             if (x.noTeacherNeeded) continue; // life_adult / self_study / talks шаблонами не обслуживаем
@@ -473,13 +529,14 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
         const br = d.brand === 'Skysmart' ? 'skysmart' : 'skyeng';
         // Одинаковые шаблоны по разным услугам склеиваем в одну строку с перечнем услуг
         const groups = new Map();
-        for (const t of buildTemplates(d)) {
+        const all = buildTemplates(d);
+        for (const t of all) {
             const key = t.title + '\u0001' + t.text[br];
             const g = groups.get(key);
             if (g) { if (t.svc) g.svcs.push(t.svc); }
             else groups.set(key, { ...t, svcs: t.svc ? [t.svc] : [] });
         }
-        return { br, list: [...groups.values()] };
+        return { br, list: Object.assign([...groups.values()], { hidden: all.hidden }) };
     }
 
     function tplCards(list, br, openAll) {
@@ -489,6 +546,7 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
             const kind = /adult/i.test(key) ? 'ad' : /kids|junior|klp|preschool|homeschool|skysmart/i.test(key) ? 'kd' : '';
             return `<span class="sth-svc ${kind}" title="${esc(x)}">${m[1] ? `<i>#${esc(m[1])}</i>` : ''}<b>${esc(key)}</b></span>`;
         }).join('');
+        if (list.hidden) return `<div class="sth-sub">Шаблоны скрыты: карточка услуги не загрузилась, и неизвестно, на КМ ли ученик. ${againBtn}</div>`;
         if (!list.length) return '<div class="sth-sub">Сейчас нет применимых шаблонов (по услугам нет событий).</div>';
         return list.map((t, i) => `<div class="sth-tpl ${t.tone}${openAll ? ' open' : ''}">
                 <div class="sth-tpl-h"><b>${esc(t.title)}</b>
@@ -653,6 +711,165 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
         return { update: paint, close };
     }
 
+    // ── Общее поведение панели: копирование, обновление, перерисовка ─────────
+    const FRESH_MS = 5 * 60 * 1000;  // данные старше обновляем сами: задачи, уроки и рассрочка меняются
+    const ERROR_RETRY_MS = 30000;    // после ошибки автоповтор не чаще раза в 30 с
+
+    /** Копирует из документа, где стоит панель. true — действительно скопировано. */
+    async function copyText(doc, text) {
+        try {
+            await doc.defaultView.navigator.clipboard.writeText(text);
+            return true;
+        } catch { /* браузер не дал — пробуем прежним способом */ }
+        const ta = doc.createElement('textarea');
+        ta.value = text; ta.style.cssText = 'position:fixed;opacity:0;left:-999px';
+        doc.body.appendChild(ta); ta.select();
+        try { return doc.execCommand('copy'); } catch { return false; } finally { ta.remove(); }
+    }
+
+    /** Копирует и отмечает кнопку. label — на время сменить подпись на «Скопировано». */
+    async function copyFrom(doc, btn, text, label = false) {
+        if (!text || !await copyText(doc, text)) {
+            sthToast(doc, { kind: 'err', icon: 'err', title: 'Не удалось скопировать', sub: 'Щёлкните по странице и попробуйте ещё раз', ms: 4000 });
+            return;
+        }
+        if (btn.classList.contains('done')) return;
+        const old = btn.textContent;
+        btn.classList.add('done');
+        if (label) btn.textContent = 'Скопировано';
+        setTimeout(() => { btn.classList.remove('done'); if (label) btn.textContent = old; }, 1200);
+    }
+
+    async function runLoginKey(doc, btn) {
+        if (btn.classList.contains('busy')) return;
+        const title = btn.dataset.t0 || btn.title;
+        btn.dataset.t0 = title;
+        const who = btn.dataset.who === 'teacher' ? 'Преподаватель' : 'Ученик';
+        btn.classList.remove('done', 'err'); btn.classList.add('busy');
+        const toast = sthToast(doc, { kind: 'busy', icon: 'key', title: 'Генерирую ссылку-логинер…', sub: `${who} · ID ${btn.dataset.uid}` });
+        try {
+            if (!await copyText(doc, await loginLinkFor(btn.dataset.uid))) throw new Error('браузер не дал скопировать, щёлкните по странице');
+            btn.classList.add('done'); btn.title = 'Ссылка-логинер скопирована';
+            toast.update({ kind: 'ok', icon: 'ok', title: 'Ссылка-логинер скопирована', sub: `${who} · ID ${btn.dataset.uid} · действует 1 час`, ms: 3500 });
+        } catch (error) {
+            const msg = (error && error.message) || 'ошибка';
+            btn.classList.add('err'); btn.title = 'Не удалось получить логинер: ' + msg;
+            toast.update({ kind: 'err', icon: 'err', title: 'Не удалось получить ссылку', sub: /браузер не дал/.test(msg) ? 'Браузер не дал скопировать. Щёлкните по странице и попробуйте ещё раз' : `${msg}. Проверьте вход в id.skyeng.ru`, ms: 5500 });
+        } finally {
+            btn.classList.remove('busy');
+            setTimeout(() => { btn.classList.remove('done', 'err'); btn.title = title; }, 2500);
+        }
+    }
+    /** Клики по кнопкам внутри панели. true — клик обработан. render — перерисовать, current — запись, открытая сейчас. */
+    function panelClick(e, doc, state, render, current) {
+        const again = e.target.closest('.sth-again');
+        if (again) {
+            e.stopPropagation();
+            again.disabled = true; again.textContent = 'Загружаю…';
+            const entry = state, data = entry.data;
+            retryFailed(data, entry.id, entry.mode === 'tp').then(() => {
+                if (entry.data !== data || current() !== entry) return;
+                const block = doc.getElementById(BLOCK_ID);
+                if (block) block._html = ''; // если опять не загрузилось, html прежний, а кнопку вернуть нужно
+                render();
+            });
+            return true;
+        }
+        const po = e.target.closest('.sth-promoopen');
+        if (po) {
+            copyFrom(doc, po, po.dataset.offer);
+            try { window.open('https://billing-marketing.skyeng.ru/promocode/list', '_blank', 'noopener'); } catch { /* ignore */ }
+            return true;
+        }
+        const lk = e.target.closest('.sth-key');
+        if (lk) { e.preventDefault(); e.stopPropagation(); runLoginKey(doc, lk); return true; }
+        const apc = e.target.closest('.sth-apcopy');
+        if (apc) {
+            copyFrom(doc, apc, apc.dataset.link);
+            return true;
+        }
+        const ev = e.target.closest('.sth-evbtn');
+        if (ev) {
+            const t = state.tplEv?.[+ev.dataset.j];
+            if (t) copyFrom(doc, ev, t.text[state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng'], true);
+            return true;
+        }
+        const tg = e.target.closest('.sth-tpl-toggle');
+        if (tg) { tg.closest('.sth-tpl').classList.toggle('open'); return true; }
+        const cp = e.target.closest('.sth-copy');
+        if (cp) {
+            const t = state.tpl?.[+cp.dataset.i];
+            if (t) copyFrom(doc, cp, t.text[state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng'], true);
+            return true;
+        }
+        return false;
+    }
+
+    const errorText = (e) => {
+        const text = String(e?.message || '');
+        return /HTTP 40[13]|not valid JSON|Unexpected token/i.test(text) ? 'нужно войти на crm2.skyeng.ru' : text || 'ошибка запроса';
+    };
+
+    /** Пора ли обновить открытую запись: устарела или прошлый раз был сбой. */
+    function needsRefresh(state) {
+        const now = Date.now();
+        return !state.refreshing && !document.hidden && now - state.errorAt >= ERROR_RETRY_MS
+            && Boolean(state.error || (state.data && now - state.loadedAt >= FRESH_MS));
+    }
+
+    /**
+     * refresh(force, quiet). quiet — обновление само по себе: прежние данные остаются на экране, пока не придут новые.
+     * Результат всегда сохраняется в своей записи; перерисовываем, только если она ещё открыта.
+     */
+    function makeRefresh({ getState, getMode, load, render }) {
+        return async function refresh(force = false, quiet = false) {
+            const entry = getState();
+            const doc = getFrameDoc();
+            if (!doc || !entry.id) return;
+            const token = ++entry.reqToken;
+            entry.mode = getMode();
+            entry.refreshing = true;
+            if (!quiet) {
+                entry.loading = true; entry.pending = false; entry.error = null;
+                if (force) entry.data = null;
+                render(doc);
+            }
+            try {
+                const data = await load(entry.id, entry.mode);
+                if (token !== entry.reqToken) return; // запись сброшена или запрошена заново, пока грузили
+                entry.data = data;
+                entry.error = null;
+                entry.loadedAt = Date.now();
+            } catch (e) {
+                if (token !== entry.reqToken) return;
+                if (!quiet || !entry.data) entry.error = errorText(e); // при тихом обновлении старые данные лучше ошибки
+                entry.errorAt = Date.now();
+            } finally {
+                if (token === entry.reqToken) {
+                    entry.loading = false;
+                    entry.refreshing = false;
+                    const now = getFrameDoc();
+                    if (now && getState() === entry) render(now);
+                }
+            }
+        };
+    }
+
+    /** Меняет содержимое, сохраняя прокрутку. */
+    function paint(block, html) {
+        const areas = ['.sth-body', '.sth-ov-list', '.sth-tablewrap'].map((q) => [q, block.querySelector(q)?.scrollTop || 0, block.querySelector(q)?.scrollLeft || 0]);
+        block._html = html; block.innerHTML = html;
+        areas.forEach(([q, top, left]) => { const el = block.querySelector(q); if (el) { el.scrollTop = top; el.scrollLeft = left; } });
+    }
+
+    /** Время данных — в подсказку, мимо html: иначе каждое обновление перерисовывало бы всю панель. */
+    function showTime(block, state) {
+        const button = block.querySelector('.sth-refresh');
+        if (!button) return;
+        button.title = !state.loadedAt ? 'Обновить данные'
+            : `Обновить. Данные за ${new Date(state.loadedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}${state.errorAt > state.loadedAt ? ', обновить их не удалось' : ''}`;
+    }
+
     const TASK_GROUPS = /technical_support_(second_line|outgoing)/i;
 
     const TASK_GROUP_TITLES = /исход(?!ящ)|2-?я\s+линия|2\s*лтп/i; // «Исходящие звонки» сюда намеренно не попадают
@@ -660,7 +877,7 @@ window.chmafStudentCore = function chmafStudentCore({ BLOCK_ID, getFrameDoc, api
     const TASK_DONE = /^(completed|complete|done|closed|canceled|cancelled|resolved|finished)$/i;
 
     // Текст комментария с кликабельными ссылками (экранирование до разметки)
-    const linkify = (t) => esc(t).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+    const linkify = (t) => esc(t).replace(/https?:\/\/(?:&amp;|[^\s<&])*(?:&amp;|[^\s<&.,;:!?)\]»])/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
 
     const groupKind = (t) => {
         const n = t.operatorGroup?.name || '', ti = t.operatorGroup?.title || '';
@@ -1088,10 +1305,10 @@ ${slots[7]}    #${BLOCK_ID} .sth-role.cross{position:relative;overflow:hidden;ba
 
     return {
         buildCss,
-        MAX_SERVICES, BACKEND, SOURCES, KIDS_MARKERS, KM_NOTE_RE, esc, roleLabel, P, ico, toNum, personName, isEmpty, 
+        MAX_SERVICES, BACKEND, SOURCES, KIDS_MARKERS, kmByNote, esc, roleLabel, P, ico, toNum, personName, isEmpty, 
         NO_TEACHER_RE, typeTitle, getJson, settled, brandOf, categoryOf, vacationInfo, loadService, MISS, lessonSvcId, 
         ts, applyLessons, mskDay, todayLessons, ageOf, KLP_MAX_AGE, ADULT_AGE, promoBtn, fmtMoney, mskToday, stageLate, 
-        creditLate, creditDetail, crossChip, CS_BLOCK_RE, CS_SCOPE_RE, inScopeKey, CS_CONTOUR_RE, crossSellOf, fmtDate, 
+        creditLate, creditDetail, crossChip, CS_BLOCK_RE, CS_SCOPE_RE, inScopeKey, CS_CONTOUR_RE, retryFailed, kmCard, kmPill, kmUnknownChip, paint, showTime, panelClick, makeRefresh, needsRefresh, ERROR_RETRY_MS, crossSellOf, fmtDate, 
         chip, svcHead, details, li, card, DOCS_URL, BF, stripIntro, buildTemplates, fmtLesson, plural, tplGroups, 
         tplCards, g_op, LESSON_TYPES, hhmm, LESSON_LIVE_MIN, LESSON_SHORT_MIN, lessonDurMin, LESSON_SOON_MIN, 
         lessonPhase, minsText, cdText, cdSpan, lessonsLevel, lessonsHeadline, lessonsChip, LESSON_LVL_CLASS, 

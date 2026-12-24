@@ -29,6 +29,12 @@
         }
     }
 
+    /** Адрес из диалога: «skyeng.ru/x» дополняем до https://. */
+    const completeUrl = (raw) => {
+        const text = String(raw).trim();
+        return normalizeUrl(/^[\wа-яё-]+(\.[\wа-яё-]+)+([:/?#]|$)/i.test(text) ? `https://${text}` : text);
+    };
+
     /** Flex-админка за ТЕКУЩИЕ сутки по МСК (URL считается в момент клика). */
     function flexAdminTodayUrl() {
         const DAY = 86400;
@@ -46,9 +52,12 @@
     const ICONS = {
         external: svg('<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>'),
         copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>'),
-        run: svg('<path d="M6 4l14 8-14 8z"/>'),
         plus: svg('<path d="M12 5v14M5 12h14"/>', 16),
-        close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 16)
+        close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 16),
+        link: svg('<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'),
+        chart: svg('<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>'),
+        edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+        trash: svg('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>')
     };
 
     /* ---------- Справочник: ТП ---------- */
@@ -115,23 +124,20 @@
 
     /* ---------- Поля «Переход по ID» (только ТП) ---------- */
 
-    // kind: open — открыть ссылку, copy — скопировать ссылку, sync — внешний синхронизатор
+    // kind: open — открыть ссылку, copy — скопировать; num — только цифры; from — чей ID взять из открытого чата, если поле пустое
     const TP_FIELDS = [
         { btn: 'benchmark', input: 'cpuname', ph: 'Процессор', kind: 'open', url: 'https://www.cpubenchmark.net/cpu_lookup.php?cpu=', title: 'Название CPU → рейтинг на cpubenchmark' },
-        { btn: 'credits', input: 'creditstatus', ph: 'ID У: рассрочки', kind: 'open', url: 'https://billing-api.skyeng.ru/installments?perPage=10&ownerId=', title: 'ID ученика → рассрочки' },
+        { btn: 'credits', num: true, from: 'studentId', input: 'creditstatus', ph: 'ID У: рассрочки', kind: 'open', url: 'https://billing-api.skyeng.ru/installments?perPage=10&ownerId=', title: 'ID ученика → рассрочки' },
         { btn: 'gotolookip', input: 'iplookup', ph: 'IP адрес', kind: 'open', url: 'https://check-host.net/ip-info?host=', title: 'IP → гео и хостинг' },
-        { btn: 'getlgsinfo', input: 'lgssearch', ph: 'ID группы LGS', kind: 'open', url: 'https://learning-groups-storage.skyeng.ru/group/', suffix: '?cp=(section:participants)', title: 'ID группы → админка LGS' },
+        { btn: 'getlgsinfo', num: true, input: 'lgssearch', ph: 'ID группы LGS', kind: 'open', url: 'https://learning-groups-storage.skyeng.ru/group/', suffix: '?cp=(section:participants)', title: 'ID группы → админка LGS' },
         { btn: 'cmsid', input: 'cmsstepid', ph: 'stepUUID в CMS', kind: 'open', url: 'https://content.vimbox.skyeng.ru/cms/step-store/update/id/', title: 'stepUUID → шаг в CMS' },
-        { btn: 'getschemes', input: 'schemesteacher', ph: 'ID П: схемы оплаты', kind: 'open', url: 'https://teacher-incentive.skyeng.ru/incentive/teacher/', title: 'ID преподавателя → схемы вознаграждения' },
-        { btn: 'getpushes', input: 'pushes', ph: 'ID У: пуши', kind: 'open', url: 'https://push-notifications.skyeng.ru/cms/logs?page=1&paginateBy=100&userId=', title: 'ID ученика → отправленные пуши' },
+        { btn: 'getschemes', num: true, from: 'teacherId', input: 'schemesteacher', ph: 'ID П: схемы оплаты', kind: 'open', url: 'https://teacher-incentive.skyeng.ru/incentive/teacher/', title: 'ID преподавателя → схемы вознаграждения' },
+        { btn: 'getpushes', num: true, from: 'studentId', input: 'pushes', ph: 'ID У: пуши', kind: 'open', url: 'https://push-notifications.skyeng.ru/cms/logs?page=1&paginateBy=100&userId=', title: 'ID ученика → отправленные пуши' },
         { btn: 'gettrshinfo', input: 'trshooterhash', ph: 'Хеш комнаты', kind: 'open', url: 'https://video-trouble-shooter.skyeng.ru/?hash=', title: 'Хеш комнаты → траблшутер' },
-        { btn: 'doSynchrozine', input: 'sIdSynchronize', ph: 'ID услуги: синхрон', kind: 'sync', title: 'Синхронизация ДЗ по ID услуги' },
-        { btn: 'getenablerAP', input: 'enablerAP', ph: 'ID услуги: включить АП', kind: 'copy', build: v => `https://pcs.skyeng.ru/cabinet/teacher-selection?educationServiceId=${v}`, msg: '💾 Ссылка АП скопирована', title: 'Копирует ссылку активации АП' },
-        { btn: 'doskiponboard', input: 'skiponboarding', ph: 'ID услуги: без онбординга', kind: 'copy', disabled: true, build: v => `https://learning.skyeng.ru/api/v1/education-service/${v}/skip-onboarding`, msg: '💾 Ссылка Skip Onbo скопирована', title: 'Отключить онбординг в ЛКУ (временно недоступно)' },
-        { btn: 'getskipAP', input: 'skipAP', ph: 'ID услуги: пропуск АП', kind: 'copy', disabled: true, build: v => `https://pcs.skyeng.ru/cabinet/teacher-selection?educationServiceId=${v}&skipAutoSelection=1`, msg: '💾 Ссылка Skip AP скопирована', title: 'Пропустить АП (временно недоступно)' }
+        { btn: 'getenablerAP', num: true, input: 'enablerAP', ph: 'ID услуги: включить АП', kind: 'copy', build: v => `https://pcs.skyeng.ru/cabinet/teacher-selection?educationServiceId=${v}`, msg: 'Ссылка АП скопирована', title: 'Копирует ссылку активации АП' },
     ];
 
-    const FIELD_ICONS = { open: ICONS.external, copy: ICONS.copy, sync: ICONS.run };
+    const FIELD_ICONS = { open: ICONS.external, copy: ICONS.copy };
 
     /* ---------- Конфиг (свои кнопки + отдел) ---------- */
 
@@ -154,6 +160,8 @@
     config.isTP = checkIsTP();
     const saveConfig = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
     saveConfig();
+    /** Берёт свежие настройки: их могла изменить соседняя вкладка. Вызываем перед каждым изменением. */
+    const refreshConfig = () => Object.assign(config, { quick: undefined }, loadConfig(), { isTP: config.isTP });
 
     const isTP = config.isTP;
     const LINKS = isTP ? TP_LINKS : KC_LINKS;
@@ -413,6 +421,9 @@
             #AF_Links .lkg-panel::-webkit-scrollbar-thumb { background: #536a8e; border-radius: 4px; }
 
             /* Редактирование быстрого доступа */
+            #AF_Links .lkg-search { flex: 1; max-width: 260px; height: 30px; padding: 0 10px; color: #edf2fb; background: #0d1625; border: 1px solid #3a4961; border-radius: 9px; outline: none; font: 500 12px/1 inherit; font-family: inherit; }
+            #AF_Links .lkg-search:focus { border-color: #829fff; }
+            #AF_Links .lkg-none { padding: 14px; text-align: center; color: #8d9cb6; font-size: 13px; }
             #AF_Links .lkg-title-row { display: flex; align-items: center; gap: 10px; }
             #AF_Links .lkg-hint { flex: 1; min-width: 0; color: #66748c; font-size: 10px; font-weight: 500; letter-spacing: 0; text-transform: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             #AF_Links .lkg-reset { padding: 2px 8px; color: #8d9cb6; background: transparent; border: 1px solid #344258; border-radius: 7px; cursor: pointer; font: inherit; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
@@ -547,7 +558,14 @@
             `<span class="lkg-link-ico">${iconHtml(item)}</span><span class="lkg-link-text">${esc(item.label)}</span></button>`;
     }
 
+    let query = ''; // поиск по всем кнопкам, вместе с быстрым доступом и своими
+
     function linksGridHtml() {
+        if (query) {
+            const all = [...LINKS, ...config.customButtons].map(b => itemById(b.id));
+            const found = all.filter(b => query.split(/\s+/).every(word => `${b.label} ${b.title}`.toLowerCase().includes(word)));
+            return found.length ? `<div class="lkg-grid">${found.map(b => linkBtnHtml(b, false)).join('')}</div>` : '<div class="lkg-none">Ничего не найдено</div>';
+        }
         const inQuick = new Set(getQuickIds());
         const base = LINKS.filter(b => !inQuick.has(b.id)).map(b => linkBtnHtml({ ...b, kind: 'builtin' }, false));
         const own = config.customButtons.filter(b => !inQuick.has(b.id)).map(b => linkBtnHtml(itemById(b.id), false));
@@ -559,8 +577,8 @@
 
     const fieldsHtml = () => `<div class="lkg-fields">${TP_FIELDS.map(f => `
         <div class="lkg-field">
-            <input class="lkg-input" id="${f.input}" placeholder="${esc(f.ph)}" title="${esc(f.title)}" autocomplete="off"${f.disabled ? ' disabled' : ''}>
-            <button type="button" class="lkg-field-btn" id="${f.btn}" title="${esc(f.title)}" aria-label="${esc(f.title)}"${f.disabled ? ' disabled' : ''}>${FIELD_ICONS[f.kind]}</button>
+            <input class="lkg-input" id="${f.input}" placeholder="${esc(f.ph)}" title="${esc(f.title)}${f.from ? '. Пустое поле — ID из открытого чата' : ''}" autocomplete="off"${f.num ? ' inputmode="numeric"' : ''}>
+            <button type="button" class="lkg-field-btn" id="${f.btn}" title="${esc(f.title)}" aria-label="${esc(f.title)}">${FIELD_ICONS[f.kind]}</button>
         </div>`).join('')}</div>`;
 
     function panelHtml() {
@@ -571,7 +589,7 @@
             </div>
             <div class="lkg-section lkg-foot">
                 <button type="button" class="lkg-btn lkg-btn-sm lkg-btn-accent" id="restartlesson" title="Скопировать setStatus('classwork')">${ICONS.copy} Classwork</button>
-                <button type="button" class="lkg-btn lkg-btn-sm lkg-btn-primary" id="openGrabber" title="Открыть Grabber">📊 Grabber</button>
+                <button type="button" class="lkg-btn lkg-btn-sm lkg-btn-primary" id="openGrabber" title="Открыть Grabber">${ICONS.chart} Grabber</button>
                 <span class="lkg-grow"></span>
                 <span class="lkg-label">Версии МП</span>
                 <button type="button" class="lkg-btn lkg-btn-sm lkg-version" id="curVeriOS" title="Актуальная версия iOS. Клик — App Store">iOS: …</button>
@@ -582,8 +600,8 @@
         return `
             <div class="lkg-panel" id="lkg-container">
                 <div class="lkg-header chmaf-drag-handle" id="lkg-drag-handle">
-                    <button type="button" class="lkg-btn buttonHide" id="hideMe" title="Скрыть окно">❌</button>
-                    <div class="lkg-title">🔗 Ссылки и инструменты <b>${isTP ? 'ТП' : 'КЦ'}</b></div>
+                    <button type="button" class="lkg-btn buttonHide" id="hideMe" title="Скрыть окно" aria-label="Скрыть окно">${ICONS.close}</button>
+                    <div class="lkg-title">${ICONS.link} Ссылки и инструменты <b>${isTP ? 'ТП' : 'КЦ'}</b></div>
                     <span class="lkg-grow"></span>
                     <button type="button" class="lkg-btn lkg-btn-accent" id="add-custom-btn" title="Добавить свою кнопку-ссылку">${ICONS.plus} Кнопка</button>
                 </div>
@@ -596,7 +614,8 @@
                     <div id="lkg-quick-holder">${quickHtml()}</div>
                 </div>
                 <div class="lkg-section">
-                    <div class="lkg-section-title">Ссылки</div>
+                    <div class="lkg-section-title lkg-title-row"><span>Ссылки</span>
+                        <input class="lkg-search" id="lkg-search" placeholder="Найти ссылку…" title="Enter — открыть первую, Esc — очистить" autocomplete="off"></div>
                     <div id="lkg-grid-holder">${linksGridHtml()}</div>
                 </div>
                 ${tpExtra}
@@ -615,8 +634,7 @@
 
     async function copyText(text) {
         if (typeof copyToClipboard === 'function') {
-            copyToClipboard(text);
-            return true;
+            try { await copyToClipboard(text); return true; } catch (_) { return false; }
         }
         try {
             await navigator.clipboard.writeText(text);
@@ -637,6 +655,12 @@
         renderGrid();
     }
 
+    window.addEventListener('storage', (e) => { // изменили в другой вкладке
+        if (e.key !== STORAGE_KEY) return;
+        refreshConfig();
+        renderAll();
+    });
+
     // Переключатель «Новые иконки → Ссылки и инструменты» (Settings.js) — перерисовать без перезагрузки
     window.addEventListener('chmaf:icons-mode', () => { try { renderAll(); } catch { /* окно ещё не создано */ } });
 
@@ -648,7 +672,7 @@
         overlay.innerHTML = `
             <div class="lkg-dialog" role="dialog" aria-modal="true">
                 <div class="lkg-dialog-body">
-                    <div class="lkg-dialog-title">${existing ? '✏️ Изменить кнопку' : '➕ Новая кнопка'}</div>
+                    <div class="lkg-dialog-title">${existing ? `${ICONS.edit} Изменить кнопку` : `${ICONS.plus} Новая кнопка`}</div>
                     <div class="lkg-dialog-msg">Кнопка появится в разделе «Ссылки» или в быстром доступе. Правый клик по ней — меню.</div>
                     <label><span>Название</span><input id="lkg-btn-title" maxlength="40" placeholder="Моя ссылка"></label>
                     <label><span>Значок (эмодзи)</span><input id="lkg-btn-icon" maxlength="8" placeholder="🔗"></label>
@@ -656,7 +680,7 @@
                     <label class="lkg-check"><input type="checkbox" id="lkg-btn-quick"><span>Показывать в быстром доступе</span></label>
                 </div>
                 <div class="lkg-dialog-foot">
-                    ${existing ? '<button type="button" class="is-danger" id="lkg-btn-delete">🗑 Удалить</button>' : ''}
+                    ${existing ? '<button type="button" class="is-danger" id="lkg-btn-delete">Удалить</button>' : ''}
                     <button type="button" id="lkg-btn-cancel">Отмена</button>
                     <button type="button" class="is-primary" id="lkg-btn-save">Сохранить</button>
                 </div>
@@ -673,21 +697,24 @@
         overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
         overlay.addEventListener('keydown', e => {
             if (e.key === 'Escape') close();
-            if (e.key === 'Enter') $('#lkg-btn-save').click();
+            // Enter на «Отмена» и «Удалить» нажимает саму кнопку
+            if (e.key === 'Enter' && e.target.matches('input:not([type="checkbox"])')) { e.preventDefault(); $('#lkg-btn-save').click(); }
         });
 
         $('#lkg-btn-save').onclick = () => {
             const title = $('#lkg-btn-title').value.trim();
             const icon = $('#lkg-btn-icon').value.trim() || '🔗';
-            const url = normalizeUrl($('#lkg-btn-url').value);
+            const url = completeUrl($('#lkg-btn-url').value);
             $('#lkg-btn-title').classList.toggle('is-invalid', !title);
             $('#lkg-btn-url').classList.toggle('is-invalid', !url);
             if (!title || !url) {
-                notify('Нужны название и адрес, начинающийся с http:// или https://', 'warning');
+                notify('Нужны название и адрес сайта, например skyeng.ru/page', 'warning');
                 return;
             }
+            refreshConfig();
+            const current = existing && config.customButtons.find(b => b.id === existing.id);
             let id;
-            if (existing) { Object.assign(existing, { title, icon, url }); id = existing.id; }
+            if (current) { Object.assign(current, { title, icon, url }); id = current.id; }
             else { id = `custom-${Date.now()}`; config.customButtons.push({ id, title, icon, url }); }
             const ids = getQuickIds();
             const wantQuick = $('#lkg-btn-quick').checked;
@@ -706,13 +733,14 @@
                 // Подтверждение прямо в диалоге: 1-й клик — вопрос, 2-й — удаление.
                 if (!armed) {
                     armed = true;
-                    delBtn.textContent = '⚠ Точно удалить?';
+                    delBtn.textContent = 'Точно удалить?';
                     setTimeout(() => {
                         armed = false;
-                        if (delBtn.isConnected) delBtn.textContent = '🗑 Удалить';
+                        if (delBtn.isConnected) delBtn.textContent = 'Удалить';
                     }, 4000);
                     return;
                 }
+                refreshConfig();
                 config.customButtons = config.customButtons.filter(b => b.id !== existing.id);
                 setQuickIds(getQuickIds().filter(x => x !== existing.id));
                 close();
@@ -744,8 +772,8 @@
             })
             .catch(err => {
                 console.warn('[Link_Hybrid] версии приложений не загружены:', err);
-                iosEl.textContent = 'iOS: ❌';
-                andEl.textContent = 'Android: ❌';
+                iosEl.textContent = 'iOS: нет данных';
+                andEl.textContent = 'Android: нет данных';
                 versionsPromise = null; // повторим при следующем открытии
             });
         return versionsPromise;
@@ -773,6 +801,7 @@
             setTimeout(() => { delete btn.dataset.armed; if (btn.isConnected) btn.textContent = 'Сбросить'; }, 3000);
             return;
         }
+        refreshConfig();
         config.quick = { ...(config.quick || {}), [DEPT]: null };
         saveConfig();
         renderAll();
@@ -789,7 +818,7 @@
         const rows = [idx >= 0 ? ['rm', 'Убрать из быстрого доступа'] : ['add', 'Добавить в быстрый доступ']];
         if (idx > 0) rows.push(['left', '← Сдвинуть влево']);
         if (idx >= 0 && idx < ids.length - 1) rows.push(['right', 'Сдвинуть вправо →']);
-        if (item.kind === 'custom') rows.push(['edit', '✏ Изменить…']);
+        if (item.kind === 'custom') rows.push(['edit', 'Изменить…']);
 
         ctxMenu = document.createElement('div');
         ctxMenu.className = 'lkg-ctx';
@@ -798,6 +827,7 @@
             const act = ev.target.closest('[data-act]')?.dataset.act;
             if (!act) return;
             closeCtx();
+            refreshConfig();
             const list = getQuickIds();
             const i = list.indexOf(id);
             if (act === 'add') list.push(id);
@@ -834,6 +864,7 @@
             const id = ev.target.closest('[data-pick]')?.dataset.pick;
             if (!id) return;
             closePicker();
+            refreshConfig();
             setQuickIds([...getQuickIds(), id]);
         });
         const r = anchor.getBoundingClientRect();
@@ -881,6 +912,7 @@
         win.addEventListener('drop', e => {
             if (!drag) return;
             const { slot, quick, grid } = targets(e);
+            refreshConfig();
             const ids = getQuickIds();
             const from = ids.indexOf(drag.id);
             if (slot && slot.dataset.lid !== drag.id) {
@@ -938,6 +970,16 @@
 
         setupQuickEditing(win);
 
+        const search = document.getElementById('lkg-search');
+        const find = (value) => { search.value = value; query = value.trim().toLowerCase(); renderGrid(); };
+        search.addEventListener('input', () => find(search.value));
+        search.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && search.value) { e.stopPropagation(); find(''); }
+            if (e.key !== 'Enter' || !query) return;
+            const first = document.querySelector('#lkg-grid-holder .lkg-link');
+            if (first) { first.click(); find(''); }
+        });
+
         document.getElementById('add-custom-btn').onclick = () => editCustomButton(null);
 
         if (!isTP) return;
@@ -947,17 +989,10 @@
         TP_FIELDS.forEach(f => {
             const buttonEl = document.getElementById(f.btn);
             const inputEl = document.getElementById(f.input);
-            if (!buttonEl || !inputEl || f.disabled) return;
-
-            if (f.kind === 'sync') {
-                // Логика синхронизатора живёт во внешнем модуле (если подключён)
-                if (typeof setupSynchronizer === 'function') setupSynchronizer();
-                else buttonEl.disabled = inputEl.disabled = true;
-                return;
-            }
+            if (!buttonEl || !inputEl) return;
 
             const run = async () => {
-                const value = inputEl.value.trim();
+                const value = inputEl.value.trim() || (f.from && cxChatUser()[f.from]) || '';
                 if (!value) {
                     inputEl.classList.add('is-invalid');
                     inputEl.focus();
@@ -975,11 +1010,16 @@
             };
 
             buttonEl.onclick = run;
+            if (f.num) inputEl.addEventListener('input', () => {
+                const clean = inputEl.value.replace(/\D/g, '');
+                if (clean !== inputEl.value) inputEl.value = clean;
+            });
             inputEl.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
         });
 
         document.getElementById('restartlesson').onclick = async () => {
-            if (await copyText("setStatus('classwork')")) notify('💾 Команда скопирована');
+            if (await copyText("setStatus('classwork')")) notify('Команда скопирована');
+            else notify('Не удалось скопировать команду', 'error');
         };
         document.getElementById('openGrabber').onclick = () => {
             if (typeof getopenGrabberButtonPress === 'function') getopenGrabberButtonPress();

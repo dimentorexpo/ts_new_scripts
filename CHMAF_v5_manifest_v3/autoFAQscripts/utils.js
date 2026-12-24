@@ -103,6 +103,41 @@ function chmafParseTs(value) {
     return new Date(text.replace(/\s*\[[^\]]*\]\s*$/, '')).getTime();
 }
 
+// Рабочее время ТП по Москве, задаётся в «Настройках». Чаты, пришедшие в другое время,
+// в AFRT и SLA не считаются: ответить на них было некому.
+const CHMAF_WORK_TIME_KEY = 'chmafWorkTime';
+const CHMAF_WORK_TIME_DEFAULT = { on: true, from: '07:00', to: '23:00' };
+
+function chmafWorkTime() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(CHMAF_WORK_TIME_KEY)); } catch { /* битая настройка — берём стандартную */ }
+    const time = (value) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : null);
+    const from = time(saved?.from);
+    const to = time(saved?.to);
+    return from && to && from !== to
+        ? { on: saved.on !== false, from, to }
+        : { ...CHMAF_WORK_TIME_DEFAULT, on: saved?.on !== false };
+}
+
+/** Пришёл ли чат вне рабочего времени. Время до «23:00» — рабочее, ровно 23:00 — уже нет. */
+function chmafIsOffHours(ts) {
+    const { on, from, to } = chmafWorkTime();
+    const at = chmafParseTs(ts);
+    if (!on || !Number.isFinite(at)) return false;
+    const now = new Date(at + 3 * 60 * 60 * 1000).toISOString().slice(11, 16); // МСК
+    return from < to
+        ? now < from || now >= to
+        : now < from && now >= to; // смена через полночь
+}
+
+/** Чат ТП, пришедший вне рабочего времени: SLA закрытия для него не считаем. */
+function chmafIsOffHoursChat(chat) {
+    const messages = chat?.messages || [];
+    const isTp = (group) => group === CHMAF_GROUP_TP || group === CHMAF_GROUP_TP_OS;
+    if (!isTp(chat?.groupId) && !messages.some((message) => isTp(message?.payload?.group))) return false;
+    return chmafIsOffHours(messages[messages.length - 1]?.ts ?? chat?.tsCreate);
+}
+
 /** Ответ клиенту от оператора: вручную, шаблоном или быстрым ответом. То, что отправил сам бот, не считается. */
 function chmafIsOperatorAnswer(message) {
     const author = message?.operatorId;
@@ -123,6 +158,7 @@ const chmafIsClosedChat = (chat) => !chat?.status || /^Closed/.test(chat.status)
  *                          'no-reply'     оператор не ответил
  *                          'no-question'  чат начал не клиент
  *                          'bad-time'     не удалось прочитать время
+ *                          'off-hours'    пришёл вне рабочего времени
  * Перевод ТП → ТП ОС остаётся внутри техподдержки и AFRT не отменяет.
  * messages — как отдаёт API: от новых к старым.
  */
@@ -163,6 +199,7 @@ function chmafCalcAfrt(messages) {
 
     const seconds = (chmafParseTs(reply.ts) - chmafParseTs(first.ts)) / 1000;
     if (!Number.isFinite(seconds)) return skip('bad-time');
+    if (chmafIsOffHours(first.ts)) return skip('off-hours');
 
     return { afrt: seconds > CHMAF_AFRT_LIMIT_SECONDS ? 0 : 1, seconds, reason: null };
 }
@@ -972,6 +1009,17 @@ function createWindow(id, topKey, leftKey, content) {
     windowElement.appendChild(template.content);
     document.body.appendChild(windowElement);
 
+    // Место запоминает только перетаскивание. Если окно пришлось сдвинуть, чтобы оно не ушло
+    // за край браузера, помним, откуда, и возвращаем обратно, когда места снова хватит.
+    let home = null;
+
+    function keepOnScreen() {
+        fitWindowHeight(windowElement);
+        const { left, top } = windowElement.style;
+        clampWindowPosition(windowElement);
+        if (left !== windowElement.style.left || top !== windowElement.style.top) home ??= { left, top };
+    }
+
     const dragCleanup = enableDrag(windowElement, {
         handle: '.chmaf-drag-handle',
 
@@ -981,6 +1029,7 @@ function createWindow(id, topKey, leftKey, content) {
         snapGrid: 8,
 
         onDragEnd(position) {
+            home = null;
             writeLocalStorage(topKey, position.y);
             writeLocalStorage(leftKey, position.x);
         }
@@ -1043,8 +1092,8 @@ function createWindow(id, topKey, leftKey, content) {
 
     // Следит за показом окна, чтобы оно не оказалось за краем экрана.
     // Во время drag style меняется на каждом кадре, а clampWindowPosition
-    // делает getComputedStyle + getBoundingClientRect + запись в localStorage:
-    // это принудительный пересчёт вёрстки и запись на диск каждый кадр.
+    // делает getComputedStyle + getBoundingClientRect: это принудительный
+    // пересчёт вёрстки каждый кадр.
     // Поэтому во время перетаскивания пропускаем (позицию сохранит onDragEnd),
     // а в остальное время схлопываем серию изменений в одну проверку за кадр.
     let clampFrame = 0;
@@ -1061,13 +1110,7 @@ function createWindow(id, topKey, leftKey, content) {
         clampFrame = requestAnimationFrame(() => {
             clampFrame = 0;
 
-            fitWindowHeight(windowElement);
-            const position = clampWindowPosition(windowElement);
-
-            if (position) {
-                writeLocalStorage(topKey, position.y);
-                writeLocalStorage(leftKey, position.x);
-            }
+            keepOnScreen();
         });
     });
 
@@ -1085,8 +1128,11 @@ function createWindow(id, topKey, leftKey, content) {
 
     const onResize = () => {
         requestAnimationFrame(() => {
-            fitWindowHeight(windowElement);
-            clampWindowPosition(windowElement);
+            if (home && !windowElement.classList.contains('is-dragging-fast')) {
+                Object.assign(windowElement.style, home);
+                home = null;
+            }
+            keepOnScreen();
         });
     };
 

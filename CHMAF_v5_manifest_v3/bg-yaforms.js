@@ -8,6 +8,11 @@
 const YAF_ORIGIN = "https://forms.yandex.ru";
 const YAF_SUBMIT_URL = `${YAF_ORIGIN}/cloud/gateway/root/form/postSurvey`;
 const YAF_TOKEN_TTL = 10 * 60 * 1000;
+/* Окно ждёт проверку входа 25 с, отправку — 90 с: укладываемся сами, чтобы ничего
+   не происходило, когда человек ответа уже не ждёт. */
+const YAF_PAGE_TIMEOUT = 20 * 1000;    // страница формы
+const YAF_SESSION_BUDGET = 23 * 1000;  // вся проверка входа вместе с вариантами ответов
+const YAF_SEND_DEADLINE = 25 * 1000;   // позже этого заявку уже не отправляем
 const yafCache = { surveyId: null, token: null, at: 0, options: null };
 
 function yafFormUrl(surveyId) {
@@ -67,10 +72,11 @@ function yafExtractOptions(html, questionIds) {
 
 /* Варианты ответов из API формы (getSurvey) — тот же запрос, что делает сама форма.
    Обходим JSON целиком: любой объект с длинным числовым id и подписью = вариант. */
-async function yafFetchSurveyOptions(surveyId, token, questionIds) {
+async function yafFetchSurveyOptions(surveyId, token, questionIds, signal) {
     const res = await fetch(`${YAF_ORIGIN}/cloud/gateway/root/form/getSurvey`, {
         method: "POST",
         credentials: "include",
+        signal,
         headers: {
             "accept": "application/json, text/plain, */*",
             "content-type": "application/json",
@@ -116,16 +122,24 @@ async function yafFetchSurveyOptions(surveyId, token, questionIds) {
 async function yafLoadSession(surveyId, questionIds = [], force = false) {
     const fresh = yafCache.surveyId === surveyId && Date.now() - yafCache.at < YAF_TOKEN_TTL;
 
-    if (!force && fresh && yafCache.token) return { authorized: true, authConfirmed: yafCache.authConfirmed, token: yafCache.token, options: yafCache.options };
+    /* Варианты нужны, а в кэше их нет (сессию обновила отправка) — читаем заново */
+    if (!force && fresh && yafCache.token && (yafCache.options || !questionIds.length)) return { authorized: true, authConfirmed: yafCache.authConfirmed, token: yafCache.token, options: yafCache.options };
 
-    const res = await fetch(yafFormUrl(surveyId), { credentials: "include", cache: "no-store" });
+    const startedAt = Date.now();
+    const timeLeft = () => AbortSignal.timeout(Math.max(1000, YAF_SESSION_BUDGET - (Date.now() - startedAt)));
+    const pageError = (e) => new Error(e?.name === "TimeoutError"
+        ? `форма не открылась за ${YAF_PAGE_TIMEOUT / 1000} с` : "нет связи с Яндекс Формами");
+
+    const res = await fetch(yafFormUrl(surveyId), {
+        credentials: "include", cache: "no-store", signal: AbortSignal.timeout(YAF_PAGE_TIMEOUT)
+    }).catch((e) => { throw pageError(e); });
     const finalHost = new URL(res.url).host;
     if (!finalHost.startsWith("forms.yandex.") || res.status === 401 || res.status === 403) {
         return { authorized: false, loginUrl: yafFormUrl(surveyId) };
     }
     if (!res.ok) throw new Error(`Форма не открылась: HTTP ${res.status}`);
 
-    const html = await res.text();
+    const html = await res.text().catch((e) => { throw pageError(e); });
     const token = yafExtractToken(html);
     if (!token) {
         /* Страница пришла, но токена нет — почти всегда это экран входа без редиректа */
@@ -144,11 +158,11 @@ async function yafLoadSession(surveyId, questionIds = [], force = false) {
 
     Object.assign(yafCache, {
         surveyId, token, at: Date.now(),
-        options: null
+        options: yafCache.surveyId === surveyId ? yafCache.options : null // отправка обновляет только токен
     });
     if (questionIds.length) {
         let options = null;
-        try { options = await yafFetchSurveyOptions(surveyId, token, questionIds); }
+        try { options = await yafFetchSurveyOptions(surveyId, token, questionIds, timeLeft()); }
         catch (e) { console.warn("[ChMAF bg] getSurvey не удался:", e.message); }
         const hasAny = options && questionIds.some(q => options[q]?.length);
         yafCache.options = hasAny ? options : yafExtractOptions(html, questionIds);
@@ -162,6 +176,7 @@ async function yafLoadSession(surveyId, questionIds = [], force = false) {
             const probe = await fetch(YAF_SUBMIT_URL, {
                 method: "POST",
                 credentials: "include",
+                signal: timeLeft(),
                 headers: {
                     "accept": "application/json, text/plain, */*",
                     "content-type": "application/json",
@@ -197,9 +212,10 @@ function yafSubmitOnce(msg) {
 
 /* uncertain: true — запрос ушёл, но ответа нет или сервер упал: заявка могла сохраниться,
    повторять её без проверки нельзя. */
-async function yafSubmit({ surveyId, values, dryRun }, retried = false) {
+async function yafSubmit({ surveyId, values, dryRun }, retried = false, startedAt = Date.now()) {
     const session = await yafLoadSession(surveyId);
     if (!session.authorized) return session;
+    if (Date.now() - startedAt > YAF_SEND_DEADLINE) throw new Error("форма отвечает слишком долго, заявка не отправлена");
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), YAF_SUBMIT_TIMEOUT);
@@ -234,7 +250,7 @@ async function yafSubmit({ surveyId, values, dryRun }, retried = false) {
     /* Протухший токен: один раз берём новый и повторяем */
     if ((res.status === 403 || res.status === 419) && !retried) {
         yafCache.at = 0;
-        return yafSubmit({ surveyId, values, dryRun }, true);
+        return yafSubmit({ surveyId, values, dryRun }, true, startedAt);
     }
     if (res.status === 401 || res.status === 403) return { authorized: false, loginUrl: yafFormUrl(surveyId), status: res.status };
 

@@ -20,9 +20,9 @@
     const {
         buildCss, MAX_SERVICES, BACKEND, SOURCES, esc, roleLabel, ico, isEmpty, getJson, brandOf, categoryOf, 
         loadService, MISS, lessonSvcId, ts, applyLessons, todayLessons, ageOf, KLP_MAX_AGE, ADULT_AGE, promoBtn, 
-        creditLate, creditDetail, crossChip, crossSellOf, fmtDate, chip, details, li, card, buildTemplates, tplGroups, 
+        creditLate, creditDetail, crossChip, kmCard, kmPill, kmUnknownChip, paint, showTime, panelClick, makeRefresh, needsRefresh, ERROR_RETRY_MS, crossSellOf, fmtDate, chip, details, li, card, buildTemplates, tplGroups, 
         tplCards, LESSON_TYPES, hhmm, LESSON_LIVE_MIN, cdText, cdSpan, lessonsLevel, lessonsHeadline, lessonsChip, 
-        LESSON_LVL_CLASS, liveNow, keyBtn, teacherLinks, loginLinkFor, sthToast, TASK_GROUPS, TASK_GROUP_TITLES, 
+        LESSON_LVL_CLASS, liveNow, keyBtn, teacherLinks, TASK_GROUPS, TASK_GROUP_TITLES, 
         TASK_DONE, linkify, groupKind
     } = window.chmafStudentCore({
         BLOCK_ID,
@@ -57,7 +57,7 @@
     // Ключ — ID из адреса /persons/{id}. Переход между страницами одного пользователя запросов не повторяет.
     const cache = new Map();
     const readExpanded = () => { try { return localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; } };
-    const newEntry = () => ({ id: null, role: null, data: null, loading: false, pending: false, error: null, collapsed: !readExpanded(), reqToken: 0, tplBrand: null, tplOpen: null, tplFloat: false, tblOpen: null, mode: 'full' });
+    const newEntry = () => ({ id: null, role: null, data: null, loading: false, pending: false, error: null, errorAt: 0, loadedAt: 0, refreshing: false, openTasks: new Set(), collapsed: !readExpanded(), reqToken: 0, tplBrand: null, tplOpen: null, tplFloat: false, tblOpen: null, mode: 'full' });
     let state = newEntry();
     let curMode = 'crm'; // для loadAll: полная загрузка + задачи + уроки сегодня
     // Режим по отделу оператора: пишет AFStudentHelper.js (AutoFAQ) в chrome.storage; 'off' — не показывать (Teachers Care и т.п.)
@@ -93,14 +93,14 @@
     }
 
     // На подстраницах (семья, услуги…) заголовка с ролью нет — берём тип пользователя из API (кеш по id)
-    const apiRole = new Map(), apiRoleReq = new Set();
+    const apiRole = new Map(), apiRoleReq = new Map(); // apiRoleReq: id → с какого времени можно спросить снова
     function roleFor(id) {
         const r = readRole();
         if (r) return r;
         if (apiRole.has(id)) return apiRole.get(id);
-        if (!apiRoleReq.has(id)) {
-            apiRoleReq.add(id);
-            getJson(SOURCES.person(id)).then((j) => { apiRole.set(id, String(j?.data?.type || 'unknown').toLowerCase()); }).catch(() => apiRoleReq.delete(id));
+        if (Date.now() >= (apiRoleReq.get(id) || 0)) {
+            apiRoleReq.set(id, Infinity);
+            getJson(SOURCES.person(id)).then((j) => { apiRole.set(id, String(j?.data?.type || 'unknown').toLowerCase()); }).catch(() => apiRoleReq.set(id, Date.now() + ERROR_RETRY_MS));
         }
         return '';
     }
@@ -187,7 +187,8 @@
         const extra = light; // уроки сегодня и задачи ТП — только в кратком режиме
         const personP = getJson(SOURCES.person(id)).catch(() => null);
         const listRes = await getJson(SOURCES.services(id));
-        const everything = Array.isArray(listRes?.data) ? listRes.data : [];
+        if (!Array.isArray(listRes?.data)) throw new Error('сервер не прислал список услуг');
+        const everything = listRes.data;
         // В списке персоны есть и услуги, которые она только оплачивает (ученик другой человек) — их не берём
         const all = everything.filter((s) => {
             const sid = s.student?.general?.id;
@@ -211,7 +212,9 @@
         } catch { /* не критично: охват считаем только по ключу услуги */ }
         // Уроки по ученику: история (прошедшие) и расписание (будущие). Сбой запроса = «неизвестно» (null)
         const [hr, fr] = await Promise.allSettled([getJson(SOURCES.history(id)), getJson(SOURCES.future(id))]);
-        const arr = (r) => r.status === 'fulfilled' ? (Array.isArray(r.value?.data) ? r.value.data : []) : null;
+        // 404 (null) — уроков нет; ответ без списка — «неизвестно»
+        const listOf = (v) => (v === null ? [] : Array.isArray(v.data) ? v.data : null);
+        const arr = (r) => (r.status === 'fulfilled' ? listOf(r.value) : null);
         const futArr = arr(fr);
         applyLessons(services, arr(hr), futArr);
         // Только для ТП: уроки на сегодня и задачи ТП Исход / 2ЛТП
@@ -233,8 +236,7 @@
                 }
             }
             try {
-                const tr = await getJson(SOURCES.tasks(id));
-                tasks = Array.isArray(tr?.data) ? tr.data : [];
+                tasks = listOf(await getJson(SOURCES.tasks(id)));
             } catch { tasks = null; }
         }
         const person = await personP;
@@ -279,26 +281,6 @@
             <div class="sth-ov-list">${tplCards(list, br, list.length <= 2)}</div></div></div>`;
     }
 
-    async function runLoginKey(doc, btn) {
-        if (btn.classList.contains('busy')) return;
-        const title = btn.dataset.t0 || btn.title;
-        btn.dataset.t0 = title;
-        const who = btn.dataset.who === 'teacher' ? 'Преподаватель' : 'Ученик';
-        btn.classList.remove('done', 'err'); btn.classList.add('busy');
-        const toast = sthToast(doc, { kind: 'busy', icon: 'key', title: 'Генерирую ссылку-логинер…', sub: `${who} · ID ${btn.dataset.uid}` });
-        try {
-            copyText(doc, await loginLinkFor(btn.dataset.uid));
-            btn.classList.add('done'); btn.title = 'Ссылка-логинер скопирована';
-            toast.update({ kind: 'ok', icon: 'ok', title: 'Ссылка-логинер скопирована', sub: `${who} · ID ${btn.dataset.uid} · действует 1 час`, ms: 3500 });
-        } catch (error) {
-            const msg = (error && error.message) || 'ошибка';
-            btn.classList.add('err'); btn.title = 'Не удалось получить логинер: ' + msg;
-            toast.update({ kind: 'err', icon: 'err', title: 'Не удалось получить ссылку', sub: `${msg}. Проверьте вход в id.skyeng.ru`, ms: 5500 });
-        } finally {
-            btn.classList.remove('busy');
-            setTimeout(() => { btn.classList.remove('done', 'err'); btn.title = title; }, 2500);
-        }
-    }
     function lessonsCard(d) {
         if (!d.today) return card('wide mute', 'info', 'Уроки сегодня', 'Нет данных');
         if (!d.today.length) return card('wide ok', 'info', 'Уроки сегодня', 'Нет');
@@ -324,11 +306,12 @@
             const raw = String(t.extra?.comment || '').trim();
             const cm = raw.replace(/\s+/g, ' ');
             const long = cm.length > 140 || raw.includes('\n');
-            return `<li class="sth-task ${groupKind(t)}" style="display:block"><div><span class="sth-grp ${groupKind(t)}">${groupKind(t) === 'out' ? ico('phoneOut') : groupKind(t) === 'l2' ? ico('layers2') : ''}${esc(t.operatorGroup?.title || t.operatorGroup?.name || '')}</span> <a class="sth-tlink" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(t.userId || state.id || '')}/customer-support/task/${encodeURIComponent(t.id)}" target="_blank" rel="noopener" title="Открыть задачу в CRM"><b>#${esc(t.id)}</b></a> · ${esc(t.type?.label || t.type?.name || '')}</div>
+            const open = state.openTasks.has(String(t.id));
+            return `<li class="sth-task ${groupKind(t)}${open ? ' open' : ''}" data-tid="${esc(t.id)}" style="display:block"><div><span class="sth-grp ${groupKind(t)}">${groupKind(t) === 'out' ? ico('phoneOut') : groupKind(t) === 'l2' ? ico('layers2') : ''}${esc(t.operatorGroup?.title || t.operatorGroup?.name || '')}</span> <a class="sth-tlink" href="https://crm2.skyeng.ru/persons/${encodeURIComponent(t.userId || state.id || '')}/customer-support/task/${encodeURIComponent(t.id)}" target="_blank" rel="noopener" title="Открыть задачу в CRM"><b>#${esc(t.id)}</b></a> · ${esc(t.type?.label || t.type?.name || '')}</div>
                 <div class="sth-tmeta">${t.status === 'waiting' ? '<span class="sth-wait">не взята в работу</span>' : t.status === 'processing' ? 'В работе у' : esc(t.status || '')}${t.operator?.name ? (t.status === 'processing' ? ' ' : ' · ') + esc(t.operator.name) : ''}${when ? ' · на ' + esc(when) : ''}${t.extra?.requestSubtopicLabel ? ' · ' + esc(t.extra.requestSubtopicLabel) : ''}</div>
                 ${cm ? `<div class="sth-cm-short" style="color:var(--mut)">${esc(cm.length > 140 ? cm.slice(0, 138) + '…' : cm)}</div>
                     <div class="sth-cm-full">${linkify(raw)}</div>
-                    ${long ? '<button type="button" class="sth-cm-toggle" data-more="Показать полностью" data-less="Свернуть">Показать полностью</button>' : ''}` : ''}</li>`;
+                    ${long ? '<button type="button" class="sth-cm-toggle" data-more="Показать полностью" data-less="Свернуть">' + (open ? 'Свернуть' : 'Показать полностью') + '</button>' : ''}` : ''}</li>`;
         });
         return card('wide ' + (waiting ? 'bad' : 'warn'), 'tag', 'Задачи ТП Исход / 2ЛТП', waiting ? `Не взято в работу: ${waiting} из ${mine.length}` : `Активных: ${mine.length}`, '', `<ul class="sth-list">${rows.join('')}</ul>`);
     }
@@ -347,10 +330,7 @@
         const foot = `всего услуг: ${d.totalCount}${d.closedCount ? `, закрытых: ${d.closedCount}` : ''}${d.skipped ? `, не показано: ${d.skipped}` : ''}${d.foreignCount ? `, чужих (оплачивает): ${d.foreignCount}` : ''}`;
 
         // 1. Кризисное сопровождение (сводка; по каждой услуге — в таблице)
-        const km = sv.filter((x) => x.km);
-        const kmCard = km.length
-            ? card('bad km', 'shield', 'Кризисное сопровождение', `Да — на КМ: ${km.length} из ${sv.length}`, km.map((x) => `#${esc(x.id)}: ${esc(x.kmReason)}`).join('<br>'))
-            : card('ok', 'shield', 'Кризисное сопровождение', 'Нет');
+        const kmBox = kmCard(sv);
 
         // 2. Отпуск / каникулы
         const vac = sv.filter((x) => !unk(x.vacation) && x.vacation.active);
@@ -376,7 +356,7 @@
                 : card(cr.some(creditLate) ? 'bad' : 'warn', 'coins', 'Рассрочка', cr.some(creditLate) ? 'Просрочка' : 'Активна', cr.map((x) => `#${esc(x.id)}`).join(', ')))
             : card(crUnknown ? 'mute' : 'ok', 'coins', 'Рассрочка', crUnknown ? 'Нет данных' : 'Нет активной');
 
-        if (state.mode === 'tp') return [kmCard, crCard, lessonsCard(d), tasksCard(d)].join('');
+        if (state.mode === 'tp') return [kmBox, crCard, lessonsCard(d), tasksCard(d)].join('');
 
         // 4. Промокод
         const pr = sv.filter((x) => !unk(x.promo) && x.promo);
@@ -394,8 +374,9 @@
         // 5. Баланс (сводка)
         // 6. Преподаватели (сводка)
         const needT = sv.filter((x) => !x.noTeacherNeeded);
-        const noT = needT.filter((x) => !x.hasTeacher);
-        const tCard = card(noT.length ? 'warn' : 'ok', 'teacher', 'Преподаватели по услугам',
+        const noT = needT.filter((x) => x.readOk && !x.hasTeacher);
+        const tUnknown = !noT.length && needT.some((x) => !x.readOk && !x.hasTeacher);
+        const tCard = tUnknown ? card('mute', 'teacher', 'Преподаватели по услугам', 'Нет данных') : card(noT.length ? 'warn' : 'ok', 'teacher', 'Преподаватели по услугам',
             noT.length ? `Не закреплен: ${noT.length} из ${needT.length}` : 'Закреплен по всем услугам',
             noT.some((x) => x.replacement) ? 'по части услуг подбор уже идёт' : '');
 
@@ -415,10 +396,11 @@
                 .map(({ t, j }) => `<button type="button" class="sth-evbtn" data-j="${j}" title="${esc(t.op)}">${esc(t.title)}</button>`).join('') || '<span class="sth-pill mute">—</span>';
             const bCls = x.balance === null ? 'zero' : x.balance <= 0 ? 'neg' : (x.balance < 5 && !x.corp) ? 'warn' : 'pos';
             const cat = categoryOf(x.key);
-            const kmCell = x.km ? `<span class="sth-pill bad" title="${esc(x.kmReason)}">КМ</span>` : '<span class="sth-pill ok">нет</span>';
+            const kmCell = kmPill(x);
             let tCell;
             if (x.noTeacherNeeded && !x.hasTeacher) tCell = '<span class="sth-pill mute">не требуется</span>';
             else if (x.hasTeacher) tCell = `<span class="sth-pill ok">${esc(x.teacherName || (x.tempName ? 'врем.: ' + x.tempName : 'есть'))}</span>`;
+            else if (!x.readOk) tCell = '<span class="sth-pill mute" title="Карточка услуги не загрузилась">?</span>';
             else if (x.replacement) tCell = '<span class="sth-pill warn">в подборе</span>';
             else tCell = '<span class="sth-pill bad">нет</span>';
             let vCell = '<span class="sth-pill mute">—</span>';
@@ -448,20 +430,7 @@
         const table = `<div class="sth-card wide mute"><details class="sth-fold" data-k="tblOpen"${state.tblOpen !== false ? ' open' : ''}><summary class="sth-lbl">${ico('info')}По каждой рабочей услуге (${esc(foot)}${hiddenN ? esc(', скрыто (life/self/talks): ' + hiddenN) : ''})</summary>
             <div class="sth-tablewrap"><table class="sth-table"><thead><tr><th><span class="sth-th">${ico('layers2','c-layers2')}Услуга</span></th><th><span class="sth-th">${ico('wallet','c-wallet')}Баланс</span></th><th><span class="sth-th">${ico('shield','c-shield')}КМ</span></th><th><span class="sth-th">${ico('teacher','c-teacher')}Преподаватель</span></th><th><span class="sth-th">${ico('plane')}Отпуск</span></th><th><span class="sth-th">${ico('tag','c-tag')}Промокод</span></th><th><span class="sth-th">${ico('coins','c-coins')}Рассрочка</span></th><th><span class="sth-th">${ico('spark','c-spark')}Автоподбор</span></th>${showLast ? `<th><span class="sth-th">${ico('clock','c-clock')}Последний урок</span></th>` : ''}<th><span class="sth-th">${ico('doc','c-doc')}Шаблоны</span></th></tr></thead><tbody>${rows}</tbody></table></div></details></div>`;
 
-        return [kmCard, vacCard, crCard, prCard, tCard, kmBanner(d), table].join('');
-    }
-
-    function copyText(doc, text) {
-        const fallback = () => {
-            const ta = doc.createElement('textarea');
-            ta.value = text; ta.style.cssText = 'position:fixed;opacity:0;left:-999px';
-            doc.body.appendChild(ta); ta.select();
-            try { doc.execCommand('copy'); } catch { /* ignore */ }
-            ta.remove();
-        };
-        try {
-            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(fallback); else fallback();
-        } catch { fallback(); }
+        return [kmBox, vacCard, crCard, prCard, tCard, kmBanner(d), table].join('');
     }
 
     // Плашки для свёрнутой полосы: главное видно без раскрытия
@@ -473,6 +442,7 @@
         if (gu.length) out.push(`<span class="sth-hchip warn" title="Возраст ${d.age}: услуги ${esc(gu.map((x) => x.key).join(', '))}">Нужно взросление</span>`);
         const km = sv.filter((x) => x.km);
         if (km.length) out.push(`<span class="sth-hchip bad" title="Кризисное сопровождение">КМ · ${km.length}</span>`);
+        out.push(kmUnknownChip(sv));
         const cr = sv.filter((x) => x.credit && !x.credit.unknown);
         if (cr.length) out.push(cr.some(creditLate) ? '<span class="sth-hchip bad" title="Есть просроченный этап рассрочки">Рассрочка: просрочка</span>' : '<span class="sth-hchip warn" title="Есть активная рассрочка">Рассрочка</span>');
         const vac = sv.filter((x) => x.vacation && !x.vacation.unknown && x.vacation.active);
@@ -494,9 +464,6 @@
         if (!block) {
             block = doc.createElement('div');
             block.id = BLOCK_ID;
-            doc.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && state.tplFloat) { state.tplFloat = false; if (block.isConnected) renderBlock(doc); }
-            });
             block.addEventListener('toggle', (e) => {
                 const k = e.target?.dataset?.k;
                 if (k) state[k] = e.target.open;
@@ -505,6 +472,7 @@
                 const cmt = e.target.closest('.sth-cm-toggle');
                 if (cmt) {
                     const li = cmt.closest('li'); li.classList.toggle('open');
+                    state.openTasks[li.classList.contains('open') ? 'add' : 'delete'](li.dataset.tid); // не сворачиваем при обновлении
                     cmt.textContent = li.classList.contains('open') ? cmt.dataset.less : cmt.dataset.more;
                     return;
                 }
@@ -512,44 +480,7 @@
                 if (e.target.closest('.sth-refresh')) { refresh(true); return; }
                 if (e.target.closest('.sth-float-btn, .sth-tplbtn')) { e.stopPropagation(); state.tplFloat = true; renderBlock(doc); return; }
                 if (e.target.closest('.sth-ov-close') || e.target.classList.contains('sth-ov')) { state.tplFloat = false; renderBlock(doc); return; }
-                const po = e.target.closest('.sth-promoopen');
-                if (po) {
-                    copyText(doc, po.dataset.offer || '');
-                    try { window.open('https://billing-marketing.skyeng.ru/promocode/list', '_blank', 'noopener'); } catch { /* ignore */ }
-                    po.classList.add('done'); setTimeout(() => po.classList.remove('done'), 1500);
-                    return;
-                }
-                const lk = e.target.closest('.sth-key');
-                if (lk) { e.preventDefault(); e.stopPropagation(); runLoginKey(doc, lk); return; }
-                const apc = e.target.closest('.sth-apcopy');
-                if (apc) {
-                    copyText(doc, apc.dataset.link || '');
-                    apc.classList.add('done'); setTimeout(() => apc.classList.remove('done'), 1200);
-                    return;
-                }
-                const ev = e.target.closest('.sth-evbtn');
-                if (ev) {
-                    const t = state.tplEv?.[+ev.dataset.j];
-                    if (t) {
-                        copyText(doc, t.text[state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng']);
-                        const old = ev.textContent; ev.classList.add('done'); ev.textContent = 'Скопировано';
-                        setTimeout(() => { ev.classList.remove('done'); ev.textContent = old; }, 1200);
-                    }
-                    return;
-                }
-                const tg = e.target.closest('.sth-tpl-toggle');
-                if (tg) { tg.closest('.sth-tpl').classList.toggle('open'); return; }
-                const cp = e.target.closest('.sth-copy');
-                if (cp) {
-                    const t = state.tpl?.[+cp.dataset.i];
-                    if (t) {
-                        const br = state.data?.brand === 'Skysmart' ? 'skysmart' : 'skyeng';
-                        copyText(doc, t.text[br]);
-                        cp.classList.add('done'); const old = cp.textContent; cp.textContent = 'Скопировано';
-                        setTimeout(() => { cp.classList.remove('done'); cp.textContent = old; }, 1200);
-                    }
-                    return;
-                }
+                if (panelClick(e, doc, state, () => renderBlock(doc), () => state)) return;
                 if (e.target.closest('.sth-head')) {
                     state.collapsed = !state.collapsed; state.userToggled = true;
                     try { localStorage.setItem(COLLAPSE_KEY, state.collapsed ? '0' : '1'); } catch { /* ignore */ }
@@ -598,34 +529,17 @@
             <div class="sth-body">${renderBody()}</div>
             ${state.tplFloat && state.data?.services ? renderOverlay(state.data) : ''}`;
         // Не трогаем DOM, если ничего не изменилось (иначе мигание и сброс раскрытого спойлера)
-        if (block._html !== html) { block._html = html; block.innerHTML = html; }
+        if (block._html !== html) paint(block, html);
+        showTime(block, state);
     }
 
     // ── Жизненный цикл ──────────────────────────────────────────────────────
-    async function refresh(force = false) {
-        const entry = state;
-        const doc = getFrameDoc();
-        if (!doc || !entry.id) return;
-        const token = ++entry.reqToken;
-        entry.mode = curMode;
-        entry.loading = true; entry.pending = false; entry.error = null;
-        if (force) entry.data = null;
-        renderBlock(doc);
-        try {
-            const data = await loadAll(entry.id, entry.mode);
-            if (token !== entry.reqToken) return; // запись сброшена/перезапущена, пока грузили
-            entry.data = data;
-        } catch (e) {
-            if (token !== entry.reqToken) return;
-            entry.error = e?.message || 'ошибка запроса';
-        } finally {
-            if (token === entry.reqToken) {
-                entry.loading = false;
-                const d = getFrameDoc();
-                if (d && state === entry) renderBlock(d);
-            }
-        }
-    }
+    const refresh = makeRefresh({
+        getState: () => state,
+        getMode: () => curMode,
+        load: loadAll,
+        render: renderBlock
+    });
 
     function tick() {
         try { tickInner(); } catch (e) { console.warn('[CRMStudentHelper]', e); }
@@ -647,7 +561,7 @@
         block?.classList.toggle('light', shared?.theme === 'light');
         curMode = shared?.mode === 'tp' ? 'tp' : 'full';
         ensureStyle(doc);
-        if (state.id && state.mode && state.mode !== curMode && !state.loading) { state.id = null; state.data = null; state.error = null; state.reqToken++; state.pending = true; }
+        if (state.id && state.mode && state.mode !== curMode && !state.loading) { state.id = null; state.data = null; state.error = null; state.errorAt = 0; state.refreshing = false; state.reqToken++; state.pending = true; }
 
         // Другой пользователь: берём его запись из кеша (или новую)
         if (id !== currentKey) {
@@ -655,7 +569,7 @@
             state = getEntry(id);
             stab = { sig: '', n: 0 };
             if (!state.id) state.pending = true;
-            else if (state.error && !state.loading) { refresh(); return; }
+            else if (state.error && !state.refreshing && Date.now() - state.errorAt >= ERROR_RETRY_MS) { refresh(); return; }
             renderBlock(doc);
         }
 
@@ -666,7 +580,7 @@
 
         if (!state.id || state.id !== id) {
             if (!stable) { if (!block) renderBlock(doc); return; }
-            state.id = id; state.role = role; state.data = null; state.error = null; state.reqToken++;
+            state.id = id; state.role = role; state.data = null; state.error = null; state.errorAt = 0; state.loadedAt = 0; state.openTasks.clear(); state.reqToken++;
             refresh();
             return;
         }
@@ -674,9 +588,15 @@
         const curPk = /^\/persons\/\d+\/?$/.test(location.pathname) ? 'profile' : 'sub';
         if (state.pageKind && state.pageKind !== curPk) { renderBlock(doc); return; }
         if (role !== state.role) { state.role = role; renderBlock(doc); return; }
+        if (needsRefresh(state)) refresh(false, true);
         // Angular мог пересоздать шапку и унести полосу — возвращаем на место (из кеша, без запросов)
         if (!block || block.previousElementSibling !== header) renderBlock(doc);
     }
+
+    // Один на страницу: полосу Angular пересоздаёт много раз
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && state.tplFloat) { state.tplFloat = false; renderBlock(document); }
+    });
 
     setInterval(tick, TICK_MS);
 

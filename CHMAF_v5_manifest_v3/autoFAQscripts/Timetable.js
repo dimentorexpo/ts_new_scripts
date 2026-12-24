@@ -401,7 +401,15 @@ ttEl('tt-details').addEventListener('click', (event) => {
 });
 
 updateWeekDisplay();
-ttMessage('Введите ID преподавателя. Если открыт чат, ID подставится сам');
+const TT_START = 'Введите ID преподавателя. Если открыт чат, ID подставится сам';
+ttMessage(TT_START);
+ttEl('tt-teacher-id').addEventListener('cx-cleared', () => {
+    ttGuard.cancel();
+    Object.assign(ttState, { asked: false, loadedId: '', loadedAt: 0 });
+    ttEl('tt-load-btn').disabled = false;
+    ttEl('inputTeachInfo').textContent = '';
+    ttMessage(TT_START);
+});
 
 function getbutTimetableButtonPress() {
     if (!cxToggle('AF_TimetableUI')) return;

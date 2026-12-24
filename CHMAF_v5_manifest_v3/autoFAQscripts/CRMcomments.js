@@ -49,14 +49,9 @@
 
     const resultTone = (result) => (/недозвон|нет ответ|отказ|безуспеш|неуспеш|неудач|(^|[^а-яё])не\s*(был[аои]?\s+)?(дозвон|ответ|взял|реш|выполн|помог|успеш|удал)/i.test(result) ? 'wr' : /реш|успеш|дозвон|выполн|помог/i.test(result) ? 'ok' : 'bl');
 
-    /** Текст с кликабельными ссылками. Знаки препинания в конце в ссылку не входят. */
-    const linkify = (text) => text.split(/(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]])/).map((part, i) => (i % 2
-        ? `<a href="${chmafEsc(part)}" target="_blank" rel="noopener noreferrer" style="color:#a9c0ff">${chmafEsc(part)}</a>` : chmafEsc(part))).join('');
-
-    /** Ответ CRM → записи. Вместо JSON пришла страница — это форма входа. */
+    /** Ответ CRM → записи. */
     function parseRecords(raw) {
-        let data;
-        try { data = JSON.parse(raw); } catch { throw new Error('нужно войти на crm2.skyeng.ru'); }
+        const data = cxParse(raw, 'crm2.skyeng.ru');
         return Array.isArray(data) ? data : (data?.data || []);
     }
 
@@ -85,7 +80,7 @@
             <div class="cx-c" ${i.at > hourAgo ? 'style="border-color:#829fff"' : ''}>
                 <div class="cx-r">${i.result ? `<span class="cx-t ${resultTone(i.result)}">${chmafEsc(i.result)}</span>` : ''}<b>${chmafEsc(i.group)}</b>
                     <span class="cx-g"></span><span class="cx-m cx-sm" title="Время московское">${whenText(i.at)}</span></div>
-                ${i.comment ? `<span style="white-space:pre-line;overflow-wrap:anywhere">${linkify(i.comment)}</span>` : '<span class="cx-m">Без комментария</span>'}
+                ${i.comment ? `<span style="white-space:pre-line;overflow-wrap:anywhere">${cxLinkify(i.comment)}</span>` : '<span class="cx-m">Без комментария</span>'}
                 ${i.who || i.comment || i.link ? `<div class="cx-r"><span class="cx-m cx-sm cx-g">${chmafEsc(i.who)}</span>
                     ${i.comment ? `<button type="button" class="cx-sq cx-mini" data-copy="${state.items.indexOf(i)}" title="Скопировать комментарий" aria-label="Скопировать комментарий">${cxIcon('copy')}</button>` : ''}
                     ${i.link ? `<a class="cx-b s" href="${chmafEsc(i.link)}" target="_blank" rel="noopener noreferrer" title="Открыть задачу в CRM">${cxIcon('open')}Задача</a>` : ''}</div>` : ''}
@@ -183,7 +178,15 @@
         const clean = $('gcrm-user-id').value.replace(/\D/g, '');
         if (clean !== $('gcrm-user-id').value) $('gcrm-user-id').value = clean;
     });
-    $('gcrm-result').innerHTML = cxEmpty('Введите ID или возьмите его из открытого чата');
+    const START = 'Введите ID или возьмите его из открытого чата';
+    $('gcrm-result').innerHTML = cxEmpty(START);
+    $('gcrm-user-id').addEventListener('cx-cleared', () => {
+        guard.cancel();
+        Object.assign(state, { id: '', items: [], loadedAt: 0 });
+        $('gcrm-filter').replaceChildren();
+        $('gcrm-foot').hidden = true;
+        $('gcrm-result').innerHTML = cxEmpty(START);
+    });
 
     window.getbutCRMCommentsButtonPress = () => {
         if (!cxToggle('AF_CRMComments')) return;

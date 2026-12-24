@@ -32,7 +32,7 @@ ${sel(ITEM, '[data-chmaf-st][aria-disabled="true"],')}.ant-dropdown-menu-item-di
 ${sel(ITEM, `[data-chmaf-st="${k}"]`)}{--c:${c};--sticon:${i}}
 ${sel(ITEM, '[data-chmaf-st]:hover:not(.ant-dropdown-menu-item-disabled):not([aria-disabled="true"]):not([class*="ItemDisabled"])')}{background:linear-gradient(90deg,color-mix(in srgb,var(--c) 30%,transparent),color-mix(in srgb,var(--c) 8%,transparent)) !important;box-shadow:0 0 12px -4px var(--c);cursor:pointer}
 ul:has(> li[class*="operatorStatusListItem"]),.ant-dropdown-menu{overflow-x:hidden !important}
-html.ny-light ${sel(BTN, `[data-chmaf-st="${k}"]`).split(',').join(`,html.ny-light `)}{--st:${dark}}
+html.chmaf-light ${sel(BTN, `[data-chmaf-st="${k}"]`).split(',').join(`,html.chmaf-light `)}{--st:${dark}}
 `;
 	}
 
@@ -44,7 +44,8 @@ html.ny-light ${sel(BTN, `[data-chmaf-st="${k}"]`).split(',').join(`,html.ny-lig
 		});
 		doc.querySelectorAll(ITEM).forEach((li) => {
 			const k = key(li.textContent);
-			if (k && li.dataset.chmafSt !== k) li.dataset.chmafSt = k;
+			if (k) { if (li.dataset.chmafSt !== k) li.dataset.chmafSt = k; }
+			else if (li.dataset.chmafSt) delete li.dataset.chmafSt; // пункт заняли под другой текст
 		});
 	}
 
@@ -57,11 +58,15 @@ html.ny-light ${sel(BTN, `[data-chmaf-st="${k}"]`).split(',').join(`,html.ny-lig
 			st.textContent = css;
 			(doc.head || doc.documentElement).appendChild(st);
 		}
+		// Тему определяет NewYear.js по фону основной страницы; в iframe её сам он не отмечает
+		doc.documentElement.classList.toggle('chmaf-light', document.documentElement.classList.contains('ny-light'));
 		if (seen.has(doc)) return;
 		seen.add(doc);
-		let raf = 0;
-		const run = () => { raf = 0; tag(doc); };
-		new MutationObserver(() => { if (!raf) raf = (doc.defaultView || window).requestAnimationFrame(run); })
+		// Первое изменение отрабатываем сразу, дальше не чаще 5 раз в секунду: при печати
+		// и новых сообщениях страница меняется непрерывно
+		let timer = 0, last = 0;
+		const run = () => { timer = 0; last = Date.now(); tag(doc); };
+		new MutationObserver(() => { if (!timer) timer = setTimeout(run, Math.max(0, 200 - (Date.now() - last))); })
 			.observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
 		tag(doc);
 	}

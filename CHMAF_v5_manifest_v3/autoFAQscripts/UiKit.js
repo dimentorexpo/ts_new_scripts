@@ -147,6 +147,22 @@ function cxChatUser() {
     };
 }
 
+/** Ответ сервера → объект. Вместо JSON пришла страница — это форма входа на site. */
+function cxParse(raw, site) {
+    if (raw && typeof raw === 'object') return raw;
+    try { return JSON.parse(raw); } catch {
+        throw new Error(/^\s*</.test(String(raw)) ? `нужно войти на ${site}` : 'сервер ответил непонятно');
+    }
+}
+
+/** Бросает причину, если сервер ответил отказом: { error } или { errors: [] }. Без неё отказ похож на пустой список. */
+function cxRefusal(answer) {
+    const refused = answer?.error || answer?.errors;
+    if (!refused || (Array.isArray(refused) && !refused.length)) return;
+    const first = Array.isArray(refused) ? refused[0] : refused;
+    throw new Error(first?.message || (typeof first === 'string' ? first : 'сервер отказал'));
+}
+
 const cxPersons = new Map();
 /** Имя и тип человека по ID из CRM: { id, name, type }. Ответ помним до перезагрузки страницы, ошибку — нет. */
 function cxPerson(id) {
@@ -157,7 +173,7 @@ function cxPerson(id) {
             fetchURL: `https://backend.skyeng.ru/api/persons/${encodeURIComponent(key)}?crm2=true&debugParam=person-page`,
             requestOptions: { method: 'GET' }
         }, 15_000).then((response) => {
-            const data = JSON.parse(response.fetchansver)?.data;
+            const data = cxParse(response.fetchansver, 'crm2.skyeng.ru')?.data;
             if (!data) throw new Error('Пользователь не найден');
             return { id: key, name: [data.name, data.surname].filter(Boolean).join(' '), type: data.type || '' };
         });
@@ -199,11 +215,23 @@ async function cxCopy(text, message = 'Скопировано') {
     }
 }
 
+/** Текст → безопасный HTML с кликабельными ссылками. Знаки препинания в конце в ссылку не входят. */
+function cxLinkify(text) {
+    return String(text ?? '').split(/(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]])/).map((part, i) => (i % 2
+        ? `<a href="${chmafEsc(part)}" target="_blank" rel="noopener noreferrer" style="color:#a9c0ff">${chmafEsc(part)}</a>` : chmafEsc(part))).join('');
+}
+
 /**
  * Подставляет ID из чата, если поле пустое или там прошлая автоподстановка.
  * Введённое руками не трогает. true — значение изменилось.
+ * В чате ID нет, а в поле подстановка из прошлого чата — очищает поле и сообщает
+ * окну событием cx-cleared: показанные данные относятся к другому человеку.
  */
 function cxAutofill(input, value) {
+    if (input && !value && input.value && input.value === input.dataset.auto) {
+        input.value = input.dataset.auto = '';
+        input.dispatchEvent(new Event('cx-cleared'));
+    }
     if (!input || !value || (input.value && input.value !== input.dataset.auto)) return false;
     const changed = input.value !== value;
     input.value = value;

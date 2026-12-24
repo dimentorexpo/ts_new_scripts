@@ -21,8 +21,11 @@
         'not-tp': 'AFRT не считается: чат не был в группе ТП',
         'no-reply': 'AFRT не считается: оператор не ответил',
         'no-question': 'AFRT не считается: чат начал не клиент',
+        'off-hours': 'AFRT не считается: чат пришёл вне рабочего времени',
         'bad-time': 'AFRT не посчитан: не удалось прочитать время сообщений'
     };
+
+    const OFF_HOURS_TEXT = 'Вне раб. времени';
 
     const DEPARTMENTS = [
         ['Техподдержка 2-я линия crm2', '2ЛТП'],
@@ -2876,6 +2879,8 @@
                 ? modified - timestamp
                 : null;
 
+        const slaOffHours = duration !== null && chmafIsOffHoursChat(data);
+
         return {
             id: String(data.id ?? chat.id),
             timestamp: Number.isFinite(timestamp)
@@ -2891,12 +2896,13 @@
             csat: chat.rate,
             topicId: topicId ? String(topicId) : null,
             theme: themeTitle(topicId),
-            sla: duration === null
+            sla: duration === null || slaOffHours
                 ? null
                 : duration <= 25 * 60 * 1000,
             afrt,
             afrtSeconds,
             afrtReason,
+            slaOffHours,
             closed: !chat.open,
             queue,
             autoClose,
@@ -2944,7 +2950,7 @@
 
         if (field === 'afrt') {
             return record.afrt === null || record.afrt === undefined
-                ? '—'
+                ? record.afrtReason === 'off-hours' ? OFF_HOURS_TEXT : '—'
                 : record.afrt;
         }
 
@@ -2960,7 +2966,7 @@
 
         if (field === 'sla') {
             return record.sla === null
-                ? '—'
+                ? record.slaOffHours ? OFF_HOURS_TEXT : '—'
                 : record.sla
                     ? 'Да'
                     : 'Нет';
@@ -3068,7 +3074,7 @@
                 share: afrt,
                 target: AFRT_TARGET,
                 note: `чатов: ${knownAfrt.length}, таргет ${AFRT_TARGET}%`,
-                title: 'Чаты, переведённые между группами до первого ответа, не учитываются'
+                title: 'Чаты, переведённые между группами до первого ответа, и чаты вне рабочего времени не учитываются'
             },
             {
                 label: 'Автозакрытие',
@@ -3157,6 +3163,14 @@
     function fillCell(td, record, field) {
         const value = String(cellValue(record, field));
         td.title = value;
+
+        if (value === OFF_HOURS_TEXT) {
+            const { from, to } = chmafWorkTime();
+            td.title = `Чат пришёл ${record.date}, вне рабочего времени (${from}–${to} МСК). ` +
+                `В ${field === 'sla' ? 'SLA' : 'AFRT'} не считается`;
+            td.append(element('span', 'ag-dim', '— вне раб. времени'));
+            return;
+        }
 
         if (field === 'id') {
             const wrap = element('span', 'ag-chat-id');

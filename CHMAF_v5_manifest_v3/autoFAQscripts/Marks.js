@@ -209,6 +209,10 @@ marksUi.input.addEventListener('input', () => {
     const clean = marksUi.input.value.replace(/\D/g, '');
     if (clean !== marksUi.input.value) marksUi.input.value = clean;
 });
+marksUi.input.addEventListener('cx-cleared', () => {
+    marksGuard.cancel();
+    marksMessage('Введите ID и нажмите «Найти»');
+});
 let marksDatesTimer = 0;
 [marksUi.from, marksUi.to].forEach((input) => input.addEventListener('change', () => {
     clearTimeout(marksDatesTimer);

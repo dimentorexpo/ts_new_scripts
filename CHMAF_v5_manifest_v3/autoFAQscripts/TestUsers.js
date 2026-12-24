@@ -305,65 +305,11 @@
     z-index: 1;
 }
 
-/* === TOAST === */
-.cyber-toast {
-    position: fixed;
-    bottom: 22px;
-    left: 50%;
-    transform: translateX(-50%) translateY(12px);
-    min-width: 260px;
-    max-width: min(560px, 90vw);
-    padding: 14px 26px;
-    border-radius: 14px;
-    font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
-    font-size: 17px;
-    line-height: 1.35;
-    font-weight: 600;
-    letter-spacing: 0.2px;
-    text-align: center;
-    backdrop-filter: blur(16px) saturate(1.2);
-    -webkit-backdrop-filter: blur(16px) saturate(1.2);
-    background: rgba(18, 20, 28, 0.92);
-    border: 1px solid rgba(255,255,255,0.1);
-    opacity: 0;
-    pointer-events: none;
-    z-index: var(--z-popout, 1001000);
-    transition: all 0.25s ease;
-    box-shadow: 0 12px 32px rgba(0,0,0,0.5);
-}
-
-.cyber-toast.show {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-}
-
-.cyber-toast.message {
-    background: rgba(52, 211, 153, 0.12);
-    border-color: rgba(52, 211, 153, 0.3);
-    color: var(--nu-green);
-    box-shadow: 0 12px 32px rgba(0,0,0,0.5), 0 0 20px rgba(52, 211, 153, 0.15);
-}
-
-.cyber-toast.error {
-    background: rgba(248, 113, 113, 0.12);
-    border-color: rgba(248, 113, 113, 0.3);
-    color: var(--nu-red);
-    box-shadow: 0 12px 32px rgba(0,0,0,0.5), 0 0 20px rgba(248, 113, 113, 0.15);
-}
-
-.cyber-toast.warning {
-    background: rgba(251, 191, 36, 0.12);
-    border-color: rgba(251, 191, 36, 0.3);
-    color: #fbbf24;
-    box-shadow: 0 12px 32px rgba(0,0,0,0.5), 0 0 20px rgba(251, 191, 36, 0.15);
-}
-
 /* Без изменения внешнего вида для остальных пользователей */
 @media (prefers-reduced-motion: reduce) {
     .glass-panel-testuser,
     .glass-btn-testuser,
-    .glass-input-testuser,
-    .cyber-toast {
+    .glass-input-testuser {
         animation: none;
         transition: none;
     }
@@ -481,36 +427,17 @@
 
     window.__testUsersModuleInitialized = true;
 
-    // Уведомления: сначала существующая функция проекта,
-    // при её отсутствии — toast в оригинальном стиле.
-    function notify(message, type = 'message') {
-        if (typeof createAndShowButton === 'function') {
-            createAndShowButton(message, type);
-            return;
-        }
+    const notify = (message, type = 'message') => createAndShowButton(message, type);
 
-        let toast = document.getElementById('testusers-cyber-toast');
+    /** Тестовый ID из настроек. Не указан — говорим, чей и где задать. */
+    function testId(storageKey, button) {
+        const userId = localStorage.getItem(storageKey)?.trim();
+        if (/^\d+$/.test(userId || '')) return userId;
 
-        if (!toast) {
-            toast = document.createElement('div');
-            toast.id = 'testusers-cyber-toast';
-            toast.setAttribute('role', 'status');
-            toast.setAttribute('aria-live', 'polite');
-            document.body.appendChild(toast);
-        }
-
-        clearTimeout(toast._hideTimer);
-
-        toast.className = `cyber-toast ${type}`;
-        toast.textContent = message;
-
-        // Перезапускаем появление для повторных уведомлений.
-        void toast.offsetWidth;
-        toast.classList.add('show');
-
-        toast._hideTimer = setTimeout(() => {
-            toast.classList.remove('show');
-        }, 2800);
+        const who = storageKey === 'test_teach' ? 'преподавателя' : 'ученика';
+        notify(`${userId ? 'Неверный' : 'Не указан'} ID тестового ${who}. Задайте его в настройках ChMAF`, 'error');
+        showButtonState(button, 'errorbtn');
+        return '';
     }
 
     // Отдельный таймер на каждую кнопку: быстрые клики больше
@@ -534,13 +461,8 @@
     async function handleButtonClick(button, storageKey) {
         if (button.disabled) return;
 
-        const userId = localStorage.getItem(storageKey)?.trim();
-
-        if (!userId || !/^\d+$/.test(userId)) {
-            notify('Некорректный ID в настройках', 'error');
-            showButtonState(button, 'errorbtn');
-            return;
-        }
+        const userId = testId(storageKey, button);
+        if (!userId) return;
 
         if (typeof getLoginLink !== 'function') {
             notify('Функция получения ссылки недоступна', 'error');
@@ -555,43 +477,29 @@
         try {
             await getLoginLink(userId);
             showButtonState(button, 'successbtn');
-            notify('💾 Ссылка подготовлена', 'message');
+            const who = storageKey === 'test_teach' ? 'преподавателя' : 'ученика';
+            notify(`Ссылка для входа ${who} скопирована. Откройте её в инкогнито`, 'message');
         } catch (error) {
             console.error('[TestUsers] Ошибка получения ссылки:', error);
             showButtonState(button, 'errorbtn');
-            notify('Ошибка получения ссылки', 'error');
+            const needLogin = /HTTP 40[13]|не найдена/.test(error?.message || ''); // вместо ссылки пришла страница входа
+            notify(needLogin
+                ? 'Ссылка не получена. Войдите в id.skyeng.ru и попробуйте снова'
+                : `Ссылка не получена: ${error?.message || 'неизвестная ошибка'}`, 'error');
         } finally {
             button.classList.remove('active');
             button.disabled = false;
         }
     }
 
-    async function copyUserId(userId) {
-        if (typeof copyToClipboard === 'function') {
-            await copyToClipboard(userId);
-            return;
-        }
-
-        if (!navigator.clipboard?.writeText) {
-            throw new Error('Буфер обмена недоступен');
-        }
-
-        await navigator.clipboard.writeText(userId);
-    }
-
     async function handleContextMenu(event, storageKey, button) {
         event.preventDefault();
 
-        const userId = localStorage.getItem(storageKey)?.trim();
-
-        if (!userId || !/^\d+$/.test(userId)) {
-            notify('Некорректный ID в настройках', 'error');
-            showButtonState(button, 'errorbtn');
-            return;
-        }
+        const userId = testId(storageKey, button);
+        if (!userId) return;
 
         try {
-            await copyUserId(userId);
+            await copyToClipboard(userId);
             showButtonState(button, 'successbtn');
             notify(`ID скопирован: ${userId}`, 'message');
         } catch (error) {
@@ -733,7 +641,11 @@
         handleSearch();
     });
 
-    function validatePosition() {
+    /**
+     * Не даёт панели уйти за край. Место не сохраняем: его запоминает только перетаскивание.
+     * restore — окно браузера изменилось, возвращаем панель туда, где её оставил оператор.
+     */
+    function validatePosition(restore = false) {
         if (getComputedStyle(TestUsersdiv).display === 'none') return;
 
         const rect = TestUsersdiv.getBoundingClientRect();
@@ -752,13 +664,18 @@
             window.innerHeight - rect.height - margin
         );
 
+        const saved = (key, current) => {
+            const value = parseFloat(localStorage.getItem(key));
+            return restore && Number.isFinite(value) ? value : current;
+        };
+
         const nextLeft = Math.min(
-            Math.max(rect.left, margin),
+            Math.max(saved('winLeftTestUsers', rect.left), margin),
             maxLeft
         );
 
         const nextTop = Math.min(
-            Math.max(rect.top, margin),
+            Math.max(saved('winTopTestUsers', rect.top), margin),
             maxTop
         );
 
@@ -771,16 +688,6 @@
 
         TestUsersdiv.style.left = `${nextLeft}px`;
         TestUsersdiv.style.top = `${nextTop}px`;
-
-        localStorage.setItem(
-            'winLeftTestUsers',
-            String(nextLeft)
-        );
-
-        localStorage.setItem(
-            'winTopTestUsers',
-            String(nextTop)
-        );
     }
 
     function updateVisibility() {
@@ -796,24 +703,24 @@
         }
 
         if (shouldShow) {
-            requestAnimationFrame(validatePosition);
+            requestAnimationFrame(() => validatePosition());
         }
     }
 
-    window.addEventListener('resize', validatePosition);
+    window.addEventListener('resize', () => validatePosition(true));
 
     if (document.readyState === 'complete') {
-        requestAnimationFrame(validatePosition);
+        requestAnimationFrame(() => validatePosition());
     } else {
         window.addEventListener(
             'load',
-            validatePosition,
+            () => validatePosition(),
             { once: true }
         );
     }
 
     if ('ResizeObserver' in window) {
-        new ResizeObserver(validatePosition).observe(TestUsersdiv);
+        new ResizeObserver(() => validatePosition()).observe(TestUsersdiv);
     }
 
     // Сохраняем проверку для страниц, где URL меняется без перезагрузки.

@@ -45,11 +45,9 @@
 
     /** Ответ API → уроки. Отказ сервера и форма входа — это ошибка, а не «уроков нет». */
     function parseClasses(raw) {
-        let data;
-        try { data = JSON.parse(raw); } catch { throw new Error('нужно войти на timetable.skyeng.ru'); }
+        const data = cxParse(raw, 'timetable.skyeng.ru');
         const answer = Array.isArray(data) ? data[0] : data;
-        const refused = answer?.error || answer?.errors;
-        if (refused) throw new Error(refused.message || (typeof refused === 'string' ? refused : 'сервер отказал'));
+        cxRefusal(answer);
         if (!Array.isArray(answer?.result)) throw new Error('непонятный ответ сервера');
         return answer.result[0]?.classes || [];
     }
@@ -242,6 +240,13 @@
             if (copy) cxCopy(copy, 'ID скопирован');
             if (open) window.open(`https://crm2.skyeng.ru/persons/${encodeURIComponent(open)}`, '_blank', 'noopener');
             if (group) window.cxOpenGroup?.(group);
+        });
+        $('teacher-id').addEventListener('cx-cleared', () => {
+            guard.cancel();
+            lessons = null;
+            loadedAt = 0;
+            loadedTeacher = '';
+            message(START);
         });
         today();
         message(START);

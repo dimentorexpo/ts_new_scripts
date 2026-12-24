@@ -515,8 +515,7 @@
                 body: JSON.stringify({ studentId: Number(id) })
             });
             if (run !== compCheckRun) return;
-            let json;
-            try { json = JSON.parse(text); } catch { throw new Error('Ответ не JSON — возможно, нет входа в billing-marketing'); }
+            const json = cxParse(text, 'billing-marketing.skyeng.ru');
             const d = json?.data;
             if (!d) throw new Error(json?.message || 'Пустой ответ сервера');
 

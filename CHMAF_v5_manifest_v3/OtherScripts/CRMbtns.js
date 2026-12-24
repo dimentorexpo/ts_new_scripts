@@ -15,7 +15,9 @@
 	let tasksData = null;     // массив задач или null, пока не загружено
 	let tasksErrorAt = 0;     // когда была ошибка загрузки (кэш ошибки на 60с)
 	let loadingFor = null;    // ID пользователя, для которого идёт запрос
-	let mismatchWarned = false;
+	let tasksLoadedAt = 0;
+	let strangeRows = '';     // строки без задачи, из-за которых уже перезапрашивали список
+	const RELOAD_MS = 30000;  // не чаще
 
 	async function loadTasks(userId) {
 		loadingFor = userId;
@@ -30,18 +32,23 @@
 			const json = await response.json();
 			if (loadingFor !== userId) return; // пока ждали ответ, открыли другого пользователя
 
-			tasksData = Array.isArray(json?.data) ? json.data : [];
+			if (!Array.isArray(json?.data)) throw new Error(json?.error?.message || 'сервер не прислал список задач');
+			tasksData = json.data;
+			tasksLoadedAt = Date.now();
 			tasksUserId = userId;
 			tasksErrorAt = 0;
-			mismatchWarned = false;
 		} catch (error) {
 			console.error('[ChMAF:CRM] Не удалось загрузить задачи:', error);
 			if (loadingFor === userId) {
 				// Пустой список, чтобы не долбить сервер каждую секунду;
 				// через 60с попробуем снова (раньше кэш ошибки жил вечно).
-				tasksData = [];
-				tasksUserId = userId;
-				tasksErrorAt = Date.now();
+				// Если список этого пользователя уже был — остаёмся с ним.
+				tasksLoadedAt = Date.now();
+				if (tasksUserId !== userId) {
+					tasksData = [];
+					tasksUserId = userId;
+					tasksErrorAt = Date.now();
+				}
 			}
 		} finally {
 			if (loadingFor === userId) loadingFor = null;
@@ -71,73 +78,66 @@
 	})();
 
 	function createTaskButton(userId, task) {
-		const btn = document.createElement('span');
+		const btn = document.createElement('a');
 		btn.className = 'crm-task-btn';
 		btn.dataset.taskId = String(task.id);
+		btn.href = taskUrl(userId, task.id);
 		btn.title = 'Открыть задачу для просмотра (Ctrl/колесо мыши — в новой вкладке)';
 		btn.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + crmEmoji('👁️') + '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6"/></svg>';
-		btn.setAttribute('role', 'link');
-		btn.setAttribute('tabindex', '0');
-		btn.style.cursor = 'pointer';
-
-		const open = (newTab) => {
-			const url = taskUrl(userId, task.id);
-			if (newTab) window.open(url, '_blank', 'noopener');
-			else window.location.assign(url);
-		};
-
-		btn.addEventListener('click', (e) => open(e.ctrlKey || e.metaKey));
-		btn.addEventListener('auxclick', (e) => { if (e.button === 1) open(true); });
-		btn.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') open(e.ctrlKey || e.metaKey);
-		});
+		btn.style.textDecoration = 'none';
+		btn.addEventListener('click', (e) => e.stopPropagation()); // строка на клик по кнопке не реагирует
 		return btn;
 	}
 
+	/** Задача, номер которой стоит в строке. Номер ищем целиком: «1000001» внутри «91000001» — не он. */
+	function taskByText(text) {
+		let found = null, at = Infinity;
+		for (const task of tasksData) {
+			const id = String(task.id);
+			if (id.length < MIN_ID_LENGTH_FOR_TEXT_MATCH) continue;
+			const index = text.search(new RegExp(`(?<!\\d)${id}(?!\\d)`));
+			if (index >= 0 && index < at) { found = task; at = index; }
+		}
+		return found;
+	}
+
+	const groupOf = (task) => String(task?.operatorGroup?.title || '').trim().toLowerCase();
+
 	/**
-	 * Сопоставляет задачи со строками.
-	 * 1) Если ID задачи виден в тексте строки — точное совпадение.
-	 * 2) Иначе по порядку, НО только если число строк совпадает с числом задач.
-	 * Раньше сопоставление шло только по порядку: при фильтре, пагинации
-	 * или другой сортировке кнопка открывала ЧУЖУЮ задачу. Лучше без кнопки, чем не та задача.
+	 * Сопоставляет задачи со строками и заново сверяет уже стоящие кнопки:
+	 * при сортировке и фильтре CRM меняет текст в строке, а кнопка остаётся от прежней задачи.
+	 * 1) Номер задачи виден в строке — точное совпадение.
+	 * 2) Номера нет — по порядку, но только если строк столько же, сколько задач,
+	 *    и в каждой строке та же группа, что у задачи на этом месте.
+	 * Иначе кнопки нет: это лучше, чем открыть чужую задачу.
 	 */
 	function decorate(userId) {
-		const groupGrids = Array.from(document.getElementsByTagName('crm-grid')).filter(isGroupGrid);
-		if (!groupGrids.length || !tasksData.length) return;
+		const grids = Array.from(document.getElementsByTagName('crm-grid')).filter(isGroupGrid);
+		if (!grids.length) return;
 
-		const used = new Set(
-			groupGrids
-				.map(g => g.querySelector('.crm-task-btn')?.dataset.taskId)
-				.filter(Boolean)
-		);
-		const orderMatchAllowed = groupGrids.length === tasksData.length;
-
-		groupGrids.forEach((grid, index) => {
-			if (grid.querySelector('.crm-task-btn')) return;
-
-			const text = grid.textContent;
-			let task = tasksData.find(t =>
-				!used.has(String(t.id)) &&
-				String(t.id).length >= MIN_ID_LENGTH_FOR_TEXT_MATCH &&
-				text.includes(String(t.id))
-			);
-
-			if (!task && orderMatchAllowed && !used.has(String(tasksData[index]?.id))) {
-				task = tasksData[index];
-			}
-
-			if (!task) {
-				if (!mismatchWarned) {
-					mismatchWarned = true;
-					console.warn(`[ChMAF:CRM] Строк «Группа»: ${groupGrids.length}, задач: ${tasksData.length}. ` +
-						'Для строк без ID задачи в тексте кнопка не добавлена, чтобы не открыть чужую задачу.');
-				}
-				return;
-			}
-
-			used.add(String(task.id));
-			grid.append(createTaskButton(userId, task));
+		const texts = grids.map((grid) => grid.textContent);
+		const byText = texts.map(taskByText);
+		const inOrder = grids.length === tasksData.length && texts.every((text, i) => {
+			const group = groupOf(tasksData[i]);
+			return group && text.toLowerCase().includes(group) && (!byText[i] || byText[i] === tasksData[i]);
 		});
+
+		const strange = [];
+		grids.forEach((grid, i) => {
+			const task = byText[i] || (inOrder ? tasksData[i] : null);
+			const btn = grid.querySelector('.crm-task-btn');
+			if (!task) strange.push(texts[i]);
+			if (btn && btn.dataset.taskId === String(task?.id) && btn.href === taskUrl(userId, task.id)) return;
+			btn?.remove();
+			if (task) grid.append(createTaskButton(userId, task));
+		});
+
+		// Незнакомая строка — возможно, задачу создали после загрузки списка
+		const key = strange.join('\n');
+		if (key && key !== strangeRows && loadingFor !== userId && !document.hidden && Date.now() - tasksLoadedAt > RELOAD_MS) {
+			strangeRows = key;
+			loadTasks(userId);
+		}
 	}
 
 	function tick() {
@@ -157,6 +157,7 @@
 			if (loadingFor !== userId) {
 				tasksData = null;
 				tasksUserId = null;
+				strangeRows = '';
 				loadTasks(userId);
 			}
 			return;
@@ -184,6 +185,7 @@
 	window.__skyUserBlockerInitialized = true;
 
 	const ERROR_RETRY_MS = 30000;
+	const STATUS_FRESH_MS = 5 * 60 * 1000; // статус могли изменить — проверяем заново
 	const STATUS_CACHE_MAX = 200;
 
 	// sid → { status, at, isError }. Angular перерисовывает карточку и стирает
@@ -261,25 +263,30 @@
 		statusCache.set(sid, { ...entry, at: Date.now() });
 	}
 
+	/** Не прочитали. Прежний статус, если был, оставляем: он полезнее слова «ошибка». */
+	function rememberFailure(sid, status, title) {
+		const before = statusCache.get(sid)?.known;
+		rememberStatus(sid, before
+			? { status: before, known: before, isError: true, title: `Обновить статус не удалось: ${title}` }
+			: { status, isError: true, title });
+	}
+
 	function finishRequest(sid, response) {
 		isLoading = false;
 
 		if (!response || response.success !== true) {
 			const reason = response?.error || 'нет ответа от расширения';
 			console.error('[UserBlock] Ошибка:', reason);
-			rememberStatus(sid, { status: 'ошибка', isError: true, title: `${reason}. Повтор через 30 с.` });
+			rememberFailure(sid, 'ошибка', `${reason}. Повтор через 30 с.`);
 		} else {
 			const html = response.fetchAnswer || response.fetchansver || '';
 			const status = parseStatus(html);
 
 			if (status) {
-				rememberStatus(sid, { status, isError: false });
+				rememberStatus(sid, { status, known: status, isError: false });
 			} else {
 				console.warn('[UserBlock] Статус не спарсился для', sid);
-				rememberStatus(sid, {
-					status: 'статус не найден', isError: true,
-					title: 'Страница id.skyeng.ru не содержит статуса — возможно, нужно войти в админку.'
-				});
+				rememberFailure(sid, 'статус не найден', 'Страница id.skyeng.ru не содержит статуса — возможно, нужно войти в админку.');
 			}
 		}
 
@@ -302,17 +309,17 @@
 
 		const badge = document.getElementById('isUserBlocked');
 		const cached = statusCache.get(sid);
-		const errorExpired = cached?.isError && Date.now() - cached.at > ERROR_RETRY_MS;
+		const stale = cached && !document.hidden && Date.now() - cached.at > (cached.isError ? ERROR_RETRY_MS : STATUS_FRESH_MS);
 
-		if (cached && !errorExpired) {
+		if (cached) {
 			// Бейдж стёрт перерисовкой или остался от прошлого пользователя — рисуем из кэша
 			if (!badge || badge.dataset.pid !== sid) renderBadge(cached.status, sid, cached.title);
-			return;
+			if (!stale) return; // устаревший показываем, пока не придёт новый
 		}
 
 		if (isLoading) return;
 
-		renderBadge('Загрузка…', sid);
+		if (!cached) renderBadge('Загрузка…', sid);
 		isLoading = true;
 
 		// Заголовки вроде sec-ch-ua / sec-fetch-* браузер выставляет сам и

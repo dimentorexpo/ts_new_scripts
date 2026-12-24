@@ -3600,6 +3600,9 @@
         });
       } else if (reason === "transfer-in" || reason === "transfer-out") {
         add("не считается, перевод", { label: "AFRT", title: "Чат переведён между группами до первого ответа" });
+      } else if (reason === "off-hours") {
+        const { from, to } = chmafWorkTime();
+        add("не считается, вне раб. времени", { label: "AFRT", title: `Рабочее время: ${from}–${to} МСК` });
       }
     }
 

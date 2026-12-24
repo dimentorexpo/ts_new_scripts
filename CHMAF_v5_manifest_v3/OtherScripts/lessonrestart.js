@@ -5,13 +5,16 @@
 
 const CLW_BTN_ID = 'clwbtn';
 const CLW_CONFIRM_MS = 3000;
+const CLW_ARM_MS = 700;        // второй клик раньше — это двойной клик, а не подтверждение
+const CLW_TIMEOUT_MS = 15000;
 
 const CLW_TEXT = {
     idle: 'Classwork — перезапустить урок',
     confirm: 'Точно? Нажми ещё раз',
     loading: 'Отправляю…',
     done: 'Готово! Перезагружаю…',
-    noRoom: 'Не найден ID комнаты'
+    noRoom: 'Не найден ID комнаты',
+    noAnswer: 'Ответа нет, проверьте статус урока'
 };
 
 const CLW_ICONS = {
@@ -79,11 +82,8 @@ function injectClwStyles() {
 
 /** subject и id комнаты из адреса урока. */
 function getLessonRoomParams() {
-    const urlParts = document.URL.split('/');
-    const subject = urlParts[4] || '';
-    const roomId = (urlParts[6] || '').split(/[?#]/)[0];
-    if (!/^[a-z0-9-]+$/i.test(subject) || !roomId) return null;
-    return { subject, roomId };
+    const match = location.pathname.match(/^\/kids\/([a-z0-9-]+)\/room\/([^/]+)/i);
+    return match && { subject: match[1], roomId: match[2] };
 }
 
 async function dosetclasswork(subject, roomId) {
@@ -92,9 +92,12 @@ async function dosetclasswork(subject, roomId) {
         body: JSON.stringify({ status: 'classwork' }),
         method: 'PATCH',
         mode: 'cors',
-        credentials: 'include'
+        credentials: 'include',
+        signal: AbortSignal.timeout(CLW_TIMEOUT_MS)
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (response.status === 401 || response.status === 403) throw new Error('Нет доступа, войдите в аккаунт с правами');
+    if (response.status === 404) throw new Error('Комната не найдена');
+    if (!response.ok) throw new Error(`Ошибка сервера (HTTP ${response.status})`);
 }
 
 function setClwState(btn, state, text, hint) {
@@ -111,6 +114,7 @@ function createClassworkButton() {
 
     const IDLE_HINT = 'Видно только с ChMAF — преподавателю не озвучивать';
     let confirmTimer = 0;
+    let armedAt = 0;
 
     const resetToIdle = () => {
         clearTimeout(confirmTimer);
@@ -130,11 +134,14 @@ function createClassworkButton() {
 
         // Первый клик — подтверждение (случайное нажатие перезапускало урок)
         if (btn.dataset.state !== 'confirm') {
-            setClwState(btn, 'confirm', CLW_TEXT.confirm, 'Урок будет переведён в classwork');
+            armedAt = Date.now();
+            setClwState(btn, 'confirm', CLW_TEXT.confirm, `${params.subject}, …${params.roomId.slice(-6).replace(/[^\w-]/g, '')} — перейдёт в classwork. Esc — отмена`);
             clearTimeout(confirmTimer);
             confirmTimer = setTimeout(resetToIdle, CLW_CONFIRM_MS);
             return;
         }
+
+        if (Date.now() - armedAt < CLW_ARM_MS) return;
 
         clearTimeout(confirmTimer);
         btn.disabled = true;
@@ -147,16 +154,21 @@ function createClassworkButton() {
         } catch (error) {
             console.error('[ChMAF] Classwork: ошибка запроса', error);
             btn.disabled = false;
-            setClwState(btn, 'error', `Ошибка (${error.message})`);
-            confirmTimer = setTimeout(resetToIdle, 4000);
+            // Запрос мог дойти, поэтому «не получилось» не пишем
+            const lost = error.name === 'TimeoutError';
+            setClwState(btn, 'error', lost ? CLW_TEXT.noAnswer : error.name === 'TypeError' ? 'Нет связи с сервером' : error.message);
+            confirmTimer = setTimeout(resetToIdle, lost ? 8000 : 5000);
         }
     });
 
+    btn.addEventListener('chmaf-cancel', () => { if (btn.dataset.state === 'confirm') resetToIdle(); });
     return btn;
 }
 
 function setupClassworkButton() {
-    if (document.getElementById(CLW_BTN_ID)) return;
+    const existing = document.getElementById(CLW_BTN_ID);
+    if (!getLessonRoomParams()) { existing?.remove(); return; } // вышли из урока без перезагрузки
+    if (existing) return;
 
     // Признак страницы урока: кнопка в шапке или блок «Вложения».
     // Сама кнопка теперь плавающая и крепится к body.
@@ -171,12 +183,15 @@ function setupClassworkButton() {
 let clwSetupTimer = 0;
 
 const clwObserver = new MutationObserver(() => {
-    if (clwSetupTimer || document.getElementById(CLW_BTN_ID)) return;
+    if (clwSetupTimer) return;
     clwSetupTimer = setTimeout(() => {
         clwSetupTimer = 0;
         setupClassworkButton();
     }, 300);
 });
 
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') document.getElementById(CLW_BTN_ID)?.dispatchEvent(new Event('chmaf-cancel'));
+});
 clwObserver.observe(document.body, { childList: true, subtree: true });
 setupClassworkButton();

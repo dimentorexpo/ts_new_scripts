@@ -7,7 +7,8 @@ const DATSY_URL = 'https://datsy.ru/';
 const DATSY_AUTH_URL = 'https://datsy.ru/api/auth/check.php';
 
 // getFetchRequest — прокси с cookies оператора, поэтому пускаем
-// только рабочие домены расширения (те же, что в host_permissions).
+// только рабочие домены расширения. Яндекс Форм здесь нет намеренно:
+// компенсации отправляет bg-yaforms.js своими запросами.
 const FETCH_ALLOWED_HOSTS = [
     'skyeng.ru',
     'skyeng.tech',
@@ -17,8 +18,6 @@ const FETCH_ALLOWED_HOSTS = [
     'script.google.com',
     'script.googleusercontent.com',
     'api.ipgeolocation.io',
-    'forms.yandex.ru',
-    'yandex.ru',
     'docs.google.com'
 ];
 
@@ -30,6 +29,39 @@ function isAllowedFetchUrl(rawUrl) {
     return FETCH_ALLOWED_HOSTS.some(
         allowed => host === allowed || host.endsWith('.' + allowed)
     );
+}
+
+const IMAGE_TIMEOUT_MS = 20000;
+
+const HTTP_REASONS = {
+    400: 'неверный запрос',
+    401: 'нужно войти',
+    403: 'нет доступа',
+    404: 'не найдено',
+    429: 'слишком много запросов, подождите',
+    500: 'ошибка на сервере',
+    502: 'сервер временно недоступен',
+    503: 'сервер временно недоступен',
+    504: 'сервер не успел ответить'
+};
+
+// «HTTP <код>» в начале не меняем: по нему модули узнают, что нужен вход.
+// Ответ сервера текстом или JSON показываем, страницу с HTML заменяем причиной.
+function httpErrorText(status, body = '') {
+    const text = body.trim();
+    const detail = text && !text.startsWith('<')
+        ? text.slice(0, 120)
+        : HTTP_REASONS[status];
+    return `HTTP ${status}${detail ? `: ${detail}` : ''}`;
+}
+
+function fetchErrorText(error, timeoutMs) {
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+        return `Таймаут запроса (${timeoutMs / 1000} сек)`;
+    }
+    return error.message === 'Failed to fetch'
+        ? 'Нет связи с сервером'
+        : error.message;
 }
 
 chrome.runtime.onInstalled.addListener(details => {
@@ -110,8 +142,8 @@ chrome.runtime.onMessage.addListener(
             }
             (async () => {
                 try {
-                    const resp = await fetch(url.href, { credentials: 'include' });
-                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                    const resp = await fetch(url.href, { credentials: 'include', signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS) });
+                    if (!resp.ok) throw new Error(httpErrorText(resp.status));
                     const type = resp.headers.get('content-type') || 'image/png';
                     if (!/^image\//.test(type)) throw new Error('не картинка');
                     const bytes = new Uint8Array(await resp.arrayBuffer());
@@ -120,7 +152,7 @@ chrome.runtime.onMessage.addListener(
                     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
                     sendResponse({ success: true, dataUrl: `data:${type};base64,${btoa(bin)}` });
                 } catch (error) {
-                    sendResponse({ success: false, error: error.message });
+                    sendResponse({ success: false, error: fetchErrorText(error, IMAGE_TIMEOUT_MS) });
                 }
             })();
             return true;
@@ -174,10 +206,7 @@ chrome.runtime.onMessage.addListener(
                     const text = await response.text();
 
                     if (!response.ok) {
-                        throw new Error(
-                            `HTTP ${response.status}: ` +
-                            text.slice(0, 120)
-                        );
+                        throw new Error(httpErrorText(response.status, text));
                     }
 
                     sendResponse({
@@ -187,9 +216,7 @@ chrome.runtime.onMessage.addListener(
                 } catch (error) {
                     sendResponse({
                         success: false,
-                        error: error.name === 'AbortError'
-                            ? `Таймаут запроса (${timeoutMs / 1000} сек)`
-                            : error.message
+                        error: fetchErrorText(error, timeoutMs)
                     });
                 } finally {
                     clearTimeout(timeoutId);
@@ -207,12 +234,3 @@ chrome.runtime.onMessage.addListener(
         return false;
     }
 );
-
-chrome.runtime.onConnect.addListener(port => {
-    port.onDisconnect.addListener(() => {
-        console.log(
-            '[bg] content script disconnected:',
-            port.name
-        );
-    });
-});

@@ -1,12 +1,9 @@
 // ============================================================
 // Глушит звук начала урока (lesson-start.mp3), остальные звуки не трогает.
 //
-// ВАЖНО: перехват play() срабатывает, только если скрипт подключён
-// в манифесте с "world": "MAIN". В обычном (изолированном) мире
-// контент-скрипта подмена HTMLMediaElement.prototype.play не видна
-// коду страницы — тогда работают только пункты 2 и 3 (элементы в DOM),
-// а звук, созданный через new Audio() без вставки в DOM, проскочит.
-// Скрипт не использует chrome.*, поэтому перенос в MAIN безопасен.
+// Подключён в манифесте с "world": "MAIN": иначе подмена play()
+// не видна коду страницы. chrome.* здесь не используется.
+// Звук через Web Audio (decodeAudioData) модуль не ловит.
 // ============================================================
 (() => {
     if (window.__chmafMuteLessonSound) return;
@@ -14,68 +11,45 @@
 
     const TARGET_SOUND = 'lesson-start.mp3';
 
-    const isTargetAudio = (src) => typeof src === 'string' && src.includes(TARGET_SOUND);
-
-    /** Источник медиа: currentSrc / src / первый <source> (раньше <source> не учитывался). */
-    function mediaSrc(el) {
-        return el.currentSrc || el.src || el.querySelector?.('source[src]')?.src || '';
-    }
-
     /**
-     * Останавливаем, но НЕ ставим muted = true навсегда: раньше, если сайт
-     * переиспользовал один <audio> для разных звуков, после lesson-start
-     * он оставался заглушённым и пропадали все остальные уведомления.
+     * Прозвучит ли сейчас звук урока. Смотрим на src, а не на currentSrc: сайт может играть
+     * разные звуки одним проигрывателем, и currentSrc до загрузки хранит прошлый звук.
      */
-    function silence(el) {
-        try {
-            el.pause();
-            el.currentTime = 0;
-        } catch (e) { /* элемент мог быть уже удалён */ }
+    function isLessonSound(el) {
+        if (!(el instanceof HTMLMediaElement) || el.srcObject) return false;
+        const src = el.hasAttribute('src') ? el.src : el.currentSrc || el.querySelector('source[src]')?.src || '';
+        return src.includes(TARGET_SOUND);
     }
 
-    // 1. Перехват .play() (действует при "world": "MAIN")
+    /** Для сайта звук прозвучал: он может ждать ended, чтобы продолжить. */
+    function reportEnded(el) {
+        if (!el.loop) setTimeout(() => el.dispatchEvent(new Event('ended')));
+    }
+
+    // 1. Запуск из кода страницы
     const originalPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (...args) {
-        if (isTargetAudio(mediaSrc(this))) {
-            // Успешный промис, чтобы не ломать логику сайта, который ждёт play()
-            return Promise.resolve();
-        }
-        return originalPlay.apply(this, args);
+        if (!isLessonSound(this)) return originalPlay.apply(this, args);
+        this.pause(); // этим проигрывателем мог играть прошлый звук
+        reportEnded(this);
+        return Promise.resolve();
     };
 
-    // 2. Событие play ловим на фазе погружения: работает в любом мире
-    // и для элементов с autoplay, которые стартуют без вызова play()
-    document.addEventListener('play', (event) => {
+    // 2. Проигрыватель на странице с autoplay: play() для него никто не вызывает.
+    // Автозапуск снимаем, как только стал известен файл, — до первого звука
+    document.addEventListener('loadedmetadata', (event) => {
         const el = event.target;
-        if (el instanceof HTMLMediaElement && isTargetAudio(mediaSrc(el))) silence(el);
+        if (!isLessonSound(el) || !el.autoplay) return;
+        el.autoplay = false;
+        reportEnded(el);
     }, true);
 
-    // 3. Новые <audio>/<video> в DOM: снимаем autoplay до старта.
-    // Раньше проверялись только сами добавленные узлы, а плеер внутри
-    // добавленного контейнера пропускался.
-    function handleMedia(el) {
-        if (!isTargetAudio(mediaSrc(el))) return;
-        el.autoplay = false;
-        el.removeAttribute('autoplay');
-        if (!el.paused) silence(el);
-    }
-
-    const soundObserver = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-            for (const node of mutation.addedNodes) {
-                if (node.nodeType !== Node.ELEMENT_NODE) continue;
-
-                if (node instanceof HTMLMediaElement) {
-                    handleMedia(node);
-                } else if (node.firstElementChild) {
-                    for (const el of node.querySelectorAll('audio, video')) handleMedia(el);
-                }
-            }
-        }
-    });
-
-    soundObserver.observe(document.documentElement, {
-        childList: true,
-        subtree: true
-    });
+    // 3. Запуск кнопкой самого проигрывателя или автозапуск, который не успели снять
+    document.addEventListener('play', (event) => {
+        const el = event.target;
+        if (!isLessonSound(el)) return;
+        el.pause();
+        el.currentTime = 0;
+        reportEnded(el);
+    }, true);
 })();

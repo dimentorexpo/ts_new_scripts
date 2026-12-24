@@ -14,10 +14,10 @@
                 <button type="button" class="cx-b" id="vimbot-from-chat" title="Взять ID из открытого чата">Из чата</button>
             </div>
             <div class="cx-c" id="chattype" hidden></div>
-            <textarea class="cx-ta" id="textToVimbotSend" style="min-height:110px" placeholder="Текст сообщения"></textarea>
+            <textarea class="cx-ta" id="textToVimbotSend" style="min-height:110px" placeholder="Текст сообщения" title="Ctrl + Enter — отправить"></textarea>
             <div class="cx-r nw">
                 <span class="cx-m cx-sm cx-g" id="vimbot-len"></span>
-                <button type="button" class="cx-b" id="GetTexttmplt" title="Взять текст из поля ответа">${cxIcon('copy')}Из ответа</button>
+                <button type="button" class="cx-b" id="GetTexttmplt" title="Взять текст из поля ответа. Если здесь уже что-то написано, добавится в конец">${cxIcon('copy')}Из ответа</button>
                 <button type="button" class="cx-b p" id="sendToVimbotFromCRM">${cxIcon('send')}<span>Отправить</span></button>
             </div>
         </div>`);
@@ -31,6 +31,17 @@
     const guard = cxGuard();
     let timer = 0;
     let target = null; // { id, ready: Promise<{ chat: true|false|null, person }> } — всегда про ID, который в поле
+    const drafts = new Map(); // ID получателя → недописанный текст: чужому он уйти не должен
+    let owner = '';           // кому пишем текст, который сейчас в поле
+
+    /** Получателя сменило само окно (другой чат): прошлый текст откладываем, показываем текст нового. */
+    function switchTo(id) {
+        if (id === owner) return;
+        if (owner) drafts.set(owner, text.value);
+        if (owner || drafts.get(id)) text.value = drafts.get(id) || ''; // текст, написанный до выбора получателя, остаётся
+        owner = id;
+        count();
+    }
 
     async function request(path, requestOptions) {
         return (await chmafBgOk({ action: 'getFetchRequest', fetchURL: `${API}${path}`, requestOptions: { credentials: 'include', ...requestOptions } })).fetchansver;
@@ -40,7 +51,8 @@
     async function hasSupportChat(id) {
         try {
             const { data } = JSON.parse(await request(`/users/${id}/channels`, { method: 'GET' }));
-            return Boolean(data?.some?.((item) => item.label === 'Support chat'));
+            if (!Array.isArray(data)) throw new Error('непонятный ответ сервера');
+            return data.some((item) => item?.label === 'Support chat');
         } catch (error) {
             console.warn('[Vimbot] Чат не проверен:', error);
             return null;
@@ -74,7 +86,9 @@
 
     async function send() {
         const id = input.value.trim();
-        const body = text.value.trim();
+        const written = text.value;
+        const body = written.trim();
+        const client = cxChatUser(); // заметка — только в чат этого же клиента
         if (id.length < 4) return notify('Введите ID получателя', 'warning');
         if (!body) return notify('Введите текст сообщения', 'warning');
 
@@ -85,7 +99,10 @@
         try {
             if (target?.id !== id) check(id);
             const { chat, person } = await target.ready;
-            if (input.value.trim() !== id) return; // пока проверяли, ID поменяли
+            if (input.value.trim() !== id) { // пока проверяли, ID поменяли
+                notify('Не отправлено: получатель изменился. Проверьте ID и нажмите «Отправить» ещё раз', 'warning');
+                return;
+            }
             if (!chat && !(await chmafDialog.confirm({
                 title: chat === false ? 'Чата поддержки нет' : 'Не удалось проверить чат',
                 message: `Всё равно отправить: ${person?.name || `ID ${id}`}?`,
@@ -99,11 +116,16 @@
                 body: JSON.stringify({ chatType: 'customer_support', recipientId: Number(id), text: body, attachments: [] })
             });
             notify(`Отправлено: ${person?.name || `ID ${id}`}`, 'success');
-            text.value = '';
+            // Дописанное за время отправки не стираем
+            if (drafts.get(id) === written) drafts.delete(id);
+            if (input.value.trim() === id && text.value === written) text.value = '';
             count();
+            if (client.chatId && client.id === id && typeof sendCommentQuiet === 'function') {
+                sendCommentQuiet(`Отправлено сообщение в Vimbox, ID ${id}`, client.chatId);
+            }
         } catch (error) {
             console.error('[Vimbot] Не отправлено:', error);
-            notify(error.isTimeout ? 'Ответа нет: проверьте чат, прежде чем отправлять ещё раз' : `Не отправлено: ${error.message}`, 'error');
+            notify(error.isTimeout || /таймаут/i.test(error.message) ? 'Ответа нет, сообщение могло дойти. Проверьте чат, прежде чем отправлять ещё раз' : `Не отправлено: ${error.message}`, 'error');
         } finally {
             button.disabled = false;
             label.textContent = 'Отправить';
@@ -114,7 +136,7 @@
 
     function open(id) {
         win.style.display = 'block';
-        if (id) { input.value = id; check(id); } else input.focus();
+        if (id) { input.value = id; switchTo(id); check(id); } else input.focus();
     }
 
     input.addEventListener('input', () => {
@@ -123,14 +145,27 @@
         guard.cancel();
         target = null;
         draw(null);
-        if (input.value.length > 3) timer = setTimeout(() => check(input.value), 600);
+        if (input.value.length > 3) {
+            timer = setTimeout(() => {
+                // ID ввели руками — значит, текст предназначен этому человеку
+                owner = input.value;
+                if (!text.value && drafts.get(owner)) { text.value = drafts.get(owner); count(); }
+                check(owner);
+            }, 600);
+        }
     });
+    input.addEventListener('cx-cleared', () => { switchTo(''); check(''); });
     text.addEventListener('input', count);
+    text.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+        event.preventDefault();
+        if (!$('sendToVimbotFromCRM').disabled) send();
+    });
     $('sendToVimbotFromCRM').addEventListener('click', send);
     $('GetTexttmplt').addEventListener('click', () => {
         const from = $('inp')?.value;
         if (!from) return notify('Поле ответа пустое', 'info');
-        text.value = from;
+        if (!text.value.includes(from)) text.value = text.value.trim() ? `${text.value.trimEnd()}\n${from}` : from;
         count();
     });
     $('vimbot-from-chat').addEventListener('click', () => {
@@ -138,12 +173,16 @@
         if (id) open(id); else notify('В открытом чате нет ID клиента', 'warning');
     });
     $('clearVimbotMenu').addEventListener('click', () => {
+        drafts.delete(owner);
+        owner = '';
         input.value = text.value = '';
         check('');
         count();
     });
     $('openVimbotWindows')?.addEventListener('click', () => {
-        if (cxToggle('AF_Vimbot') && cxAutofill(input, cxChatUser().id)) check(input.value);
+        if (!cxToggle('AF_Vimbot') || !cxAutofill(input, cxChatUser().id)) return;
+        switchTo(input.value);
+        check(input.value);
     });
     $('openVimbotWindowsUserinfo')?.addEventListener('click', () => open($('idstudent')?.value.trim()));
 })();
