@@ -1262,10 +1262,13 @@ const TS_STATS = (() => {
       const t = timeOf(item);
       from = Math.min(from, t); to = Math.max(to, t);
     }
-    const people = [...users].map(([id, sessions]) => {
+    const everyone = [...users].map(([id, sessions]) => {
       const own = [...sessions].flatMap(session => bySession.get(session) || []);
       return { id, role: roleOf(id), cells: Object.fromEntries(OVERVIEW.map(col => [col.field, own.length ? cellOf(own, col, from, to) : null])) };
-    }).filter(person => OVERVIEW.some(({ field }) => person.cells[field]))
+    });
+    const measured = (person) => OVERVIEW.some(({ field }) => person.cells[field]);
+    const missing = everyone.filter(person => !measured(person)).map(person => person.id);
+    const people = everyone.filter(measured)
       .sort((a, b) => 'teacher student'.indexOf(a.role || 'zz') - 'teacher student'.indexOf(b.role || 'zz'));
     const letters = {};
     for (const person of people) letters[person.role] = (letters[person.role] || 0) + 1;
@@ -1274,7 +1277,7 @@ const TS_STATS = (() => {
       seen[person.role] = (seen[person.role] || 0) + 1;
       person.letter = ROLE_LETTER[person.role] + (letters[person.role] > 1 ? seen[person.role] : ''); // У1, У2… в группе
     }
-    return people.length ? { people, from, to, ...conclusion(people) } : null;
+    return people.length ? { people, from, to, ...conclusion(people, missing) } : null;
   }
 
   // Роли приходят из CRM с задержкой: узнали — сводку пересобираем
@@ -1284,7 +1287,7 @@ const TS_STATS = (() => {
   }
 
   // Вывод словами: у кого слабая связь, в какую сторону и что из-за этого было
-  function conclusion(people) {
+  function conclusion(people, missing = []) {
     const notes = people.flatMap(person => {
       const { id, role, cells } = person;
       const who = `У ${ROLE_OF[role]}${people.filter(p => p.role === role).length > 1 ? ` ${id}` : ''}`;
@@ -1300,6 +1303,11 @@ const TS_STATS = (() => {
       person.note = short.length ? short.join('; ').replace(/^./, ch => ch.toUpperCase()) : 'Связь в норме';
       return facts.length ? [{ tone: person.tone, text: `${who} ${facts.map(([, text]) => text).join('; ')}.` }] : [];
     });
+    // Замеров нет — о связи этого человека ничего не известно, «в норме» про него не говорим
+    if (missing.length) {
+      if (!notes.length) notes.push({ tone: 'good', text: 'У тех, по кому есть замеры, задержка и потери в норме.' });
+      notes.push({ tone: 'warn', text: `Нет замеров связи по ${missing.join(', ')}: о сети этого участника судить нельзя.`.replace('этого участника', missing.length > 1 ? 'этих участников' : 'этого участника') });
+    }
     if (!notes.length) return { tone: 'good', notes: [{ tone: 'good', text: 'Задержка и потери у всех в норме: сеть до сервера на качество не влияла.' }] };
     return { tone: notes.some(note => note.tone === 'bad') ? 'bad' : 'warn', notes };
   }

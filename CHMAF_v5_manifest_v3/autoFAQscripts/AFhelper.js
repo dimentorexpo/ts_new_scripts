@@ -359,6 +359,7 @@ function afInsertLink() {
     if (!replaceSelectedText(textArea, toAnchor)) {
         afInsertAtCursor(textArea, toAnchor(url));
     }
+    afKeepDraft();
 
     afLinkInput.value = '';
     afSetHyperPanel(false);

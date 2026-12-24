@@ -371,7 +371,7 @@ async function sendComment(txt, activeConvId) {
         throw toastedError('Нет ответа от AutoFAQ. Проверьте, появилась ли заметка в чате, прежде чем отправлять ещё раз', error);
     }
     if (!response.ok) throw toastedError(`Заметка не отправлена (HTTP ${response.status})`);
-    resetFlags();
+    // Отметку шаблона не сбрасываем: в поле может ждать отправки ответ клиенту. Поле чистит afAnswerSent()
     return response;
 }
 

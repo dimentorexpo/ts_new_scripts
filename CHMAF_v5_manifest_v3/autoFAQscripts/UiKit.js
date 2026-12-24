@@ -158,7 +158,7 @@ function cxParse(raw, site) {
 /** Бросает причину, если сервер ответил отказом: { error } или { errors: [] }. Без неё отказ похож на пустой список. */
 function cxRefusal(answer) {
     const refused = answer?.error || answer?.errors;
-    if (!refused || (Array.isArray(refused) && !refused.length)) return;
+    if (!refused || (typeof refused === 'object' && !Object.keys(refused).length)) return;
     const first = Array.isArray(refused) ? refused[0] : refused;
     throw new Error(first?.message || (typeof first === 'string' ? first : 'сервер отказал'));
 }

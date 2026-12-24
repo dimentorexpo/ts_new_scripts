@@ -803,9 +803,9 @@ function describeSubmitError(result) {
     if (result.error === 'no-conversation') return 'Не выбран чат. Откройте чат и нажмите «Обновить» в шапке формы';
     if (result.status === 401 || result.status === 403) return `Сессия устарела (${result.status}). Обновите страницу (F5), поля сохранятся`;
     if (result.status === 429) return 'Слишком много запросов (429). Подождите немного и повторите, поля сохранены';
-    if (result.status >= 500) return `AutoFAQ недоступен (${result.status}). Повторите позже, поля сохранены`;
+    if (result.status >= 500) return `AutoFAQ ответил ошибкой (${result.status}). Задача могла создаться: проверьте в чате, прежде чем повторять, чтобы не было дубля. Поля сохранены`;
     if (result.status) return `Сервер отклонил форму (${result.status})${result.serverError ? ': ' + result.serverError : ''}`+'. Поля сохранены, исправьте и повторите';
-    return 'Нет связи с AutoFAQ. Поля сохранены, попробуйте ещё раз';
+    return 'Связь с AutoFAQ прервалась. Задача могла создаться: проверьте в чате, прежде чем повторять, чтобы не было дубля. Поля сохранены';
 }
 
 // === НАБЛЮДАТЕЛЬ: полностью скрываем нативное окно "Создать задачу" внутри iframe ===

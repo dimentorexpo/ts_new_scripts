@@ -1168,15 +1168,18 @@ async function fetchAndDisplayLessons(type) {
     out.innerHTML = '<div style="padding:20px; color:#94a3b8;">Загрузка...</div>';
     try {
         const response = await sendMessageAsync({ action: 'getFetchRequest', fetchURL: LESSONS_CONFIG.apiUrls[type](userId), requestOptions: { method: 'GET' } });
-        const data = JSON.parse(response.fetchansver);
+        const data = cxParse(response.fetchansver, 'crm2.skyeng.ru');
         if (seq !== lessonsSeq) return;
-        if (!data?.data?.length) {
+        // Отказ сервера — не «уроков нет»
+        cxRefusal(data);
+        if (data?.data === undefined) throw new Error('сервер ответил непонятно');
+        if (!data.data?.length) {
             out.innerHTML = `<div class="af-gl-empty-state">${type === 'future' ? 'Уроки не запланированы' : 'Уроков еще не было'}</div>`;
             return;
         }
         out.innerHTML = data.data.map(l => createFutureLessonHTML(l, type)).join('');
     } catch (e) {
-        if (seq === lessonsSeq) out.innerHTML = `<div class="af-gl-empty-state" style="color:#fca5a5;">Ошибка загрузки</div>`;
+        if (seq === lessonsSeq) out.innerHTML = `<div class="af-gl-empty-state" style="color:#fca5a5;">Уроки не загрузились: ${chmafEsc(e?.message || 'сбой связи')}</div>`;
     } finally {
         btn.disabled = false;
     }
@@ -1352,7 +1355,10 @@ async function crmstatus(userId, seq) {
             fetchURL: `https://customer-support.skyeng.ru/task/user/${userId}`,
             requestOptions: { method: 'GET' }
         });
-        const tasks = JSON.parse(res.fetchansver).data;
+        const answer = cxParse(res.fetchansver, 'crm2.skyeng.ru');
+        cxRefusal(answer);
+        if (answer?.data === undefined) throw new Error('сервер ответил непонятно');
+        const tasks = answer.data;
         if (!isCurrentLoad(seq)) return;
         let flags = { tpOut: false, tp: false, notTp: false, wait: false, processing: false, operator: '' };
 

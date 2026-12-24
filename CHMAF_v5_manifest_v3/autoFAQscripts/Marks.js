@@ -59,7 +59,9 @@ const marksDay = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).
 const marksMessage = (text, bad) => { marksData = null; marksUi.table.innerHTML = cxEmpty(text, bad ? 'bad' : ''); };
 const marksChats = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'чат' : n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? 'чата' : 'чатов'}`;
 
+let marksPeriod = '30';
 function marksSetPeriod(value) {
+    marksPeriod = value;
     cxSegSet(marksUi.period, value);
     marksUi.dates.hidden = value !== 'own';
     if (value === 'own') return;
@@ -246,10 +248,13 @@ marksUi.table.addEventListener('click', (event) => {
 
 function getbutMarksButtonPress() {
     if (!cxToggle('AF_Marks')) return;
-    if (!marksUi.from.value) marksSetPeriod('30');
+    // Вкладка пережила полночь: «30 дней» считаем от сегодня. Свои даты не трогаем
+    const before = marksUi.to.value;
+    if (marksPeriod !== 'own') marksSetPeriod(marksPeriod);
+    const newDay = marksUi.to.value !== before;
     cxAutofill(marksUi.input, cxChatUser().id);
     // Клиент сменился — старые оценки не оставляем
-    if (marksUi.input.value && marksData?.id !== marksUi.input.value) getUserMarks();
+    if (marksUi.input.value && (newDay || marksData?.id !== marksUi.input.value)) getUserMarks();
 }
 window.getbutMarksButtonPress = getbutMarksButtonPress;
 

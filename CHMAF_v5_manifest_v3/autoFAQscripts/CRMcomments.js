@@ -52,7 +52,10 @@
     /** Ответ CRM → записи. */
     function parseRecords(raw) {
         const data = cxParse(raw, 'crm2.skyeng.ru');
-        return Array.isArray(data) ? data : (data?.data || []);
+        if (Array.isArray(data)) return data;
+        cxRefusal(data); // отказ сервера — не «задач нет»
+        if (data?.data === undefined) throw new Error('сервер ответил непонятно');
+        return data.data || [];
     }
 
     function whenText(date) {

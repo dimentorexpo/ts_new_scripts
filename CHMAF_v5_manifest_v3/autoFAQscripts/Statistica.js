@@ -795,16 +795,21 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
 
                 // AFRT: правило общее с Grabber — chmafCalcAfrt() в utils.js.
                 // Перевод до первого ответа (в ТП из другой группы или из ТП в КЦ / Prem / Sales) не считаем никому.
-                const { afrt, seconds, reason } = chmafCalcAfrt(messages);
+                const { afrt, seconds, reason, operatorId: answeredBy } = chmafCalcAfrt(messages);
 
-                if (afrt === 0) {
+                const answeredIndex = operatorIds.findIndex((id) => String(id) === answeredBy);
+
+                if (afrt !== null && answeredIndex < 0) {
+                    // Первым ответил оператор не из этого списка: AFRT его, а не наш
+                } else if (afrt === 0) {
                     massivchikUntarget.add(fres.id);
                     localAFRTUntarget++;
                     if (!window.afrtUntargetDetails.has(fres.id)) {
+                        // Опоздание — того, кто ответил первым, а не того, кто закрыл
                         window.afrtUntargetDetails.set(fres.id, {
                             chatId: fres.id,
                             diffSeconds: Math.round(seconds),
-                            operator: opName
+                            operator: nameFor(answeredIndex)
                         });
                     }
                 } else if (afrt === 1) {
@@ -824,13 +829,12 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                     window.operatorAutoClosedDetails[i].totalClosed = operclschatcount;
 
                     // Вычисляем автозакрытия ТОЛЬКО для чатов этого оператора
-                    const autoClosedMsg = messages.find(msg => msg.eventTpe === 'CloseConversation' && msg.payload?.src && ["inactivity_timer", "pause"].includes(msg.payload.src));
+                    const srcReason = chmafAutoCloseSrc(messages);
 
-                    if (autoClosedMsg) {
+                    if (srcReason) {
                         aclschtscount++;
                         arrayaclosedchatscount[i] = aclschtscount;
 
-                        const srcReason = autoClosedMsg.payload.src;
                         if (srcReason === 'inactivity_timer') {
                             window.operatorAutoClosedDetails[i].inactivity.push(item.conversationId);
                         } else if (srcReason === 'pause') {
@@ -857,45 +861,12 @@ async function getopersSLA(dateFrom, dateTo, operatorIds, progressBar, { rowRefs
                     }
                 }
 
-                // 🕒 РАСЧЁТ AHT — по аналогии с %АЗ
-                // Время от последнего назначения оператора до закрытия (или выхода из группы)
-                // Все назначения этого оператора (без фильтра по group — AssignToOperator может не содержать group)
-                const assignEventsAHT = messages.filter(msg =>
-                    msg.eventTpe === 'AssignToOperator' && msg.payload?.oid === operatorIds[i]
-                );
-
-                // Был ли чат когда-либо в нашей целевой группе
-                const wasInOurGroup = fres.groupId === CONFIGSTAT.TARGET_GROUP_ID ||
-                    messages.some(msg =>
-                        msg.eventTpe === 'ChangeGroup' && msg.payload?.group === CONFIGSTAT.TARGET_GROUP_ID
-                    );
-
-                // Считаем от последнего назначения до того, что случилось раньше: чат закрыли или он ушёл в другую группу.
-                // События до назначения не берём: чат мог уходить из ТП и возвращаться несколько раз.
-                const lastAssignAHT = assignEventsAHT[assignEventsAHT.length - 1];
-                const startTimeAHT = new Date(lastAssignAHT?.ts);
-                const afterAssign = (msg) => new Date(msg.ts) > startTimeAHT;
-                const closeEventAHT = messages.find(msg => msg.eventTpe === 'CloseConversation' && afterAssign(msg));
-                const isClosedNotPauseAHT = closeEventAHT && closeEventAHT.payload?.src !== 'pause';
-                const leaveEventAHT = messages.find(msg =>
-                    msg.eventTpe === 'ChangeGroup' && afterAssign(msg) &&
-                    msg.payload?.group && msg.payload.group !== CONFIGSTAT.TARGET_GROUP_ID
-                );
-
-                if (assignEventsAHT.length > 0 && isClosedNotPauseAHT && wasInOurGroup) {
-                    const endTimeAHT = Math.min(new Date(closeEventAHT.ts), leaveEventAHT ? new Date(leaveEventAHT.ts) : Infinity);
-                    const durationSecondsAHT = (endTimeAHT - startTimeAHT) / 1000;
-
-                    if (durationSecondsAHT > 0) {
-                        totalHandleTimeSeconds += durationSecondsAHT;
-                        closedChatsCountForAHT++;
-                        ahtChatDetails.push({
-                            chatId: item.conversationId,
-                            ahtSeconds: Math.round(durationSecondsAHT),
-                            closedAt: closeEventAHT.ts,
-                            assignedAt: lastAssignAHT.ts
-                        });
-                    }
+                // 🕒 AHT — только время, когда чат был у этого оператора в техподдержке
+                const work = chmafOperatorTime(messages, operatorIds[i], fres.groupId);
+                if (work) {
+                    totalHandleTimeSeconds += work.seconds;
+                    closedChatsCountForAHT++;
+                    ahtChatDetails.push({ chatId: item.conversationId, ahtSeconds: work.seconds });
                 }
             });
 
@@ -2439,7 +2410,8 @@ const kclScans = { my: { key: '', data: null, promise: null }, line2: { key: '',
 
 function kclAnalyzeChat(item, conv, res) {
     const myId = res.myId;
-    let touched = false, closedByMe = false, isLine2 = false, snippet = '';
+    const isClosed = chmafIsClosedChat(item);
+    let touched = false, isLine2 = false, snippet = '';
 
     const participants = conv.participatingOperatorsIds || item.participatingOperatorsIds || [];
     if (myId && participants.map(String).includes(myId)) touched = true;
@@ -2447,10 +2419,6 @@ function kclAnalyzeChat(item, conv, res) {
     for (const m of (conv.messages || [])) {
         if (myId) {
             if (String(m.sender) === myId || (m.payload && (String(m.payload.sender) === myId || String(m.payload.oid) === myId))) touched = true;
-            // Последнее событие закрытия решает, кто закрыл чат
-            if (m.eventTpe === 'CloseConversation' || String(m.payload?.status).includes('Closed')) {
-                closedByMe = String(m.payload?.sender) === myId || String(m.payload?.oid) === myId;
-            }
         }
         let raw = m.txt || m.text || '';
         if (m.tpe === 'Event' && m.payload) {
@@ -2466,16 +2434,12 @@ function kclAnalyzeChat(item, conv, res) {
         }
     }
 
-    const currentOp = conv.operatorId || conv.assigneeId || item.operatorId;
-    if (!closedByMe && myId && String(currentOp) === myId && touched) closedByMe = true;
-
-    // Чаты, закрытые мной или числящиеся за мной: по ним считаем CSAT, SLA, автозакрытия, тематики
-    const owned = !!myId && String(conv.operatorId) === myId;
-    const mineClosed = closedByMe || owned;
+    // SLA, CSAT, автозакрытия и тематики — тому, на ком чат закрылся (то же правило в таблице по группе и Grabber)
+    const mineClosed = isClosed && !!myId && String(conv.operatorId || item.operatorId) === myId;
     if (mineClosed) {
         res.mineTotal++;
-        const auto = (conv.messages || []).find(msg => msg.eventTpe === 'CloseConversation' && ['inactivity_timer', 'pause'].includes(msg.payload?.src));
-        if (auto) res.auto.push({ id: item.conversationId, src: auto.payload.src });
+        const auto = chmafAutoCloseSrc(conv.messages);
+        if (auto) res.auto.push({ id: item.conversationId, src: auto });
         const dur = (item.stats?.conversationDuration || 0) / 60000;
         if (chmafIsOffHoursChat(conv)) res.offHours++;
         else if (dur > CONFIGSTAT.SLA_THRESHOLD_MINUTES) res.slaBad.push({ id: item.conversationId, min: dur, ts: item.ts });
@@ -2483,7 +2447,14 @@ function kclAnalyzeChat(item, conv, res) {
     }
 
     if (touched) res.touched++;
-    if (closedByMe) res.closed++;
+    if (touched && !isClosed) res.open++;
+
+    // AFRT — тому, кто ответил первым, даже если закрыл чат другой
+    const first = chmafCalcAfrt(conv.messages);
+    if (myId && first.afrt !== null && first.operatorId === myId) {
+        res.afrtTotal++;
+        res.afrtOk += first.afrt;
+    }
 
     if (isLine2) {
         res.line2.push({ id: item.conversationId, mine: touched, snippet, ts: item.ts || item.tsCreate || null });
@@ -2517,7 +2488,7 @@ async function kclScan(what, force = false) {
     };
 
     const job = (async () => {
-        const res = { key, myId, from: f, to: t, touched: 0, closed: 0, line2Mine: 0, rates: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, csatSum: 0, csatCnt: 0, line2: [], failed: 0, total: 0, mineTotal: 0, offHours: 0, auto: [], slaBad: [], noTopic: [], byRate: { 1: [], 2: [], 3: [], 4: [], 5: [] } };
+        const res = { key, myId, from: f, to: t, touched: 0, open: 0, afrtTotal: 0, afrtOk: 0, line2Mine: 0, rates: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, csatSum: 0, csatCnt: 0, line2: [], failed: 0, total: 0, mineTotal: 0, offHours: 0, auto: [], slaBad: [], noTopic: [], byRate: { 1: [], 2: [], 3: [], 4: [], 5: [] } };
         let page = 1, done = 0;
         res.at = Date.now();
         while (current() && (myId || what === 'line2')) {
@@ -2542,8 +2513,6 @@ async function kclScan(what, force = false) {
                 }
             });
             items.forEach((item, i) => {
-                // В history есть и открытые чаты: в «закрыто», SLA и «без тематики» им рано
-                if (what === 'my' && !chmafIsClosedChat(item)) return;
                 kclAnalyzeChat(item, convs[i] || {}, res);
             });
 
@@ -2618,7 +2587,14 @@ function kclMyDetails(res) {
     const slaLvl = slaPct >= 95 ? 'kcl-lvl-ok' : slaPct >= 85 ? 'kcl-lvl-busy' : 'kcl-lvl-alert';
     const panel = (cls, icon, title, body) => `<div class="kcl-panel ${cls}"><div class="kcl-panel-title">${KCL_ICONS[icon]}<span>${title}</span></div>${body}</div>`;
     const csatChats = Object.values(res.byRate).some(a => a.length);
-    return `<div class="kcl-grid c3" style="margin-top:12px">
+    const afrtPct = res.afrtTotal ? res.afrtOk * 100 / res.afrtTotal : null;
+    const afrtLvl = afrtPct === null ? '' : afrtPct >= 86 ? 'kcl-lvl-ok' : 'kcl-lvl-alert';
+    return `<div class="kcl-grid" style="margin-top:12px">
+            <div class="kcl-card ${afrtLvl}" title="Чаты, где первым ответили вы, даже если закрыл другой">
+                <div class="kcl-head">${KCL_ICONS.gauge}<span>AFRT</span></div>
+                <div class="kcl-num">${afrtPct === null ? '—' : `${afrtPct.toFixed(1).replace(/\.0$/, '')}%`}</div>
+                <div class="kcl-sub">вовремя ${res.afrtOk} из ${res.afrtTotal}</div>
+            </div>
             <div class="kcl-card ${slaLvl}">
                 <div class="kcl-head">${KCL_ICONS.queue}<span>SLA закрытия</span></div>
                 <div class="kcl-num">${slaPct.toFixed(1).replace(/\.0$/, '')}%</div>
@@ -2659,12 +2635,12 @@ async function kclOpenMy(force = false) {
             <div class="kcl-tools"><span class="kcl-note" style="margin:0;flex:1">Мои чаты за ${escapeStatHtml(kclPeriod(res))}</span>${kclRefreshBtn('my')}</div>
             <div class="kcl-grid">
                 <div class="kcl-card kcl-blue">
-                    <div class="kcl-head">${KCL_ICONS.inbox}<span>В работе</span></div>
-                    <div class="kcl-num">${res.touched}</div><div class="kcl-sub">взято мной</div>
+                    <div class="kcl-head">${KCL_ICONS.inbox}<span>Взято мной</span></div>
+                    <div class="kcl-num">${res.touched}</div><div class="kcl-sub">${res.open ? `ещё не закрыто: ${res.open}` : 'все закрыты'}</div>
                 </div>
                 <div class="kcl-card kcl-green">
                     <div class="kcl-head">${KCL_ICONS.check}<span>Закрыто</span></div>
-                    <div class="kcl-num">${res.closed}</div><div class="kcl-sub">закрыто лично мной</div>
+                    <div class="kcl-num">${res.mineTotal}</div><div class="kcl-sub">закрыто на мне</div>
                 </div>
                 <div class="kcl-card kcl-lvl-busy">
                     <div class="kcl-head">${KCL_ICONS.forward}<span>На 2ЛТП</span></div>

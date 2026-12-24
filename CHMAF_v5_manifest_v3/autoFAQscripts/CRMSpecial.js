@@ -51,7 +51,9 @@
         }, 20_000);
         const text = String(response.fetchansver ?? '');
         if (!text.trim()) return {};
-        return cxParse(text, 'crm2.skyeng.ru');
+        const answer = cxParse(text, 'crm2.skyeng.ru');
+        cxRefusal(answer);
+        return answer;
     }
 
     function toArray(raw) {

@@ -88,7 +88,8 @@
     async function compAsk(message, timeoutMs) {
         const resp = await chmafBg(message, timeoutMs);
         if (!resp) throw new Error('Нет ответа от фонового скрипта');
-        if (resp.success === false) throw new Error(resp.error || 'Ошибка фонового скрипта');
+        // Фон ответил отказом — значит, точно ничего не отправил
+        if (resp.success === false) throw Object.assign(new Error(resp.error || 'Ошибка фонового скрипта'), { notSent: true });
         return resp;
     }
 
@@ -360,9 +361,12 @@
             return Array.isArray(list) ? list.filter(r => r && Date.now() - r.at < COMP_SENT_TTL) : [];
         } catch { return []; }
     };
-    const compRemember = (key, state) => lsSet(COMP_SENT_KEY, JSON.stringify(
-        [...compJournal().filter(r => r.key !== key), ...(state ? [{ key, state, at: Date.now() }] : [])].slice(-50)
+    const compWrite = (key, record) => lsSet(COMP_SENT_KEY, JSON.stringify(
+        [...compJournal().filter(r => r.key !== key), ...(record ? [record] : [])].slice(-50)
     ));
+    const compRemember = (key, state) => compWrite(key, { key, state, at: Date.now() });
+    // Сообщение до фона не дошло: расширение обновили, а страница старая
+    const COMP_NOT_DELIVERED = /Расширение обновилось|context invalidated|Receiving end does not exist/i;
 
     function resetConfirm() {
         clearTimeout(confirmTimer);
@@ -449,7 +453,7 @@
         try {
             const r = await compAsk({ action: 'yaForms:submit', surveyId: COMP_FORM.surveyId, values: data.values, dryRun: false }, COMP_SUBMIT_TIMEOUT);
             if (r.authorized === false) {
-                compRemember(key, null);
+                compWrite(key, before); // не отправлено: возвращаем запись о прошлой заявке, если она была
                 compSetAuth('out', 'Нет входа в Яндекс Формы — войдите и отправьте снова');
                 toast('Заявка не отправлена: нужно войти в Яндекс Формы', 'error');
                 return;
@@ -457,17 +461,18 @@
             if (r.uncertain) throw Object.assign(new Error(String(r.error || `HTTP ${r.status}`)), { uncertain: true });
             if (!r.ok) {
                 const detail = typeof r.error === 'string' ? r.error : JSON.stringify(r.error);
-                throw new Error(`HTTP ${r.status}: ${detail}`);
+                throw Object.assign(new Error(`HTTP ${r.status}: ${detail}`), { notSent: true });
             }
             compRemember(key, 'sent');
             toast(`Компенсация для ${data.summary.student} отправлена`, 'success');
             // Уже заполняют следующую заявку — не стираем
             if (compSnapshot() === sentFields) compClear(false);
         } catch (e) {
-            if (e.uncertain || e.isTimeout) {
+            // Стираем отметку, только если точно знаем, что заявка не ушла. Обрыв связи с фоном — не отказ
+            if (!e.notSent && !COMP_NOT_DELIVERED.test(e.message)) {
                 toast(`Неизвестно, дошла ли заявка (${e.message}). Проверьте ответы формы, прежде чем отправлять ещё раз`, 'warning');
             } else {
-                compRemember(key, null);
+                compWrite(key, before);
                 toast(`Не отправилось: ${e.message}`, 'error');
             }
         } finally {

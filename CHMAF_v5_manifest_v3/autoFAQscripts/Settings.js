@@ -3892,6 +3892,8 @@ async function init_settings() {
     // Рабочие данные, а не настройки: черновики задач о клиентах, таймеры автоответов, отметки о компенсациях, «кто я», кэши
     const WORK_DATA_KEYS = new Set([
         'AF_taskDrafts', 'AF_smartroomDrafts', 'AF_autoRespondTimers', 'chmafCompSent', 'chmafManualStatusAt',
+        // Напоминания с именами клиентов и заведённые будильники
+        'alc_reminders', 'alc_daily', 'chronostamp', 'chronostamp1', 'alc_ls_h1', 'alc_ls_m1', 'alc_ls_h2', 'alc_ls_m2',
         'qg5_myOperator', 'mms_cache_v1', 'mms_direct_broken', 'mms_direct_broken_at'
     ]);
     const isPrivateBackupKey = (key) =>

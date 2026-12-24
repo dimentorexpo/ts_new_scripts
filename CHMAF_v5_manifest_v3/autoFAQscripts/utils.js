@@ -146,11 +146,77 @@ function chmafIsOperatorAnswer(message) {
     return ['AnswerOperator', 'AnswerOperatorWithBot'].includes(message?.tpe);
 }
 
-/** Закрыт ли чат. Статус не пришёл — считаем закрытым: так отдаёт только архив. */
-const chmafIsClosedChat = (chat) => !chat?.status || /^Closed/.test(chat.status);
+/** Закрыт ли чат. Статус не пришёл — считаем закрытым: так отдаёт только архив. Пауза (ClosedTemporary) — ещё не закрытие. */
+const chmafIsClosedChat = (chat) => !chat?.status || (chat.status !== 'ClosedTemporary' && /^Closed/.test(chat.status));
+
+/** Настоящее закрытие. Пауза приходит тем же событием, но со статусом ClosedTemporary. */
+const chmafIsRealClose = (message) => message?.eventTpe === 'CloseConversation' &&
+    (message.payload?.src === 'pause' || message.payload?.status !== 'ClosedTemporary');
+
+/** Чем закрылся чат сам: 'inactivity_timer' — тишина, 'pause' — после паузы, '' — закрыл человек. Решает последнее закрытие. */
+function chmafAutoCloseSrc(messages) {
+    const src = (messages || []).find(chmafIsRealClose)?.payload?.src;
+    return src === 'inactivity_timer' || src === 'pause' ? src : '';
+}
 
 /**
- * AFRT чата: { afrt, seconds, reason }.
+ * Сколько чат фактически был у оператора в техподдержке (AHT).
+ * Время идёт, пока чат назначен на него и находится в ТП или ТП ОС. Останавливается, когда чат передали,
+ * вернули в очередь, увели в другую группу, поставили на паузу или закрыли. Несколько заходов складываются.
+ * После паузы счёт продолжается с нового назначения, сообщения клиента или ответа этого оператора.
+ * Возвращает { seconds, from, to } или null: чат у него не был или работа с ним ещё не закончена.
+ * messages — как отдаёт API: от новых к старым.
+ */
+function chmafOperatorTime(messages, operatorId, groupId) {
+    const isTp = (group) => group === CHMAF_GROUP_TP || group === CHMAF_GROUP_TP_OS;
+    const me = String(operatorId);
+    const list = [...(messages || [])].reverse();
+    const firstGroup = list.find((m) => m?.payload?.group)?.payload;
+
+    let group = firstGroup?.prevGroup ?? firstGroup?.group ?? groupId; // где чат был до первого перевода
+    let mine = false, stopped = false, since = null;
+    let total = 0, from = null, to = null, assignedAt = NaN;
+
+    for (const message of list) {
+        const { eventTpe, payload } = message || {};
+        const at = chmafParseTs(message?.ts);
+        if (!Number.isFinite(at)) continue;
+
+        if (payload?.group) {
+            // Чат пришёл в ТП из другой группы: прежний оператор остался там. Свежее назначение могли записать чуть раньше перевода
+            if (!isTp(group) && isTp(payload.group) && at - assignedAt > 5000) mine = false;
+            group = payload.group;
+        }
+        if (eventTpe === 'AssignToOperator') {
+            mine = String(payload?.oid) === me;
+            assignedAt = at;
+            stopped = false;
+        } else if (eventTpe === 'CloseConversation') {
+            stopped = true;
+            if (chmafIsRealClose(message)) mine = false;
+        } else if (stopped && (message.tpe === 'Question' || (chmafIsOperatorAnswer(message) && String(message.operatorId) === me))) {
+            stopped = false;
+        }
+
+        const working = mine && !stopped && isTp(group);
+        if (working && since === null) {
+            since = at;
+            from ??= at;
+        } else if (!working && since !== null) {
+            total += at - since;
+            to = at;
+            since = null;
+        }
+    }
+
+    // Чат всё ещё у него (в работе или на паузе) — считать рано
+    if (mine && isTp(group)) return null;
+    return total > 0 ? { seconds: Math.round(total / 1000), from, to } : null;
+}
+
+/**
+ * AFRT чата: { afrt, seconds, reason, operatorId }.
+ *   operatorId — кто ответил первым: AFRT идёт ему, даже если закрыл чат другой
  *   afrt    — 1 (ответ за 60 с), 0 (позже) или null (AFRT для чата не считается никому)
  *   reason  — почему null: 'transfer-in'  пришёл в ТП переводом из другой группы
  *                          'transfer-out' ушёл из ТП в КЦ / Prem / Sales и т. д. до первого ответа
@@ -163,7 +229,7 @@ const chmafIsClosedChat = (chat) => !chat?.status || /^Closed/.test(chat.status)
  * messages — как отдаёт API: от новых к старым.
  */
 function chmafCalcAfrt(messages) {
-    const skip = (reason) => ({ afrt: null, seconds: null, reason });
+    const skip = (reason) => ({ afrt: null, seconds: null, reason, operatorId: null });
 
     const first = Array.isArray(messages) ? messages[messages.length - 1] : null;
     if (first?.tpe !== 'Question') return skip('no-question');
@@ -201,7 +267,7 @@ function chmafCalcAfrt(messages) {
     if (!Number.isFinite(seconds)) return skip('bad-time');
     if (chmafIsOffHours(first.ts)) return skip('off-hours');
 
-    return { afrt: seconds > CHMAF_AFRT_LIMIT_SECONDS ? 0 : 1, seconds, reason: null };
+    return { afrt: seconds > CHMAF_AFRT_LIMIT_SECONDS ? 0 : 1, seconds, reason: null, operatorId: String(reply.operatorId ?? '') };
 }
 
 /**
@@ -573,6 +639,26 @@ const MODULE_MENU_CONFIG = Object.freeze([
 const MODULE_MENU_MAP = new Map(
     MODULE_MENU_CONFIG.map(item => [item.id, item])
 );
+
+// Группы меню. Пункт, которого здесь нет, попадёт в «Ещё», а не пропадёт
+const MODULE_MENU_GROUPS = Object.freeze([
+    ['Клиент', ['butMarks', 'buttonCheckCRMComments', 'buttonCRMSPecial', 'buttonCompensation', 'smartroomform']],
+    ['Расписание', ['butLessonInfo', 'buttonTimetable']],
+    ['Поиск', ['JiraOpenForm', 'buttonConfluence', 'butMattermost']],
+    ['Смена', ['buttonGetQueue', 'buttonGetStat', 'butFrozeChat']]
+]);
+
+const MODULE_MENU_PINS_KEY = 'chmafMenuPins';
+
+/** Закреплённые пункты меню в порядке закрепления. */
+function moduleMenuPins() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(MODULE_MENU_PINS_KEY));
+        return Array.isArray(saved) ? [...new Set(saved)].filter(id => MODULE_MENU_MAP.has(id)) : [];
+    } catch {
+        return [];
+    }
+}
 
 
 // ================================================================
@@ -1863,6 +1949,72 @@ function closeModuleMenu() {
 }
 window.closeModuleMenu = closeModuleMenu;
 
+/** Пункт меню с кнопкой закрепления. Кнопки рядом, а не одна в другой: так они доступны и с клавиатуры. */
+function createModuleMenuRow(item, pinned) {
+    const row = document.createElement('div');
+    row.className = 'chmaf-menu-row';
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = item.id;
+    button.className = 'm-menu-btn';
+
+    const iconElement = document.createElement('span');
+    iconElement.className = 'chmaf-menu-icon';
+    if (item.icon && MODULE_MENU_ICONS[item.icon]) {
+        iconElement.innerHTML = moduleMenuIconSvg(item.icon);
+        iconElement.style.setProperty('--chmaf-menu-icon-color', item.color || 'currentColor');
+    }
+
+    const labelElement = document.createElement('span');
+    labelElement.className = 'chmaf-menu-label';
+    labelElement.textContent = item.text;
+
+    button.append(iconElement, labelElement);
+
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'chmaf-menu-pin';
+    pin.dataset.pin = item.id;
+    pin.setAttribute('aria-pressed', String(pinned));
+    pin.title = pinned ? 'Открепить' : 'Закрепить сверху';
+    pin.setAttribute('aria-label', `${pin.title}: ${item.text}`);
+    pin.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+
+    row.append(button, pin);
+    return row;
+}
+
+/** Закреплённое сверху, остальное по группам. Каждый пункт в меню один раз: по его id на него нажимают другие модули. */
+function renderModuleMenu(menubar, isTP) {
+    const available = MODULE_MENU_CONFIG.filter(item => isTP || !item.tp).map(item => item.id);
+    const pins = moduleMenuPins().filter(id => available.includes(id));
+    const grouped = new Set(MODULE_MENU_GROUPS.flatMap(([, ids]) => ids));
+
+    const sections = [
+        ['Закреплено', pins],
+        ...MODULE_MENU_GROUPS,
+        ['Ещё', available.filter(id => !grouped.has(id))]
+    ].map(([title, ids], index) => {
+        const shown = index === 0 ? ids : ids.filter(id => available.includes(id) && !pins.includes(id));
+        if (!shown.length) return null;
+
+        const section = document.createElement('div');
+        section.className = 'chmaf-menu-group';
+        section.setAttribute('role', 'group');
+        section.setAttribute('aria-label', title);
+
+        const heading = document.createElement('div');
+        heading.className = 'chmaf-menu-title';
+        heading.textContent = title;
+
+        section.append(heading, ...shown.map(id => createModuleMenuRow(MODULE_MENU_MAP.get(id), index === 0)));
+        return section;
+    }).filter(Boolean);
+
+    menubar.replaceChildren(...sections);
+}
+
 function buildModuleMenu(panel, isTP) {
     injectModuleMenuStyles();
 
@@ -1881,34 +2033,30 @@ function buildModuleMenu(panel, isTP) {
         'important'
     );
 
-    for (const item of MODULE_MENU_CONFIG) {
-        if (item.tp && !isTP) continue;
-
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.id = item.id;
-        button.className = 'm-menu-btn';
-
-        const iconElement = document.createElement('span');
-        iconElement.className = 'chmaf-menu-icon';
-        if (item.icon && MODULE_MENU_ICONS[item.icon]) {
-            iconElement.innerHTML = moduleMenuIconSvg(item.icon);
-            iconElement.style.setProperty('--chmaf-menu-icon-color', item.color || 'currentColor');
-        }
-
-        const labelElement = document.createElement('span');
-        labelElement.className = 'chmaf-menu-label';
-        labelElement.textContent = item.text;
-
-        button.append(iconElement, labelElement);
-        menubar.appendChild(button);
-    }
+    renderModuleMenu(menubar, isTP);
 
     document.body.appendChild(menubar);
 
     menubar.addEventListener(
         'click',
         event => {
+            const pin = event.target instanceof Element
+                ? event.target.closest('.chmaf-menu-pin')
+                : null;
+
+            if (pin) {
+                const { pin: id } = pin.dataset;
+                const pins = moduleMenuPins();
+
+                localStorage.setItem(MODULE_MENU_PINS_KEY, JSON.stringify(
+                    pins.includes(id) ? pins.filter(other => other !== id) : [...pins, id]
+                ));
+                renderModuleMenu(menubar, isTP);
+                positionModuleMenu(menubar);
+                menubar.querySelector(`[data-pin="${id}"]`)?.focus({ preventScroll: true });
+                return;
+            }
+
             const button = event.target instanceof Element
                 ? event.target.closest('.m-menu-btn')
                 : null;
@@ -1978,17 +2126,79 @@ function injectModuleMenuStyles() {
     overflow-x: hidden;
     overflow-y: auto;
 
-    /* Два столбца: flex-wrap, т.к. меню открывается через display:flex */
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-content: flex-start;
-    gap: 4px;
+    /* Группы одна под другой, в каждой — два столбца. Меню открывается через display:flex */
+    flex-direction: column;
+    gap: 8px;
 
     background: rgba(20, 22, 34, 0.97);
     backdrop-filter: blur(20px);
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 16px;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+}
+
+#chmaf-module-menu .chmaf-menu-group {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+}
+
+#chmaf-module-menu .chmaf-menu-title {
+    grid-column: 1 / -1;
+    padding: 2px 4px 0;
+    color: #a3adc2;
+    font: 600 12px/1.4 system-ui, sans-serif;
+}
+
+#chmaf-module-menu .chmaf-menu-row {
+    position: relative;
+    min-width: 0;
+}
+
+#chmaf-module-menu .chmaf-menu-pin {
+    position: absolute;
+    top: 50%;
+    right: 5px;
+    width: 28px;
+    height: 28px;
+    margin: -14px 0 0;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #a3adc2;
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+    box-shadow: none;
+    cursor: pointer;
+    opacity: 0;
+}
+
+#chmaf-module-menu .chmaf-menu-row:hover .chmaf-menu-pin,
+#chmaf-module-menu .chmaf-menu-pin:focus-visible,
+#chmaf-module-menu .chmaf-menu-pin[aria-pressed="true"] {
+    opacity: 1;
+}
+
+#chmaf-module-menu .chmaf-menu-pin[aria-pressed="true"] {
+    color: #fbbf24;
+}
+
+#chmaf-module-menu .chmaf-menu-pin[aria-pressed="true"] svg {
+    fill: currentColor;
+}
+
+#chmaf-module-menu .chmaf-menu-pin:hover,
+#chmaf-module-menu .chmaf-menu-pin:focus-visible {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+    outline: none;
+}
+
+@media (hover: none) {
+    #chmaf-module-menu .chmaf-menu-pin { opacity: 1; }
 }
 
 #chmaf-module-menu .m-menu-btn {
@@ -1998,11 +2208,10 @@ function injectModuleMenuStyles() {
     justify-content: flex-start;
     gap: 9px;
 
-    width: calc(50% - 2px);
-    flex: 0 0 calc(50% - 2px);
+    width: 100%;
     min-height: 40px;
     margin: 0;
-    padding: 8px 10px;
+    padding: 8px 34px 8px 10px;
 
     color: #e9ecf5;
     background: rgba(255, 255, 255, 0.03);
@@ -2025,9 +2234,8 @@ function injectModuleMenuStyles() {
 }
 
 @media (max-width: 460px) {
-    #chmaf-module-menu .m-menu-btn {
-        width: 100%;
-        flex-basis: 100%;
+    #chmaf-module-menu .chmaf-menu-group {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 

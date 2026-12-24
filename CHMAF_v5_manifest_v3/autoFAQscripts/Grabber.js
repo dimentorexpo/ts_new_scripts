@@ -22,6 +22,7 @@
         'no-reply': 'AFRT не считается: оператор не ответил',
         'no-question': 'AFRT не считается: чат начал не клиент',
         'off-hours': 'AFRT не считается: чат пришёл вне рабочего времени',
+        'other-operator': 'AFRT не считается: первым ответил оператор, которого нет среди выбранных',
         'bad-time': 'AFRT не посчитан: не удалось прочитать время сообщений'
     };
 
@@ -2610,9 +2611,14 @@
         return hasApology && hasBusy;
     }
 
-    function calculateAFRT(messages) {
+    function calculateAFRT(messages, operatorIds) {
         // Правило общее со «Статистикой»: переведённые до первого ответа чаты не считаются никому
-        const { afrt, seconds, reason } = chmafCalcAfrt(messages);
+        const { afrt, seconds, reason, operatorId } = chmafCalcAfrt(messages);
+
+        // AFRT идёт тому, кто ответил первым. Его не выбирали — чужое опоздание или успех не приписываем
+        if (afrt !== null && operatorIds && !operatorIds.has(operatorId)) {
+            return { afrt: null, seconds, reason: 'other-operator', queue: false };
+        }
 
         if (afrt === null) {
             return { afrt, seconds, reason, queue: false };
@@ -2684,18 +2690,8 @@
      *  - 'pause'      — CloseConversation с payload.src === 'pause' (после отложенного)
      */
     function detectAutoClose(messages) {
-        if (!Array.isArray(messages)) return null;
-
-        for (const m of messages) {
-            const ev = m?.eventTpe ?? m?.eventType;
-            if (ev !== 'CloseConversation') continue;
-
-            const src = m?.payload?.src;
-            if (src === 'inactivity_timer') return 'inactivity';
-            if (src === 'pause') return 'pause';
-        }
-
-        return null;
+        const src = chmafAutoCloseSrc(messages);
+        return src === 'inactivity_timer' ? 'inactivity' : src || null;
     }
 
     async function loadChat(chat, filters) {
@@ -2712,7 +2708,7 @@
             queue,
             seconds: afrtSeconds,
             reason: afrtReason
-        } = calculateAFRT(messages);
+        } = calculateAFRT(messages, filters.operatorIds);
         const autoClose = chat.open ? null : detectAutoClose(messages);
 
         // Если чат был переведен (закрыт не этим оператором):
@@ -2893,10 +2889,11 @@
                 ? formatMoscow(timestamp)
                 : '—',
             operator: chat.operator,
-            csat: chat.rate,
+            // Оценка и SLA — только по закрытым чатам, как в «Статистике»
+            csat: chat.open ? null : chat.rate,
             topicId: topicId ? String(topicId) : null,
             theme: themeTitle(topicId),
-            sla: duration === null || slaOffHours
+            sla: chat.open || duration === null || slaOffHours
                 ? null
                 : duration <= 25 * 60 * 1000,
             afrt,
@@ -3643,6 +3640,8 @@
             const operators = state.operators.filter(
                 operator => selectedIds.has(operator.id)
             );
+
+            filters.operatorIds = new Set(operators.map(operator => String(operator.id)));
 
             if (!operators.length) {
                 throw new Error(

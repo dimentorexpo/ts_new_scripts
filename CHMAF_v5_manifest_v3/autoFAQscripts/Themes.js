@@ -833,9 +833,26 @@ function createTagButton(name, value, hint) {
     btn.value = value;
     btn.dataset.hint = hint || '';
     btn.addEventListener('click', async () => {
-        const remove = 'on' in btn.dataset;
-        const ok = await runThemeAction(btn, (chatId) => changeChatTags(chatId, { [remove ? 'remove' : 'add']: [String(value)] }));
-        if (ok && !remove && value === 'smartroom') openSmartroomForm();
+        const shown = 'on' in btn.dataset;
+        let added = false;
+        await runThemeAction(btn, async (chatId) => {
+            const tags = await currentChatTags(chatId);
+            if (!tags) {
+                themesNotify('Не удалось прочитать теги чата, попробуйте ещё раз', 'error');
+                return false;
+            }
+            const fresh = new Set(tags.map((tag) => tag.trim()));
+            const on = fresh.has(String(value).trim());
+            if (on !== shown) {
+                // Тег сменили в самом AutoFAQ: показываем как есть, а не делаем обратное тому, что ждут
+                if (chatMarks?.chatId === chatId) { chatMarks.tags = fresh; paintChatMarks(); }
+                themesNotify(on ? `Тег «${name}» уже стоит в чате` : `Тега «${name}» в чате уже нет. Нажмите ещё раз, чтобы поставить`, 'warning');
+                return on;
+            }
+            added = !on;
+            return changeChatTags(chatId, { [on ? 'remove' : 'add']: [String(value)] }).then((ok) => { added &&= Boolean(ok); return ok; });
+        });
+        if (added && value === 'smartroom') openSmartroomForm();
     });
     return btn;
 }

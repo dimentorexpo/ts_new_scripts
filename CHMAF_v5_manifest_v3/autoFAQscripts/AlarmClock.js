@@ -317,11 +317,14 @@
         } catch (_) { /* без звука */ }
     };
 
+    /** «Без push-уведомлений» в настройках: остаются звук и плашка на странице. */
+    const pushOff = () => localStorage.getItem('brnotificatios') === '1';
+
     /** Звук и системное уведомление — только от вкладки, которая забрала напоминание. */
     const announceReminder = (r) => {
         playBeep();
         try {
-            if ('Notification' in window && Notification.permission === 'granted') {
+            if (!pushOff() && 'Notification' in window && Notification.permission === 'granted') {
                 new Notification('Напоминание', { body: r.chatName ? `${r.text}\n${r.chatName}` : r.text, requireInteraction: true });
             }
         } catch (_) { /* ignore */ }
@@ -442,7 +445,7 @@
         if (at <= Date.now()) { safeShowAlert('Это время уже прошло', 'warning'); return; }
         if (editingId) updateReminder(editingId, text, at, withChat);
         else addReminder(text, at, withChat);
-        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        if (!pushOff() && typeof Notification !== 'undefined' && Notification.permission === 'default') {
             try { Notification.requestPermission(); } catch (_) { /* без системных уведомлений */ }
         }
         resetForm();

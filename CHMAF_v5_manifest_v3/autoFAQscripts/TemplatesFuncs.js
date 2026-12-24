@@ -458,12 +458,14 @@ function parseChatTags(payload) {
 
 /** Теги, которые уже стоят в чате. null — узнать не удалось. */
 async function currentChatTags(chatId) {
-    try {
-        return parseChatTags((await doOperationsWithConversations(chatId))?.payload);
-    } catch (error) {
-        tplWarn('currentChatTags: не удалось прочитать теги чата', { chatId, error: error?.message || error });
-        return null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            return parseChatTags((await doOperationsWithConversations(chatId))?.payload);
+        } catch (error) {
+            tplWarn('currentChatTags: не удалось прочитать теги чата', { chatId, attempt, error: error?.message || error });
+        }
     }
+    return null;
 }
 
 // Сервер хранит теги одним списком: читаем и пишем строго по очереди, иначе два быстрых нажатия затрут друг друга
@@ -502,8 +504,11 @@ async function newTags(tagName, chatId = getChatId()) {
         return false;
     }
     return inTagOrder(async () => {
-        // Список с сервера не пришёл — опираемся хотя бы на то, что поставило расширение
-        const before = (await currentChatTags(chatId)) ?? [...(quickTagsSet.get(chatId) || [])];
+        const before = await currentChatTags(chatId);
+        if (!before) { // сервер хранит список целиком: не зная его, стёрли бы чужие теги
+            window.showCustomAlert?.(`Теги шаблона не поставлены: не удалось прочитать теги чата. Поставьте вручную: ${tags.join(', ')}`, 'error');
+            return false;
+        }
         const all = before.filter((tag) => tag.trim());
         const known = new Set(all.map((tag) => tag.trim()));
         for (const tag of tags) if (!known.has(tag)) all.push(tag);
@@ -1694,6 +1699,7 @@ async function sendAnswerTemplate2(word, flag = 0, ctx = makeSendContext()) {
         if (!setInpValue(tmpTxt)) return;
         template_flag = 1;
         template_flag2 = 1;
+        afKeepDraft();
         return true;
     }
 
@@ -1736,6 +1742,8 @@ async function sendAnswerTemplate(template, word, flag = 0, newText = '', flag2 
         template_text = template;
         word_text = word;
         template_flag = 1;
+        template_flag2 = 0; // от вставленного раньше быстрого шаблона
+        afKeepDraft();
         return true;
     }
 
@@ -1805,6 +1813,7 @@ async function sendAnswer(txt, flag = 1, ctx = makeSendContext()) {
     if (isEditMode() && flag) {
         resetFlags();
         setInpValue(txt);
+        afKeepDraft();
         return true;
     }
 

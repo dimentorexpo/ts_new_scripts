@@ -199,7 +199,8 @@ async function yafLoadSession(surveyId, questionIds = [], force = false) {
     return { authorized: true, authConfirmed: yafCache.authConfirmed, token, options: yafCache.options };
 }
 
-const YAF_SUBMIT_TIMEOUT = 60 * 1000;
+// Меньше 30 с: дольше Chrome ждать не даёт и сам останавливает фоновый скрипт, и окно не узнаёт, чем кончилось
+const YAF_SUBMIT_TIMEOUT = 25 * 1000;
 const yafInFlight = new Map(); /* та же заявка, пока первая ещё отправляется, второй раз не уходит */
 
 function yafSubmitOnce(msg) {
@@ -242,7 +243,7 @@ async function yafSubmit({ surveyId, values, dryRun }, retried = false, startedA
         });
         raw = await res.text();
     } catch (e) {
-        return { authorized: true, ok: false, uncertain: true, error: e?.name === "AbortError" ? "форма не ответила за 60 с" : String(e?.message || e) };
+        return { authorized: true, ok: false, uncertain: true, error: e?.name === "AbortError" ? `форма не ответила за ${YAF_SUBMIT_TIMEOUT / 1000} с` : String(e?.message || e) };
     } finally {
         clearTimeout(timer);
     }

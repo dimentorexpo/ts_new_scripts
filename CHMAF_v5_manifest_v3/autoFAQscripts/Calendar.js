@@ -2412,7 +2412,8 @@
                 day = await readDay(date);
             } catch (error) {
                 console.error('[Calendar] Проверка записи:', error);
-                throw sendError ?? calendarError('UNCHECKED', 'Не удалось проверить, записал ли Datsy изменение. Обновите календарь, прежде чем повторять.');
+                // Даже если отправка сорвалась: ответ мог потеряться, а запись — пройти
+                throw calendarError('UNCHECKED', `Не удалось проверить, записал ли Datsy изменение${sendError ? ` (${sendError.message})` : ''}. Обновите календарь, прежде чем повторять, чтобы не было дубля.`);
             }
 
             if (isDone(day.events)) return;
