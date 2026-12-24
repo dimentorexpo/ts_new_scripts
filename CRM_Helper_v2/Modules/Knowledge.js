@@ -92,7 +92,7 @@
     }
 
     const ANCHOR_SEL = '.confluence-anchor-link'; // пустая метка, на неё ведут ссылки внутри статей
-    const PARSER_VERSION = 2; // изменился разбор статей — увеличить: сохранённая копия загрузится заново
+    const PARSER_VERSION = 3; // изменился разбор статей — увеличить: сохранённая копия загрузится заново
 
     // Кейс = заголовок (h1 или h2) + всё до следующего заголовка того же или старшего уровня.
     // Range.cloneContents() корректно режет содержимое, даже если заголовок лежит внутри панели.
@@ -191,7 +191,9 @@
                 ...head,
                 html: box.innerHTML,
                 text: text.slice(0, 20000),
-                steps: box.querySelectorAll('ol > li').length,
+                // как в чеклисте читалки: только пункты списков верхнего уровня
+                steps: [...box.querySelectorAll('ol')].filter((ol) => !ol.parentElement.closest('ol'))
+                    .reduce((n, ol) => n + [...ol.children].filter((li) => li.tagName === 'LI').length, 0),
             });
         };
 
@@ -281,6 +283,44 @@
         });
     }
 
+    /**
+     * Кейсы, у которых сменился только ID: он зависит от якоря, а в якорь Confluence входит название страницы.
+     * Пару ищем по группе и названию, затем по тексту; если подходящих несколько — не угадываем.
+     */
+    function renamedCases(was, now) {
+        const wasIds = new Set(was.map((c) => c.id));
+        const nowIds = new Set(now.map((c) => c.id));
+        let gone = was.filter((c) => !nowIds.has(c.id));
+        let added = now.filter((c) => !wasIds.has(c.id));
+        const pairs = [];
+        for (const keyOf of [(c) => `${c.group}|${c.title}`, (c) => c.text]) {
+            for (const c of [...gone]) {
+                const key = keyOf(c);
+                const match = added.filter((x) => keyOf(x) === key);
+                if (!key || match.length !== 1 || gone.filter((x) => keyOf(x) === key).length !== 1) continue;
+                pairs.push([c, match[0]]);
+                gone = gone.filter((x) => x !== c);
+                added = added.filter((x) => x !== match[0]);
+            }
+        }
+        return pairs;
+    }
+
+    /** Переносит избранное, недавние, отметки и открытый кейс на новый ID. */
+    function moveCaseId(from, to) {
+        const move = (key) => {
+            const list = readList(key);
+            if (!list.includes(from)) return list;
+            const next = [...new Set(list.map((id) => (id === from ? to : id)))];
+            writeList(key, next);
+            return next;
+        };
+        state.favs = move(FAV_KEY);
+        state.recent = move(RECENT_KEY);
+        if (state.checks.has(from)) { state.checks.set(to, state.checks.get(from)); state.checks.delete(from); }
+        if (state.caseId === from) { state.caseId = to; state.caseChanged = true; }
+    }
+
     async function sync(force = false) {
         if (state.loading) return;
         if (!force && Date.now() - state.lastCheck < RECHECK_MS && state.sections.length) return;
@@ -304,8 +344,13 @@
                     const sec = state.sections.find((s) => s.id === f.id);
                     try {
                         const page = await api(`/rest/api/content/${f.id}?expand=body.view,version`);
-                        const before = new Map((sec.cases || []).map((c) => [c.id, c.html]));
+                        const oldCases = sec.cases || [];
+                        const before = new Map(oldCases.map((c) => [c.id, c.html]));
                         sec.cases = kbParsePage(page.body?.view?.value || '', BASE, f.id);
+                        for (const [was, now] of renamedCases(oldCases, sec.cases)) {
+                            before.set(now.id, was.text === now.text ? now.html : was.html);
+                            moveCaseId(was.id, now.id);
+                        }
                         sec.version = page.version?.number || f.version;
                         // Шаги изменившегося кейса могли сдвинуться — старые отметки к ним не подходят.
                         for (const c of sec.cases) {
@@ -457,6 +502,13 @@
     const caseUrl = (c) => `${BASE}/pages/viewpage.action?pageId=${c.sectionId}${c.anchor ? '#' + encodeURIComponent(c.anchor) : ''}`;
     const terms = () => norm(state.query).split(/\s+/).filter((t) => t.length > 1);
 
+    /** Текст с подсветкой слов. Делим исходный текст и экранируем части, иначе «mark» или «amp» нашлись бы в разметке. */
+    function markTerms(text, ts) {
+        const words = [...ts].sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]'));
+        return String(text).split(new RegExp(`(${words.join('|')})`, 'giu'))
+            .map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join('');
+    }
+
     function snippet(c, ts) {
         const text = c.text;
         const low = norm(text);
@@ -464,12 +516,7 @@
         for (const t of ts) { pos = low.indexOf(t); if (pos >= 0) break; }
         if (pos < 0) return esc(text.slice(0, 140));
         const from = Math.max(0, pos - 50);
-        let s = esc((from ? '…' : '') + text.slice(from, from + 170));
-        for (const t of ts) {
-            const re = new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]')})`, 'giu');
-            s = s.replace(re, '<mark>$1</mark>');
-        }
-        return s;
+        return markTerms((from ? '…' : '') + text.slice(from, from + 170), ts);
     }
 
     function search() {
@@ -517,15 +564,10 @@
         if (c.steps) meta.push(`<em class="ck">${c.steps} шаг.</em>`);
         const fav = state.favs.includes(c.id);
         return `<button class="kb-it${state.caseId === c.id ? ' on' : ''}" data-case="${esc(c.id)}">
-<span class="tt">${ts && ts.length ? snippetTitle(c.title, ts) : esc(c.title)}</span>
+<span class="tt">${ts && ts.length ? markTerms(c.title, ts) : esc(c.title)}</span>
 ${meta.length ? `<span class="mt">${meta.join('')}</span>` : ''}
 ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
 <span class="kb-star${fav ? ' on' : ''}" data-star="${esc(c.id)}" title="${fav ? 'Убрать из избранного' : 'В избранное'}">★</span></button>`;
-    }
-    function snippetTitle(title, ts) {
-        let s = esc(title);
-        for (const t of ts) s = s.replace(new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]')})`, 'giu'), '<mark>$1</mark>');
-        return s;
     }
 
     function renderList() {
@@ -621,7 +663,7 @@ ${ts && ts.length ? `<span class="sn">${snippet(c, ts)}</span>` : ''}
         if (!art) return;
         art.querySelectorAll('mark.kb-hl').forEach((m) => m.replaceWith(m.textContent));
         art.normalize();
-        highlight(art, terms());
+        highlight(art, terms(), false);
     }
 
     let imgObserver = null;
@@ -717,7 +759,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         const c = state.byId.get(id);
         if (!c) return;
         state.caseId = id;
-        state.recent = [id, ...state.recent.filter((x) => x !== id)].slice(0, 20);
+        state.recent = [id, ...readList(RECENT_KEY).filter((x) => x !== id)].slice(0, 20);
         writeList(RECENT_KEY, state.recent);
         dom.list.querySelectorAll('.kb-it.on').forEach((b) => b.classList.remove('on'));
         dom.list.querySelector(`.kb-it[data-case="${CSS.escape(id)}"]`)?.classList.add('on');
@@ -727,15 +769,18 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
     }
 
     function toggleFav(id) {
-        state.favs = state.favs.includes(id) ? state.favs.filter((x) => x !== id) : [id, ...state.favs];
+        const remove = state.favs.includes(id);
+        const others = readList(FAV_KEY).filter((x) => x !== id); // список могла изменить другая вкладка
+        state.favs = remove ? others : [id, ...others];
         writeList(FAV_KEY, state.favs);
         toast(state.favs.includes(id) ? 'Добавлено в избранное' : 'Убрано из избранного');
+        syncFavs();
+    }
+
+    function syncFavs() {
         renderNav();
         renderList();
-        if (state.caseId === id) {
-            const b = dom.reader.querySelector('[data-act="fav"]');
-            b?.classList.toggle('on', state.favs.includes(id));
-        }
+        dom.reader.querySelector('[data-act="fav"]')?.classList.toggle('on', state.favs.includes(state.caseId));
     }
 
     /** Кейс с этим якорем: сам заголовок кейса или метка внутри его текста. */
@@ -747,6 +792,7 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
 
     function selectSection(id, anchor) {
         state.section = id;
+        if (id === 'home') state.caseId = null; // на «Главной» — карточки разделов, а не прошлый кейс
         state.query = '';
         dom.search.value = '';
         dom.searchWrap.classList.remove('has');
@@ -839,12 +885,14 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
     dom.search.addEventListener('input', () => {
         dom.searchWrap.classList.toggle('has', !!dom.search.value);
         clearTimeout(searchT);
-        searchT = setTimeout(() => {
-            state.query = dom.search.value.trim();
-            renderList();
-            rehighlight();
-        }, 140);
+        searchT = setTimeout(applyQuery, 140);
     });
+    function applyQuery() {
+        clearTimeout(searchT);
+        state.query = dom.search.value.trim();
+        renderList();
+        rehighlight();
+    }
     $('kb-clear').addEventListener('click', (e) => {
         e.preventDefault();
         dom.search.value = '';
@@ -861,6 +909,8 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         items[kbdIndex].scrollIntoView({ block: 'nearest' });
     }
     dom.search.addEventListener('keydown', (e) => {
+        // Нажали раньше, чем список обновился, — сначала обновляем, иначе открылся бы кейс из прошлого поиска
+        if (['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key) && dom.search.value.trim() !== state.query) applyQuery();
         if (e.key === 'ArrowDown') { e.preventDefault(); moveKbd(1); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); moveKbd(-1); }
         else if (e.key === 'Enter') {
@@ -932,6 +982,14 @@ ${c.steps ? `<div class="kb-prog"><span class="kb-pn"></span><span class="bar"><
         }
         sync(false);
     }
+
+    // Избранное или недавние изменили в другой вкладке
+    window.addEventListener('storage', (e) => {
+        if (e.key === FAV_KEY) state.favs = readList(FAV_KEY);
+        else if (e.key === RECENT_KEY) state.recent = readList(RECENT_KEY);
+        else return;
+        if (booted) syncFavs();
+    });
 
     // Любое открытие окна (меню, crmShowWindow) запускает загрузку и фокус на поиск
     win.addEventListener('crm:shown', () => {

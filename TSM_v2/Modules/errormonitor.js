@@ -433,7 +433,16 @@ async function errmonShow(expandKey = "") {
     errmonDismissAllAlerts();
     if (expandKey) errmonExpanded.add(expandKey);
     await errmonLoad();
-    errmonUpdateBadge();
+    if (expandKey) {
+        /* Запись из плашки могла быть скрыта прежним фильтром или поиском */
+        const entry = errmonEntries.find((e) => errmonKey(e) === expandKey);
+        if (entry && !errmonVisibleEntries().includes(entry)) {
+            errmonFilter = "all";
+            errmonQuery = "";
+            tsmById("errMonSearch").value = "";
+        }
+    }
+    errmonRender();
     if (expandKey) {
         const row = [...tsmQueryAll("#errMonList .tsm-err-row")].find((r) => r.dataset.key === expandKey);
         row?.scrollIntoView({ block: "nearest" });

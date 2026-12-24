@@ -154,16 +154,16 @@ function ownIdText(element) {
 
 function tagBrowserBars() {
   for (const bar of document.querySelectorAll('.browser, [dstooltip].browser, .mw-browser-line [dstooltip]')) {
-    const raw = (bar.textContent || '') + ' ' + (bar.getAttribute('dstooltip') || '') + ' ' + (bar.className || '');
-    const text = raw.toLowerCase();
-    if (text.includes('safari')) {
-      bar.classList.add('chmaf-browser-safari');
-    } else if (text.includes('chrome')) {
-      bar.classList.add('chmaf-browser-chrome');
-    } else if (/yandex|\bya\b/.test(text)) {
-      bar.classList.add('chmaf-browser-yandex');
-    } else if (text.includes('firefox')) {
-      bar.classList.add('chmaf-browser-firefox');
+    // Свой прежний класс не учитываем: Angular может отдать ту же полоску другому браузеру
+    const own = (bar.getAttribute('class') || '').replace(/chmaf-browser-\w+/g, '');
+    const text = `${bar.textContent || ''} ${bar.getAttribute('dstooltip') || ''} ${own}`.toLowerCase();
+    const name = text.includes('safari') ? 'safari'
+      : text.includes('chrome') ? 'chrome'
+        : /yandex|\bya\b/.test(text) ? 'yandex'
+          : text.includes('firefox') ? 'firefox' : '';
+    for (const key of ['safari', 'chrome', 'yandex', 'firefox']) {
+      const on = key === name;
+      if (bar.classList.contains(`chmaf-browser-${key}`) !== on) bar.classList.toggle(`chmaf-browser-${key}`, on);
     }
   }
 }
@@ -321,7 +321,7 @@ function addinginfo(pageelement, userid, elemtype, info = processedUserIds.get(u
         // Скрипт живёт изолированно — буфер обмена только через navigator.clipboard
         navigator.clipboard?.writeText(id).then(() => {
           const badge = pageelement.querySelector(`:scope > .${BADGE_CLASS}`);
-          if (!badge) return;
+          if (!badge || badge.textContent === '📋') return; // второй клик подряд: значок роли уже запомнен
           const prev = badge.textContent;
           badge.textContent = '📋';
           setTimeout(() => { badge.textContent = prev; }, 1200);

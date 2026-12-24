@@ -34,6 +34,7 @@ const TS_STATS = (() => {
   // Backoff: следующая попытка не раньше чем через 30 с (частоту нормального
   // режима не меняем — успешные данные по-прежнему кэшируются по ключу).
   let failedAt = 0;
+  let failedKey = ''; // пауза действует только для той комнаты, где была ошибка
   const ERROR_RETRY_MS = 30000;
 
   const token = () => {
@@ -178,7 +179,7 @@ const TS_STATS = (() => {
 
     // Пауза после ошибки: запросы в ES не отправляем, пока не прошло 30 с.
     // Показываем саму ошибку: по ней понятно, что делать.
-    if (!force && failedAt && Date.now() - failedAt < ERROR_RETRY_MS) return Promise.reject(lastError);
+    if (!force && key === failedKey && Date.now() - failedAt < ERROR_RETRY_MS) return Promise.reject(lastError);
 
     cacheKey = key;
     loadedAt = Date.now();
@@ -186,12 +187,12 @@ const TS_STATS = (() => {
       const { map: users, start } = await loadUserSessions(params);
       const all = [...new Set([...users.values()].flatMap(set => [...set]))];
       const { samples, truncated } = await loadStats(all);
-      failedAt = 0;
+      failedKey = '';
       return { users, samples, start, truncated };
     })();
     promise.catch((error) => {
       if (cachePromise !== promise) return;
-      failedAt = Date.now(); lastError = error; cacheKey = ''; cachePromise = null; loadedAt = 0;
+      failedAt = Date.now(); failedKey = key; lastError = error; cacheKey = ''; cachePromise = null; loadedAt = 0;
     });
     return promise;
   }
@@ -217,17 +218,29 @@ const TS_STATS = (() => {
 
   const percentile = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(p / 100 * sorted.length) - 1)] : null;
 
-  // Урок по отрезкам: сколько времени связь была плохой и когда хуже всего
-  function timeBins({ from, to }, points, minWidth, describe) {
-    const span = Math.max(1, to - from);
-    const count = Math.max(1, Math.min(100, Math.floor(span / minWidth)));
-    const width = span / count;
-    const lists = Array.from({ length: count }, () => []);
-    for (const point of points) lists[Math.min(count - 1, Math.floor((point[0] - from) / width))].push(point);
-    return lists.map((list, i) => ({
-      from: from + i * width, to: from + (i + 1) * width,
-      ...(list.length ? describe(list) : { value: 0, level: '' })
-    }));
+  // Урок по отрезкам: сколько времени связь была плохой и когда хуже всего.
+  // Долгая пауза в замерах (перерыв, урок в другой день) — не связь: части до и после неё делим отдельно,
+  // иначе отрезок растягивался бы на часы и короткий сбой считался бы многими минутами.
+  const PAUSE_MS = 5 * 60 * 1000;
+  function timeBins(points, minWidth, describe) {
+    const parts = [];
+    for (const point of points) {
+      const part = parts[parts.length - 1];
+      if (part && point[0] - part[part.length - 1][0] <= PAUSE_MS) part.push(point);
+      else parts.push([point]);
+    }
+    return parts.flatMap(part => {
+      const from = part[0][0];
+      const span = Math.max(1, part[part.length - 1][0] - from);
+      const count = Math.max(1, Math.min(100, Math.floor(span / minWidth)));
+      const width = span / count;
+      const lists = Array.from({ length: count }, () => []);
+      for (const point of part) lists[Math.min(count - 1, Math.floor((point[0] - from) / width))].push(point);
+      return lists.map((list, i) => ({
+        from: from + i * width, to: from + (i + 1) * width,
+        ...(list.length ? describe(list) : { value: 0, level: '' })
+      }));
+    });
   }
 
   function worstOf(bins) {
@@ -258,12 +271,11 @@ const TS_STATS = (() => {
       .map(s => ({ t: timeOf(s), v: s.event[field], stream: `${s.session_id}|${s.handle_id}|${s.event.mid ?? ''}`, ev: s.event }))
       .sort((a, b) => a.t - b.t);
     if (!rows.length) return null;
-    const range = { from: rows[0].t, to: rows[rows.length - 1].t };
 
     if (!meta.total) {
       const values = rows.map(r => r.v).sort((a, b) => a - b);
       // Отрезок судим по медиане: одиночный всплеск не делает плохой всю четверть минуты
-      const bins = timeBins(range, rows.map(r => [r.t, r.v]), 15000, list => {
+      const bins = timeBins(rows.map(r => [r.t, r.v]), 15000, list => {
         const value = median(list.map(point => point[1]).sort((a, b) => a - b));
         return { value, level: levelOf(value, meta) };
       });
@@ -301,7 +313,7 @@ const TS_STATS = (() => {
       return sent > 0 ? lost / sent * 100 : 0;
     };
     const share = shareOf(total, packets);
-    const bins = timeBins(range, deltas, 30000, list => {
+    const bins = timeBins(deltas, 30000, list => {
       const lost = list.reduce((sum, d) => sum + d[1], 0);
       const value = shareOf(lost, list.reduce((sum, d) => sum + d[2], 0));
       return { value, level: lost < 3 ? 'good' : levelOf(value, LOSS) };
@@ -453,7 +465,7 @@ const TS_STATS = (() => {
   }
 
   /** Все участники урока: задержка и потери в обе стороны. null — замеров нет. */
-  function summarise({ users, samples }) {
+  function summarise({ users, samples, truncated }) {
     if (!samples.length) return null;
     const bySession = new Map();
     let from = Infinity, to = -Infinity;
@@ -476,7 +488,7 @@ const TS_STATS = (() => {
       seen[person.role] = (seen[person.role] || 0) + 1;
       person.letter = ROLE_LETTER[person.role] + (letters[person.role] > 1 ? seen[person.role] : ''); // У1, У2… в группе
     }
-    return people.length ? { people, from, to, ...conclusion(people) } : null;
+    return people.length ? { people, from, to, truncated, ...conclusion(people, truncated) } : null;
   }
 
   // Роли приходят из CRM с задержкой: узнали — сводку пересобираем
@@ -485,8 +497,10 @@ const TS_STATS = (() => {
     return data.summary;
   }
 
+  const TRUNCATED_TEXT = 'Загружены не все замеры: часть урока, скорее всего конец, в расчёт не попала.';
+
   // Вывод словами: у кого слабая связь, в какую сторону и что из-за этого было
-  function conclusion(people) {
+  function conclusion(people, truncated) {
     const notes = people.flatMap(person => {
       const { id, role, cells } = person;
       const who = `У ${ROLE_OF[role]}${people.filter(p => p.role === role).length > 1 ? ` ${id}` : ''}`;
@@ -502,6 +516,10 @@ const TS_STATS = (() => {
       person.note = short.length ? short.join('; ').replace(/^./, ch => ch.toUpperCase()) : 'Связь в норме';
       return facts.length ? [{ tone: person.tone, text: `${who} ${facts.map(([, text]) => text).join('; ')}.` }] : [];
     });
+    if (truncated) {
+      if (!notes.length) notes.push({ tone: 'warn', text: 'В загруженных замерах задержка и потери в норме.' });
+      notes.unshift({ tone: 'warn', text: TRUNCATED_TEXT });
+    }
     if (!notes.length) return { tone: 'good', notes: [{ tone: 'good', text: 'Задержка и потери у всех в норме: сеть до сервера на качество не влияла.' }] };
     return { tone: notes.some(note => note.tone === 'bad') ? 'bad' : 'warn', notes };
   }
@@ -642,6 +660,7 @@ const TS_STATS = (() => {
       ['Вертикальная черта с флажком', 'человек переподключился. ×2 — два раза почти подряд, точное время видно при наведении.']
     ]) { const li = node('li'); li.append(node('b', '', `${term}: `), document.createTextNode(text)); list.append(li); }
     help.append(list);
+    if (summary.truncated) root.append(node('p', 'ts-cmp-note warn', `${TRUNCATED_TEXT} Нажмите «Обновить».`));
     root.append(table, media, plot, dips, help);
 
     // ---- график: по дорожке на метрику, время общее

@@ -419,6 +419,7 @@ const revfixSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* rowIndex у пары — строка прежнего отчёта, которую обновляет «Повторить ошибки» */
 async function revfixRun(pairs, ops, room = revfixState.room) {
+    if (revfixState.running) return;
     const isRetry = pairs.some((p) => p.rowIndex != null);
     revfixState.runRoom = room;
     revfixState.running = true;
@@ -428,6 +429,8 @@ async function revfixRun(pairs, ops, room = revfixState.room) {
     tsmById("revfixProgressBox").classList.remove("tsm-hidden");
     tsmById("revfixProgressWrap").classList.add("is-running");
     revfixUpdateControls();
+    /* Сразу убирает «Повторить ошибки» прошлого запуска: второй клик запускал сброс повторно */
+    revfixRenderResults();
 
     /* 1. Для сброса ответов сначала получаем contentGroupId каждого слайда (один раз на слайд) */
     const cgIds = new Map();

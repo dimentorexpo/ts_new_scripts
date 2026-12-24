@@ -289,23 +289,27 @@ hideNullCardsCheckbox.addEventListener("change", function () {
     if (smartroomState.data) renderSmartroom();
 });
 
-async function LoadStep(stepUuid) {
-    const data = await fetchJson("https://api-english.skyeng.ru/api/student-cabinet/v1/step-store/load-step", {
+/* Шаг запрашивается у API предмета комнаты, как в «Комплектациях» и «Масс-фиксе».
+   variantId есть не у всех комнат: без него contentGroupId — просто id шага */
+async function LoadStep(apiName, stepUuid, variantId) {
+    const payload = { stepUuid, last: true, language: "ru", baseDomain: "skyeng.ru" };
+    if (variantId) payload.variantId = variantId;
+    const data = await fetchJson(`https://api-${apiName}.skyeng.ru/api/student-cabinet/v1/step-store/load-step`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify({ stepUuid, last: true, language: "ru", baseDomain: "skyeng.ru" })
+        body: JSON.stringify(payload)
     });
     if (data?.id == null) throw new Error("load-step не вернул id шага");
-    return String(data.id);
+    return variantId ? `${data.id}_${variantId}` : String(data.id);
 }
 
-async function ResetStepProgress(apiName, userId, stepId, roomHash) {
+async function ResetStepProgress(apiName, userId, contentGroupId, roomHash) {
     try {
         const response = await fetch(`https://api-${apiName}.skyeng.ru/api/v1/store-blocks/delete`, {
             method: "POST",
             credentials: "include",
             headers: { "Content-Type": "application/json", "Accept": "application/json" },
-            body: JSON.stringify({ userId, contentGroupId: stepId, roomHash })
+            body: JSON.stringify({ userId, contentGroupId, roomHash })
         });
         if (!response.ok) console.error("[TSM] store-blocks/delete:", response.status, response.statusText);
         return response.ok;
@@ -342,7 +346,7 @@ function smartroomCategoryHTML(title, block, subject, isHomework) {
                 <td class="tsm-table-cell-center"><button type="button" class="tsm-btn-save" data-action="copy-cms" data-subtype="${escapeHTML(subject)}" data-lessonid="${lessonId}" data-stepid="${escapeHTML(card.id)}" title="Скопировать ссылку на слайд в CMS" aria-label="Скопировать ссылку на слайд в CMS">${tsmIcon("link", 14)}</button></td>
                 <td class="tsm-table-cell-center tsm-text-xs">${toMoscowTime(card.sentAt)}</td>
                 <td class="tsm-table-cell-center tsm-text-xs">${toMoscowTime(card.scoreUpdatedAt)}</td>
-                ${isHomework ? `<td class="tsm-table-cell-center"><button type="button" class="tsm-btn-reset" data-action="reset-progress" data-stepuuid="${escapeHTML(card.stepUuid)}" data-cardname="${escapeHTML(card.name)}" title="Сбросить прогресс ученика по слайду" aria-label="Сбросить прогресс ученика по слайду">${tsmIcon("reset", 14)}</button></td>` : ""}
+                ${isHomework ? `<td class="tsm-table-cell-center"><button type="button" class="tsm-btn-reset" data-action="reset-progress" data-stepuuid="${escapeHTML(card.stepUuid)}" data-variantid="${escapeHTML(card.variantId ?? theme.variantId ?? block.variantId ?? "")}" data-cardname="${escapeHTML(card.name)}" title="Сбросить прогресс ученика по слайду" aria-label="Сбросить прогресс ученика по слайду">${tsmIcon("reset", 14)}</button></td>` : ""}
             </tr>`;
         });
     });
@@ -446,9 +450,9 @@ bindExerciseContainer(tsmById("exercisebarskysmart"), {
 
         el.disabled = true;
         try {
-            const stepId = await LoadStep(el.dataset.stepuuid);
+            const contentGroupId = await LoadStep(room.subject, el.dataset.stepuuid, el.dataset.variantid);
             /* FIX: хеш комнаты берётся из загруженной ссылки, а не из адреса страницы */
-            const ok = await ResetStepProgress(room.subject, Number(student.userId), stepId, room.hash);
+            const ok = await ResetStepProgress(room.subject, Number(student.userId), contentGroupId, room.hash);
             flashButton(el, ok ? "✓" : "✕", 3000);
             createNotify(ok ? "Прогресс по слайду сброшен" : "Сервер не принял сброс прогресса", ok ? "message" : "error");
         } catch (err) {

@@ -117,6 +117,8 @@
     let searchTerms = '';   // что ввёл оператор
     let searchQuery = '';   // что ушло на сервер: слова и период
     let searchPage = 0;
+    let threadOpen = false;   // вместо результатов показан тред
+    let loadingMore = 0;      // номер поиска, для которого грузится следующая страница
     let hasMore = false;
     let searchSeq = 0;
     const hiddenChannels = new Set();
@@ -408,6 +410,7 @@
             more.style.marginTop = '8px';
             more.textContent = 'Показать ещё';
             more.onclick = loadMore;
+            crmSetBusy(more, loadingMore === searchSeq);
             dom.results.appendChild(more);
         }
 
@@ -438,6 +441,7 @@
         return `${terms} after:${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     }
 
+    /** Страница поиска: { fresh — новые сообщения, more — есть ли ещё }. */
     async function fetchPage(page) {
         const res = await mm(`/api/v4/teams/${teamId}/posts/search`, {
             method: 'POST',
@@ -454,21 +458,26 @@
         const order = Array.isArray(res && res.order) ? res.order : Object.keys(posts);
         const known = new Set(results.map((p) => p.id));
         const fresh = order.map((id) => posts[id]).filter((p) => p && !known.has(p.id));
-        hasMore = order.length >= SEARCH_LIMIT && fresh.length > 0; // пришло то же самое — дальше ничего нет
         await hydrate(fresh);
-        return fresh;
+        return { fresh, more: order.length >= SEARCH_LIMIT && fresh.length > 0 }; // пришло то же самое — дальше ничего нет
     }
 
     async function runSearch() {
         const terms = dom.query.value.trim();
         if (!terms) { setStatus('Введите запрос'); dom.query.focus(); return; }
-        if (!teamId) { setStatus('Команда не выбрана — проверьте вход в Mattermost', 'bad'); return; }
+        if (!teamId) { // при открытии окна входа не было — возможно, уже вошли
+            crmSetBusy(dom.searchBtn, true);
+            await loadTeams();
+            crmSetBusy(dom.searchBtn, false);
+            if (!teamId) { setStatus('Команда не выбрана — проверьте вход в Mattermost', 'bad'); return; }
+        }
 
         const seq = ++searchSeq;
         results = [];
         searchTerms = terms;
         searchQuery = withPeriod(terms);
         searchPage = 0;
+        threadOpen = false;
         hasMore = false;
         hiddenChannels.clear();
         collapsed.clear();
@@ -479,9 +488,10 @@
         setStatus('');
 
         try {
-            const fresh = await fetchPage(0);
+            const { fresh, more } = await fetchPage(0);
             if (seq !== searchSeq) return;
             results = fresh;
+            hasMore = more;
             drawChannelBar();
             drawResults();
             addRecent(terms);
@@ -504,17 +514,23 @@
     async function loadMore() {
         const btn = document.getElementById('mms-more');
         const seq = searchSeq;
+        if (loadingMore === seq) return;
+        loadingMore = seq;
         crmSetBusy(btn, true);
         try {
-            const fresh = await fetchPage(searchPage + 1);
+            const { fresh, more } = await fetchPage(searchPage + 1);
             if (seq !== searchSeq) return;
             searchPage += 1;
             results = results.concat(fresh);
+            hasMore = more;
+            loadingMore = 0;
+            if (threadOpen) return; // список перерисуется, когда из треда вернутся
             drawChannelBar();
             drawResults();
         } catch (e) {
             if (seq !== searchSeq) return;
-            crmSetBusy(btn, false);
+            loadingMore = 0;
+            crmSetBusy(document.getElementById('mms-more'), false);
             crmToast(errorText(e), 'error', { title: 'Mattermost' });
         }
     }
@@ -525,7 +541,8 @@
         const rootId = post.root_id || post.id;
         const seq = searchSeq;
         const place = dom.results.scrollTop;
-        const back = () => { drawChannelBar(); drawResults(); dom.results.scrollTop = place; };
+        threadOpen = true;
+        const back = () => { threadOpen = false; drawChannelBar(); drawResults(); dom.results.scrollTop = place; };
         dom.channelBar.classList.add('crm-hidden');
         dom.results.innerHTML = '<div class="crm-loading"><span class="crm-spinner"></span>Загружаю тред…</div>';
 
@@ -617,6 +634,7 @@
         results = [];
         searchTerms = '';
         hasMore = false;
+        threadOpen = false;
         hiddenChannels.clear();
         dom.channelBar.classList.add('crm-hidden');
         dom.channelBar.innerHTML = '';

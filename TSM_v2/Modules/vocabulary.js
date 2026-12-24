@@ -552,11 +552,29 @@ async function getwordsets(studentId) {
 
     allWordSets = loadedSets.filter(Boolean);
     globalWordsCounter = allWordSets.reduce((acc, s) => acc + s.words.length, 0);
+    if (!allWordSets.length) {
+        showAllSetsFailed(sets.length, () => getwordsets(studentId));
+        return;
+    }
+    dropMissingSelection();
     /* После операции список перечитан — применяем поиск, который остался в поле */
     liveSearch(tsmById("searchwordinput").value);
     tsmById("searchwordinput").classList.remove("tsm-hidden");
     finishTask(`${vocabLangLabel(subject)} · слов: ${globalWordsCounter}, наборов: ${allWordSets.length}${failedSets ? `, не загружено: ${failedSets}` : ""}`, failedSets ? "warn" : "search");
     if (failedSets) createNotify(`Не удалось загрузить наборов: ${failedSets} из ${sets.length}. Список слов неполный — нажмите «Загрузить» ещё раз`, "error");
+}
+
+/* Ни один набор не загрузился: без этого на экране навсегда оставалась заглушка загрузки */
+function showAllSetsFailed(total, retry) {
+    finishTask("Ошибка загрузки", "warn");
+    tsmById("wordsout").innerHTML = tsmEmptyState("alert", "Не удалось загрузить слова", `Не загрузился ни один набор из ${total}. Повторите через минуту`, tsmRetryButton());
+    tsmQuery("#wordsout .tsm-empty-retry")?.addEventListener("click", retry);
+}
+
+/* Удалённые слова не должны оставаться в выборе после остановленной операции */
+function dropMissingSelection() {
+    const present = new Set(allWordIds());
+    selectedWordIds.forEach((id) => { if (!present.has(id)) selectedWordIds.delete(id); });
 }
 
 /* ---------- Рендер ---------- */
@@ -889,6 +907,11 @@ async function loadMobileWords() {
         })
     }));
     globalWordsCounter = records.size;
+    if (!allWordSets.length) {
+        showAllSetsFailed(sets.length, loadMobileWords);
+        return;
+    }
+    dropMissingSelection();
     /* После операции список перечитан — применяем поиск, который остался в поле */
     liveSearch(tsmById("searchwordinput").value);
     tsmById("searchwordinput").classList.remove("tsm-hidden");
@@ -1071,8 +1094,12 @@ wordsOut.addEventListener("change", (event) => {
         const id = event.target.closest(".tsm-word-row").dataset.wordId;
         if (event.target.checked) selectedWordIds.add(id);
         else selectedWordIds.delete(id);
-        syncGroupToggle(box);
     }
+    /* Одно слово бывает в нескольких наборах — его галочки меняются вместе */
+    tsmQueryAll('#wordsout [name="checkfordel"]').forEach((chk) => {
+        chk.checked = selectedWordIds.has(chk.closest(".tsm-word-row").dataset.wordId);
+    });
+    tsmQueryAll("#wordsout .tsm-words-box").forEach(syncGroupToggle);
     updateSelectionInfo();
 });
 

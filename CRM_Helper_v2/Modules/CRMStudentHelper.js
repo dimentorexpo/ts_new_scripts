@@ -57,8 +57,8 @@
 
     // Бренд по serviceTypeKey (KC.html): есть adult → Skyeng; иначе kids/junior/klp/… → Skysmart; иначе Skyeng
     const KIDS_MARKERS = ['kids', 'junior', 'klp', 'preschool', 'homeschool', 'skysmart', 'chess_kids', 'mini_course_kids', 'f2g_kids', 'computer_courses'];
-    // КМ снято: «снят с КМ», «не на КМ», «КМ завершён». «Не снят с КМ» и «КМ не завершён» сюда не попадают.
-    const KM_OFF_RE = /(?<!(?:^|[^а-яё])не[ \t]+)(?<![а-яё])(?:снят[аоы]?|снял[аи]?)[ \t]+с[ \t]+(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)(?![а-яё])|(?<![а-яё])не[ \t]+на[ \t]+(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)(?![а-яё])|(?<![а-яё])(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)[ \t]*[-–—:]?[ \t]*заверш[её]н[аоы]?(?![а-яё])/gi;
+    // КМ снято: «снят с КМ», «не на КМ», «КМ завершён», «КМ снято». «Не снят с КМ» и «КМ не завершён» сюда не попадают.
+    const KM_OFF_RE = /(?<!(?:^|[^а-яё])не[ \t]+)(?<![а-яё])(?:снят[аоы]?|снял[аи]?)[ \t]+с[ \t]+(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)(?![а-яё])|(?<![а-яё])не[ \t]+на[ \t]+(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)(?![а-яё])|(?<![а-яё])(?:км|кризис[а-яё]*(?:[ \t]+сопровожд[а-яё]*)?)(?:[ \t]*[-–—:]?[ \t]*заверш[её]н[аоы]?|[ \t]+снято?)(?![а-яё])/gi;
     const KM_NOTE_RE = /(?<![а-яёa-z])км(?![а-яёa-z])|кризис|работе км/i;
 
     // ── Кеш по пользователю ─────────────────────────────────────────────────
@@ -524,13 +524,14 @@
         let today = null, tasks = null;
         if (extra) {
             if (futArr) {
-                // Начавшийся урок мог уже уйти из «будущих» в историю — берём его оттуда, пока он идёт
+                // Начавшиеся и прошедшие уроки уходят из «будущих» в историю — сегодняшние берём и оттуда
                 const nowMs = Date.now(), seen = new Set(futArr.map((l) => l.startedAt + '|' + lessonSvcId(l)));
-                const liveHist = (arr(hr) || []).filter((l) => ts(l) <= nowMs && ts(l) > nowMs - LESSON_LIVE_MIN * 6e4
+                const startedHist = (arr(hr) || []).filter((l) => ts(l) <= nowMs
                     && !MISS.includes(l.status) && !/cancel/i.test(l.status || '') && !seen.has(l.startedAt + '|' + lessonSvcId(l)));
-                today = todayLessons(futArr.concat(liveHist));
+                today = todayLessons(futArr.concat(startedHist));
+                if (!today.length && !arr(hr)) today = null; // история не загрузилась: «уроков нет» утверждать нельзя
                 // Услуга и преподаватель: из урока, а если там пусто — из списка услуг ученика
-                for (const l of today) {
+                for (const l of today || []) {
                     const sv = services.find((x) => String(x.id) === l.sid);
                     if (sv) {
                         l.key = l.key || sv.key;
@@ -623,7 +624,7 @@
             // Событие 3: низкий баланс / баланс кончился
             if (b !== null) {
                 if (b >= 1 && b <= 4 && !x.corp && !bfActive) {
-                    const pr = known(x.promo) && x.promo ? x.promo : null;
+                    const pr = known(x.promo) && x.promo && !x.promo.expired ? x.promo : null; // просроченный код клиенту не предлагаем
                     const code = pr?.name ? pr.name : '{промокод}';
                     const dt = pr?.expiredAt ? fmtDate(pr.expiredAt) : '{срок действия промокода}';
                     const tail = `дарю вам промокод «${code}». Он даёт до {сколько уроков в подарок} уроков за оплату от {за сколько оплаченных занятий} занятий, промо нужно активировать до оплаты, в окне промокодов. Промо активен до ${dt} включительно, не упустите выгоду.`;
@@ -747,7 +748,7 @@
         if (S.level === 'live') return `Урок идёт сейчас · с ${esc(hhmm(S.live[0].at))} (${cdSpan('live', S.live[0].at)})`;
         if (S.level === 'soon') return `Скоро: ${esc(hhmm(S.soon[0].at))} · через ${cdSpan('soon', S.soon[0].at)}`;
         if (S.level === 'later') return `Сегодня ещё ${S.later.length} шт.: ${esc(S.later.map((l) => hhmm(l.at)).join(', '))}`;
-        return `Все ${total} прошли`;
+        return total === 1 ? `Урок в ${esc(hhmm(S.done[0].at))} прошёл` : `Все ${total} прошли`;
     }
     function lessonsChip(d) {
         const S = lessonsLevel(d.today);
@@ -1063,6 +1064,7 @@
     }
 
     function renderBlock(doc) {
+        if (state.id && state.id !== personId()) return; // ответ пришёл, когда страницу ученика уже закрыли
         let block = doc.getElementById(BLOCK_ID);
         const header = doc.querySelector(HEADER_SEL);
         if (!header) return;

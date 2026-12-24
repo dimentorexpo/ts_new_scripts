@@ -2352,7 +2352,8 @@ async function runDiagnostics() {
     sessions.forEach((session, index) => {
       if (index > 0) {
         const prev = sessions[index - 1];
-        let gap = minutesOf(session.start) - minutesOf(prev.end);
+        const [start, end] = [minutesOf(session.start), minutesOf(prev.end)];
+        let gap = start == null || end == null ? NaN : start - end; // время неизвестно — о перерыве молчим
         if (gap < -720) gap += 1440; // урок через полночь
         const changed = `${prev.browser}|${prev.os}` !== `${session.browser}|${session.os}`;
         if (Number.isFinite(gap) || changed) {

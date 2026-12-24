@@ -107,6 +107,7 @@
 
     let activePreset = 'defaultQuery';
     let searchSeq = 0;
+    let openedKey = ''; // задача, открытая по номеру из поля поиска
 
     /* ---------- Избранное ---------- */
 
@@ -150,18 +151,31 @@
     const isFav = (key) => favs.some((f) => f.key === key);
 
     function toggleFav(item) {
-        if (isFav(item.key)) {
+        const remove = isFav(item.key);
+        favs = loadFavs(); // список могла изменить другая вкладка
+        if (remove) {
             favs = favs.filter((f) => f.key !== item.key);
             crmToast(`${item.key} убрана из избранного`, 'info', { duration: 1800 });
         } else {
-            favs.push({ id: item.id, key: item.key, title: item.title });
+            if (!isFav(item.key)) favs.push({ id: item.id, key: item.key, title: item.title });
             crmToast(`${item.key} в избранном`, 'success', { duration: 1800 });
         }
         saveFavs();
-        document.querySelectorAll(`#AF_Jira .jira-row[data-key="${CSS.escape(item.key)}"] .jira-fav`)
-            .forEach((b) => b.classList.toggle('is-on', isFav(item.key)));
+        syncFavs();
+    }
+
+    /** Звёзды в результатах и список «Избранное» — по текущему favs. */
+    function syncFavs() {
+        document.querySelectorAll('#AF_Jira .jira-row')
+            .forEach((row) => row.querySelector('.jira-fav')?.classList.toggle('is-on', isFav(row.dataset.key)));
         if (activePreset === 'favouriteBugs') renderFavs();
     }
+
+    // Избранное или историю изменили в другой вкладке
+    window.addEventListener('storage', (e) => {
+        if (e.key === FAV_KEY) { favs = loadFavs(); syncFavs(); }
+        else if (e.key === RECENT_KEY) { recent = loadRecent(); renderRecent(); }
+    });
 
     /* ---------- История запросов ---------- */
 
@@ -182,7 +196,7 @@
     function addRecent(query) {
         const q = String(query || '').trim();
         if (q.length < 2) return; // «ДЗ» и подобные короткие запросы тоже запоминаем
-        recent = [q, ...recent.filter((x) => x !== q)].slice(0, RECENT_MAX);
+        recent = [q, ...loadRecent().filter((x) => x !== q)].slice(0, RECENT_MAX);
         saveRecent();
         renderRecent();
     }
@@ -264,9 +278,15 @@
         const pages = Math.ceil(total / PAGE_SIZE);
         if (pages <= 1) { els.pages.innerHTML = ''; return; }
         const current = Math.floor(start / PAGE_SIZE);
-        els.pages.innerHTML = Array.from({ length: pages }, (_, i) =>
-            `<button type="button" class="crm-btn crm-btn-sm ${i === current ? 'is-active' : ''}" data-start="${i * PAGE_SIZE}">${i + 1}</button>`
-        ).join('');
+        // Первая, последняя и соседние с текущей: у широкого запроса страниц бывают сотни
+        let prev = -1;
+        els.pages.innerHTML = Array.from({ length: pages }, (_, i) => i)
+            .filter((i) => i === 0 || i === pages - 1 || Math.abs(i - current) <= 2)
+            .map((i) => {
+                const gap = i - prev > 1 ? '<span class="crm-label">…</span>' : '';
+                prev = i;
+                return `${gap}<button type="button" class="crm-btn crm-btn-sm ${i === current ? 'is-active' : ''}" data-start="${i * PAGE_SIZE}">${i + 1}</button>`;
+            }).join('');
     }
 
     /* ---------- Пресеты ---------- */
@@ -314,12 +334,14 @@
             renderFavs();
             return;
         }
+        // В поле остался номер уже открытой задачи — к новому поиску он не относится
+        if (run && openedKey && els.text.value.trim().toUpperCase() === openedKey) els.text.value = '';
         if (preset.custom) {
             els.jql.value = localStorage.getItem('customquery') || '';
         } else {
             els.jql.value = currentJql();
         }
-        if (run) search();
+        if (run) search({ allowKey: false });
     }
 
     /* ---------- Поиск ---------- */
@@ -354,7 +376,9 @@
         if (!rows.length || !box.content.querySelector(`td.${SUPPORT_FIELD}`)) return null;
 
         const items = rows.map((tr) => {
-            const link = tr.querySelector('td.summary a[href*="/browse/"]');
+            // У подзадачи в ячейке первой может стоять ссылка на родителя — берём ссылку на саму задачу
+            const links = [...tr.querySelectorAll('td.summary a[href*="/browse/"]')];
+            const link = links.find((a) => a.getAttribute('href').split(/[?#]/)[0].endsWith(`/${tr.dataset.issuekey}`)) || links[links.length - 1];
             const key = tr.dataset.issuekey || link?.getAttribute('href').match(/browse\/([A-Z][A-Z0-9_]*-\d+)/i)?.[1] || '';
             const count = parseFloat((tr.querySelector(`td.${SUPPORT_FIELD}`)?.textContent || '').replace(/[\s,]/g, ''));
             const pic = tr.querySelector('td.priority img')?.getAttribute('src') || '';
@@ -425,12 +449,14 @@
 
     const needsLogin = (e) => !!e.login || e.status === 401 || e.status === 403;
 
-    /** Новый поиск по полям окна. */
-    function search() {
+    /** Новый поиск по полям окна. allowKey: false — номер задачи в поле искать как обычный текст. */
+    function search({ allowKey = true } = {}) {
         const query = els.text.value.trim();
 
-        // Номер задачи — сразу открываем её карточку.
-        if (/^[A-Za-z][A-Za-z0-9]+-\d+$/.test(query)) {
+        const custom = !!presetById.get(activePreset)?.custom;
+
+        // Номер задачи — сразу открываем её карточку. В «Своём JQL» поле с текстом не участвует.
+        if (allowKey && !custom && /^[A-Za-z][A-Za-z0-9]+-\d+$/.test(query)) {
             quickOpen(query.toUpperCase());
             return;
         }
@@ -440,7 +466,6 @@
             crmToast('Введите JQL-запрос', 'warning');
             return;
         }
-        const custom = !!presetById.get(activePreset)?.custom;
         if (!custom) els.jql.value = jql;
         runSearch({ jql, query: custom ? '' : query }, 0);
     }
@@ -493,6 +518,7 @@
             if (seq !== searchSeq) return;
             const fields = issue.fields || {};
             const count = fields[SUPPORT_FIELD];
+            openedKey = key;
             showMessage(''); // убираем итоги прошлого поиска
             els.list.innerHTML = rowHtml({
                 key: String(issue.key || key),
@@ -504,8 +530,10 @@
             loadPriorityIcons(els.list);
         } catch (e) {
             if (seq !== searchSeq) return;
-            if (e.status === 404) showMessage(`Задача ${key} не найдена, или у вас нет к ней доступа.`);
-            else showMessage(needsLogin(e) ? LOGIN_TEXT : `Не удалось найти задачу: ${e.message}`, true);
+            if (e.status === 404) { // «windows-10» только похоже на номер
+                crmToast(`Задачи ${key} нет или к ней нет доступа. Ищу по тексту.`, 'info');
+                search({ allowKey: false });
+            } else showMessage(needsLogin(e) ? LOGIN_TEXT : `Не удалось найти задачу: ${e.message}`, true);
         } finally {
             if (seq === searchSeq) crmSetBusy(els.go, false);
         }

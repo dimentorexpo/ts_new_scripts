@@ -296,6 +296,7 @@
         const p = audioCRM.play();
         if (p && p.catch) {
             p.catch((e) => {
+                if (e.name === 'AbortError') return; // остановили или сменили звук, пока он загружался
                 resetTestButton();
                 crmToast(`Звук не воспроизводится (${e.name}). Проверьте ссылку на файл.`, 'error');
             });
@@ -477,20 +478,31 @@
         return true;
     }
 
-    /** Тема TroubleShooter лежит в chrome.storage; в файле — ключ tsDarkTheme со значением '1' или '0'. */
-    const readTsTheme = () => new Promise((resolve) => {
+    /**
+     * Переключатели из chrome.storage (нужны и на других сайтах): ключ → строка для окна импорта.
+     * В файле — '1' или '0'. Пока не меняли, оба включены.
+     */
+    const SHARED_FLAGS = {
+        [TS_THEME_KEY]: (on) => `Тема TroubleShooter: ${on ? 'тёмная' : 'светлая'}`,
+        [MUTE_LESSON_KEY]: (on) => `Без звука начала урока: ${on ? 'да' : 'нет'}`
+    };
+    const isSharedFlag = (key) => Object.prototype.hasOwnProperty.call(SHARED_FLAGS, key);
+
+    const readSharedFlag = (key) => new Promise((resolve) => {
         try {
-            chrome.storage.local.get(TS_THEME_KEY, (res) => {
-                const failed = chrome.runtime.lastError || typeof res?.[TS_THEME_KEY] !== 'boolean';
-                resolve(failed ? null : res[TS_THEME_KEY]);
+            chrome.storage.local.get(key, (res) => {
+                const failed = chrome.runtime.lastError || typeof res?.[key] !== 'boolean';
+                resolve(failed ? null : res[key]);
             });
         } catch (_) { resolve(null); }
     });
 
     $('savesettingstofileCRM').onclick = async () => {
         const data = {};
-        const tsDark = await readTsTheme();
-        if (tsDark !== null) data[TS_THEME_KEY] = tsDark ? '1' : '0';
+        for (const key of Object.keys(SHARED_FLAGS)) {
+            const on = await readSharedFlag(key);
+            if (on !== null) data[key] = on ? '1' : '0';
+        }
         for (let i = 0; i < localStorage.length; i++) {
             const key = localStorage.key(i);
             if (EXPORT_KEYS.test(key)) data[key] = localStorage.getItem(key);
@@ -587,9 +599,9 @@
             }
 
             const all = Object.entries(parsed)
-                .filter(([k]) => EXPORT_KEYS.test(k) || k === TS_THEME_KEY)
+                .filter(([k]) => EXPORT_KEYS.test(k) || isSharedFlag(k))
                 .map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)])
-                .filter(([k, v]) => (k === TS_THEME_KEY ? /^[01]$/.test(v) : isValidSetting(k, v)));
+                .filter(([k, v]) => (isSharedFlag(k) ? /^[01]$/.test(v) : isValidSetting(k, v)));
             if (!all.length) {
                 crmToast('В файле нет настроек расширения', 'warning', { title: 'Импорт' });
                 return;
@@ -597,15 +609,19 @@
 
             const file = Object.fromEntries(all);
             const reminders = remindersToAdd(file.crm_reminders_v2);
-            const tsDark = file[TS_THEME_KEY] === undefined ? null : file[TS_THEME_KEY] === '1';
-            const tsChanged = tsDark !== null && tsDark !== ((await readTsTheme()) !== false);
+            const flags = {}; // изменившиеся переключатели из chrome.storage
+            for (const key of Object.keys(SHARED_FLAGS)) {
+                if (file[key] === undefined) continue;
+                const on = file[key] === '1';
+                if (on !== ((await readSharedFlag(key)) !== false)) flags[key] = on;
+            }
             // Автовзятие включают только вручную; напоминаниями владеет bg.js.
             const autoSkipped = file.skyauto_enabled === '1' && localStorage.getItem('skyauto_enabled') !== '1';
-            const entries = all.filter(([k, v]) => k !== TS_THEME_KEY && k !== 'crm_reminders_v2' &&
+            const entries = all.filter(([k, v]) => !isSharedFlag(k) && k !== 'crm_reminders_v2' &&
                 !(k === 'skyauto_enabled' && v === '1') && localStorage.getItem(k) !== v);
 
             const lines = describeChanges(entries);
-            if (tsChanged) lines.push(`Тема TroubleShooter: ${tsDark ? 'тёмная' : 'светлая'}`);
+            for (const [key, on] of Object.entries(flags)) lines.push(SHARED_FLAGS[key](on));
             if (reminders.length) lines.push(`Напоминания: добавятся к вашим — ${reminders.length}`);
             if (!lines.length) {
                 crmToast(autoSkipped ? 'Всё остальное уже совпадает. Автовзятие включается только вручную.' : 'Настройки уже совпадают с файлом', 'info', { title: 'Импорт' });
@@ -625,8 +641,8 @@
             for (const [k, v] of entries) {
                 try { localStorage.setItem(k, v); } catch (_) { failed++; } // хранилище переполнено
             }
-            if (tsChanged) {
-                try { chrome.storage.local.set({ [TS_THEME_KEY]: tsDark }, () => { if (chrome.runtime.lastError) console.warn('[Settings] тема не сохранена'); }); } catch (_) { failed++; }
+            if (Object.keys(flags).length) {
+                try { chrome.storage.local.set(flags, () => { if (chrome.runtime.lastError) console.warn('[Settings] переключатели не сохранены'); }); } catch (_) { failed++; }
             }
             for (const reminder of reminders) if (!(await sendReminder(reminder))) failed++;
             // Отдел живёт ещё и в chrome.storage — переносим туда восстановленное значение.

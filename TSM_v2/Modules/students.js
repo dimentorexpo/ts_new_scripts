@@ -309,17 +309,18 @@ tsmById("actualizestudreportkids").addEventListener("click", actualizeReports);
 const STUD_HW_PATH = "/api/v2/rooms/history/by-stk";
 const STUD_SUBJECT_RE = /\/kids\/([a-z][a-z-]*)\//i;
 
-/* Предмет преподавателя: 1) из адреса vimbox.skyeng.ru/kids/<предмет>/...;
-   2) из ссылки «Уроки» в левом меню teacher.skyeng.ru;
-   3) из любой ссылки на /kids/<предмет>/ на странице; 4) запасной вариант. */
-function detectTeacherSubject(fallback) {
+/* Предмет ученика: 1) раздел списка, в котором он находится (если это предмет);
+   2) адрес vimbox.skyeng.ru/kids/<предмет>/...; 3) ссылка «Уроки» в левом меню teacher.skyeng.ru;
+   4) любая ссылка на /kids/<предмет>/ на странице; 5) английский. */
+function detectTeacherSubject(section) {
+    if (SUBJECT_MAP[section] || SUBJECTS.has(section)) return section;
     const fromUrl = location.href.match(STUD_SUBJECT_RE);
     if (fromUrl) return fromUrl[1].toLowerCase();
     const link = document.querySelector('a[data-qa-id="left-menu-item:Уроки"][href*="/kids/"]')
         || document.querySelector('a[href*="vimbox.skyeng.ru/kids/"]');
     const fromLink = link?.href.match(STUD_SUBJECT_RE);
     if (fromLink) return fromLink[1].toLowerCase();
-    return SUBJECT_MAP[fallback] ? fallback : "english";
+    return "english";
 }
 const STUD_HW_TYPES = {
     homework: "Домашняя работа",

@@ -3,7 +3,6 @@
    ========================================================= */
 
 const MESSENGER_WEB_LINK = "https://mm-time.skyeng.tech/skyeng/pl/";
-const SERVICE_HOSTS = ["skyeng.autofaq.ai", "crm2.skyeng.ru"];
 const TSM_TOAST_TTL = 3500;
 const TSM_TOAST_ACTION_TTL = 10000;
 const TSM_TOAST_LIMIT = 4;
@@ -958,7 +957,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             break;
 
         case "CallMMComment":
-            if (SERVICE_HOSTS.includes(location.host)) handleMMComment(message.Chatid);
+            handleMMComment(message.Chatid);
             break;
 
         case "copyToClipboard":
@@ -1021,13 +1020,14 @@ async function handleMMComment(chatId) {
 
     const messlink = MESSENGER_WEB_LINK + encodeURIComponent(chatId);
 
-    if (location.host === "crm2.skyeng.ru") {
+    if (location.href.includes("skyeng.autofaq.ai/tickets/assigned")) {
+        const sent = await sendCommentTSM(`Передано в канал #techsupport: <a href="${messlink}" target="_blank" rel="noopener">ссылка</a>`);
+        createNotify(sent ? "Передано в #techsupport, комментарий добавлен в тикет" : "Передано в #techsupport, но комментарий в тикет не добавлен", sent ? "message" : "error");
+    } else {
+        /* Подтверждение нужно на любой странице: без него сообщение отправляли повторно */
         const copied = await copyToClipboardTSM(messlink);
         const suffix = copied ? ", ссылка скопирована" : "";
         createToast(`Передано в #techsupport${suffix}: <a href="${escapeHTML(messlink)}" target="_blank" rel="noopener">открыть пост</a>`, "ok", true, 6000);
-    } else if (location.href.includes("skyeng.autofaq.ai/tickets/assigned")) {
-        const sent = await sendCommentTSM(`Передано в канал #techsupport: <a href="${messlink}" target="_blank" rel="noopener">ссылка</a>`);
-        createNotify(sent ? "Передано в #techsupport, комментарий добавлен в тикет" : "Передано в #techsupport, но комментарий в тикет не добавлен", sent ? "message" : "error");
     }
 }
 

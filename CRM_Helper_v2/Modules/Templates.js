@@ -63,7 +63,16 @@
   function dropOutdatedDrafts(templates) {
     const old = templates.filter(isOutdated);
     if (!old.length) return;
-    old.forEach((tpl) => delete state.drafts[tpl.id]);
+    state.drafts = loadDrafts();
+    old.filter(isOutdated).forEach((tpl) => delete state.drafts[tpl.id]);
+    saveDrafts();
+  }
+
+  /** Меняет правку одного шаблона (null — убрать). Список перечитываем: его могла изменить другая вкладка. */
+  function setDraft(id, draft) {
+    state.drafts = loadDrafts();
+    if (draft) state.drafts[id] = draft;
+    else delete state.drafts[id];
     saveDrafts();
   }
 
@@ -692,8 +701,7 @@
       return;
     }
     state.sent.set(tpl.id, text);
-    delete state.drafts[tpl.id];
-    saveDrafts();
+    setDraft(tpl.id, null);
     els.textarea.value = tpl.body;
     updatePreviewMeta();
     setPreviewStatus(`${message}. В окне снова исходный шаблон.`);
@@ -703,8 +711,7 @@
     const tpl = getSelectedTemplate();
     if (!tpl || !state.sent.has(tpl.id)) return;
     const text = state.sent.get(tpl.id);
-    state.drafts[tpl.id] = { text, base: fingerprint(tpl.body) };
-    saveDrafts();
+    setDraft(tpl.id, { text, base: fingerprint(tpl.body) });
     els.textarea.value = text;
     updatePreviewMeta();
     setPreviewStatus('Ваша правка возвращена');
@@ -760,8 +767,7 @@
 
     if (!tpl) return;
 
-    delete state.drafts[tpl.id];
-    saveDrafts();
+    setDraft(tpl.id, null);
 
     els.textarea.value = tpl.body;
     updatePreviewMeta();
@@ -990,14 +996,13 @@
 
     const text = els.textarea.value;
     if (normalizeEol(text) === tpl.body || !text.trim()) {
-      delete state.drafts[tpl.id];
+      setDraft(tpl.id, null);
     } else {
       // Правку по старой версии оставляем помеченной, даже если её продолжают менять
       const base = isOutdated(tpl) ? state.drafts[tpl.id].base : fingerprint(tpl.body);
-      state.drafts[tpl.id] = { text, base };
+      setDraft(tpl.id, { text, base });
     }
 
-    saveDrafts();
     updatePreviewMeta();
   });
 

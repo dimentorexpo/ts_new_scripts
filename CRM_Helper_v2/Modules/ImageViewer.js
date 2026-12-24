@@ -150,9 +150,9 @@
             offset = { x: 0, y: 0 };
         } else if (anchor) {
             // Точка под курсором должна остаться на месте при изменении зума.
-            const rect = imgEl.getBoundingClientRect();
-            const cx = anchor.x - (rect.left + rect.width / 2) - offset.x;
-            const cy = anchor.y - (rect.top + rect.height / 2) - offset.y;
+            // Центр берём из раскладки, без transform: getBoundingClientRect во время анимации отдаёт промежуточное место.
+            const cx = anchor.x - (imgEl.offsetLeft + imgEl.offsetWidth / 2) - offset.x;
+            const cy = anchor.y - (imgEl.offsetTop + imgEl.offsetHeight / 2) - offset.y;
             const k = nextZoom / zoom;
             offset.x = offset.x - cx * (k - 1);
             offset.y = offset.y - cy * (k - 1);
