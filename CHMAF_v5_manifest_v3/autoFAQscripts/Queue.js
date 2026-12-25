@@ -111,6 +111,11 @@
         #AF_Queue .qg5-quote { color: #c3cfe4; font-size: 13px; }
         #AF_Queue .qg5-topics { gap: 6px; }
         #AF_Queue .qg5-types { gap: 4px; }
+        #AF_Queue .qg5-auto { display: grid; gap: 8px; }
+        #AF_Queue .qg5-auto[hidden] { display: none; }
+        #AF_Queue .qg5-auto-tags { display: flex; flex-wrap: wrap; gap: 4px 12px; max-height: 96px; overflow: auto; font-size: 13px; }
+        #AF_Queue .qg5-tag { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+        #AF_Queue .qg5-auto-log { display: grid; gap: 4px; max-height: 220px; overflow: auto; }
         #AF_Queue .qg5-types button { --q: 56,189,248; padding: 0 10px; font-size: 18px; color: rgba(var(--q), .72); background: rgba(var(--q), .1); transition: background .15s, color .15s, box-shadow .15s; }
         #AF_Queue .qg5-types [data-badge="student"] { --q: 52,211,153; }
         #AF_Queue .qg5-types [data-badge="teacher"] { --q: 167,139,250; }
@@ -232,12 +237,15 @@
 
     // Признак «оператор ответил». В выдаче history поля firstOperatorAnswerTime больше нет (проверено по ответам API),
     // поэтому для чатов «в очереди / в работе» (их единицы) смотрим сообщения чата: есть ли AnswerOperator / AnswerOperatorWithBot.
-    // Ответил — запоминаем навсегда; не ответил — перепроверяем: чат у оператора при каждом обновлении (первый ответ
-    // дают в течение минуты, с редкой проверкой крестик висел после ответа), чат без оператора — раз в 30 с. Для закрытых лишних запросов не делаем.
+    // Ответил — запоминаем навсегда; не ответил — перепроверяем: чат у оператора (или уже побывавший у него — после ответа
+    // он может вернуться в очередь) и чат, где ещё идёт минута на ответ, при каждом обновлении: с редкой проверкой крестик
+    // висел после ответа. Остальные — раз в 30 с. Для закрытых лишних запросов не делаем.
     const answeredCache = new Map(); // conversationId → { v: boolean, at: ms }
     const ANSWER_RECHECK_MS = 30_000;
     const ASSIGNED_RECHECK_MS = 2_000; // защита от повторных запросов при частых перерисовках
     const isLiveStatus = (el) => el?.status === 'AssignedToOperator' || el?.status === 'OnOperator';
+    // Мог ли ответ появиться с прошлой проверки только что
+    const answerMayAppear = (el) => el.status === 'AssignedToOperator' || el.stats?.participatingOperators?.length > 0 || isAfrtOpen(el);
     async function loadAnswerFlags(items, everything = false) {
         const now = Date.now();
         const todo = items.filter(el => (everything || isLiveStatus(el)) && el.conversationId && (() => {
@@ -248,7 +256,7 @@
             if (topic.id === 'none' && isLiveStatus(el) && now - (answeredCache.get(el.conversationId)?.at || 0) > ANSWER_RECHECK_MS) return true;
             if (everything || el.stats?.firstOperatorAnswerTime) return false;
             const c = answeredCache.get(el.conversationId);
-            return !c || (c.v === false && now - c.at > (el.status === 'AssignedToOperator' ? ASSIGNED_RECHECK_MS : ANSWER_RECHECK_MS));
+            return !c || (c.v === false && now - c.at > (answerMayAppear(el) ? ASSIGNED_RECHECK_MS : ANSWER_RECHECK_MS));
         })());
         let changed = false;
         const queue = todo.slice();
@@ -644,7 +652,7 @@
         } else {
             list.innerHTML = warning + visibleItems.map(({ el, originalIndex }, i) => {
                 const fresh = i < freshCount;
-                const head = !freshCount ? '' : i === 0 ? '<div class="qg5-part fresh">Успеть ответить за минуту</div>'
+                const head = !freshCount ? '' : i === 0 ? `<div class="qg5-part fresh">Успеть ответить за минуту <span class="cx-t ok" title="Сколько чатов ещё можно успеть">${freshCount}</span></div>`
                     : i === freshCount ? '<div class="qg5-part">Ждут дольше</div>' : '';
                 const mine = el.status === 'AssignedToOperator' && myId && operatorIdOf(el) === myId;
                 const owner = el.status === 'AssignedToOperator' && !mine ? operatorNames.get(operatorIdOf(el)) : '';
@@ -688,9 +696,370 @@
                 window.QueueModule.render();
             };
         }
+        // «На паузе»: номера всех показанных чатов одной кнопкой
+        if (currentStatus() === 'ClosedTemporary' && visibleItems.length) {
+            const hashes = visibleItems.map(({ el }) => el.conversationId).filter(Boolean);
+            list.insertAdjacentHTML('afterbegin', `<div class="cx-r"><span class="cx-g"></span>
+                <button type="button" class="cx-b s" id="qg5-copy-hashes" title="По одному в строке, с учётом фильтров">${cxIcon('copy')}Скопировать хеши (${hashes.length})</button></div>`);
+            document.getElementById('qg5-copy-hashes').onclick = () => cxCopy(hashes.join('\n'), `Скопировано хешей: ${hashes.length}`);
+        }
         window.QueueModule.attachItemHandlers();
         window.QueueModule.updateTimers();
     };
+
+    // ─── Автоприём ─────────────────────────────────────────────────
+    // Сам берёт новые чаты ТП из очереди, пока идёт минута на первый ответ, и отправляет заданный текст.
+    // Выключается при перезагрузке страницы. Чужие чаты не трогает: берёт только те, у которых нет оператора.
+    const AUTO = {
+        CFG: 'qg5_auto_cfg', RETURN: 'qg5_auto_return', LOG: 'qg5_auto_log', DONE: 'qg5_auto_done', NEXT: 'qg5_auto_next',
+        LIMIT: 5,                          // не больше стольких ваших чатов в работе
+        TICK: 1000,                        // как часто проверять, не пора ли
+        IDLE: 3000,                        // брать было некого — очередь смотрим снова через столько
+        GAP_MIN: 3000, GAP_MAX: 4000,      // от взятия чата до следующего (с шагом TICK — не больше 5 с)
+        MAX_ERRORS: 3,                     // столько ошибок подряд — выключаемся
+        TAGS: ['серверные', 'разработка']  // какие теги из таблицы предлагать (по названию)
+    };
+    const auto = { on: false, timer: null, busy: false, errors: 0, myId: '', note: '', idleUntil: 0 };
+
+    const autoNotify = (text, type) => { if (typeof createAndShowButton === 'function') createAndShowButton(text, type); };
+    const autoRead = (key, fallback) => {
+        try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+    };
+    const autoWrite = (key, value) => {
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.warn('[Queue] Автоприём: не сохранено', e); }
+    };
+    // Для каждой категории клиента свой текст, тематика и теги. Текст пустой — такие чаты не берём
+    const AUTO_KINDS = [['student', 'Ученик'], ['teacher', 'Преподаватель'], ['parent', 'Родитель'], ['other', 'Остальные']];
+    let autoKind = 'student'; // какую категорию сейчас редактируют
+    const autoCfg = () => {
+        const saved = autoRead(AUTO.CFG, {}).kinds || {};
+        return Object.fromEntries(AUTO_KINDS.map(([k]) => [k, { text: '', link: '', theme: '', tags: [], ...saved[k] }]));
+    };
+    const autoKindOf = (el) => normalizeUserType(el?.channelUser?.payload?.userType);
+    const autoHasText = (cfg) => Object.values(cfg).some((c) => c.text.trim());
+
+    /** Показывает в настройках то, что сохранено для выбранной категории, и отмечает заполненные. */
+    function autoShowKind() {
+        const cfg = autoCfg();
+        document.getElementById('qg5-auto-text').value = cfg[autoKind].text;
+        document.getElementById('qg5-auto-link').value = cfg[autoKind].link;
+        const select = document.getElementById('qg5-auto-theme');
+        if (select.dataset.filled) {
+            select.value = cfg[autoKind].theme;
+            document.querySelectorAll('#qg5-auto-tags input').forEach((i) => { i.checked = cfg[autoKind].tags.includes(i.value); });
+        }
+        autoMarkKinds(cfg);
+        // По умолчанию очистка касается открытой категории, остальные отмечают галочками
+        document.querySelectorAll('#qg5-auto-clear-kinds input').forEach((i) => { i.checked = i.value === autoKind; });
+    }
+
+    /** Убирает тематику и теги у отмеченных категорий. Тексты и ссылки остаются. */
+    function autoClearMarks() {
+        const chosen = [...document.querySelectorAll('#qg5-auto-clear-kinds input:checked')].map((i) => i.value);
+        if (!chosen.length) { autoNotify('Отметьте, у каких категорий очистить', 'warning'); return; }
+        const kinds = autoCfg();
+        chosen.forEach((k) => { kinds[k].theme = ''; kinds[k].tags = []; });
+        autoWrite(AUTO.CFG, { kinds });
+        autoShowKind();
+        autoNotify(`Тематика и теги очищены: ${AUTO_KINDS.filter(([k]) => chosen.includes(k)).map(([, label]) => label).join(', ')}`, 'success');
+    }
+
+    function autoMarkKinds(cfg = autoCfg()) {
+        AUTO_KINDS.forEach(([k, label]) => {
+            const button = document.querySelector(`#qg5-auto-kind [data-v="${k}"]`);
+            if (button) button.textContent = cfg[k].text.trim() ? `${label} ✓` : label;
+        });
+    }
+
+    /** Запись в журнал. Только номер чата: имена и переписку не храним. */
+    function autoLog(cid, result, ok) {
+        autoWrite(AUTO.LOG, [{ at: Date.now(), cid, result, ok }, ...autoRead(AUTO.LOG, [])].slice(0, 50));
+        autoPaintLog();
+    }
+
+    function autoPaintLog() {
+        const box = document.getElementById('qg5-auto-log');
+        if (!box) return;
+        const rows = autoRead(AUTO.LOG, []);
+        box.innerHTML = rows.length ? rows.map((r) =>
+            `<div class="cx-r nw"><span class="cx-m cx-sm">${new Date(r.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+             <span class="cx-t ${r.ok ? 'ok' : 'bd'}">${cxIcon(r.ok ? 'check' : 'close')}</span><span class="cx-sm cx-g">${esc(r.result)}</span>
+             <button type="button" class="cx-b s" data-log="${esc(r.cid)}" title="Открыть переписку">${cxIcon('open')}</button></div>`).join('')
+            : '<span class="cx-m cx-sm">Пока пусто</span>';
+    }
+
+    /** Тематики и теги из таблицы «Темы» отдела ТП (тот же кэш, что у окна «Темы»). */
+    async function autoLoadLists() {
+        const themes = [], tags = [];
+        try {
+            const { TP_addrth: address } = await chrome.storage.local.get('TP_addrth');
+            if (!address) throw new Error('адрес таблицы тем не задан');
+            const key = `chmafThemesCache:${address}`;
+            const rows = (await chrome.storage.local.get(key))[key]?.rows || (await fetchGasJson(address, 20_000))?.result || [];
+            let section = null, inTags = false;
+            for (const [type, value] of rows) {
+                if (type === 'Темы') { section = { name: String(value ?? '').trim(), items: [] }; themes.push(section); inTags = false; }
+                else if (type === 'Тэги') { inTags = true; }
+                else if (type === '') { inTags = false; section = null; }
+                else if (inTags) tags.push({ name: String(type), value: String(value ?? '').trim() });
+                else if (section) section.items.push({ name: String(type), value: String(value ?? '').trim() });
+            }
+        } catch (e) {
+            console.warn('[Queue] Автоприём: темы и теги не загружены', e);
+        }
+        return { themes, tags };
+    }
+
+    async function autoFillSettings() {
+        const select = document.getElementById('qg5-auto-theme');
+        const tagBox = document.getElementById('qg5-auto-tags');
+        if (!select || select.dataset.filled) return;
+        const { themes, tags } = await autoLoadLists();
+        if (!themes.length && !tags.length) {
+            tagBox.innerHTML = '<span class="cx-m cx-sm">Темы и теги не загрузились. Откройте настройки ещё раз</span>';
+            return;
+        }
+        const offered = tags.filter((t) => AUTO.TAGS.includes(t.name.trim().toLowerCase()));
+        // Ранее отмеченные теги, которых в списке больше нет, убираем: галочки не видно, а тег бы ставился
+        if (tags.length) {
+            const kinds = autoCfg();
+            Object.values(kinds).forEach((k) => { k.tags = k.tags.filter((v) => offered.some((t) => t.value === v)); });
+            autoWrite(AUTO.CFG, { kinds });
+        }
+        const cfg = autoCfg()[autoKind];
+        select.dataset.filled = '1';
+        select.innerHTML = '<option value="">Тематику не ставить</option>' + themes.map((s) =>
+            `<optgroup label="${esc(s.name)}">${s.items.map((t) => `<option value="${esc(t.value)}">${esc(t.name)}</option>`).join('')}</optgroup>`).join('');
+        select.value = cfg.theme;
+        tagBox.innerHTML = offered.map((t) =>
+            `<label class="qg5-tag"><input type="checkbox" value="${esc(t.value)}" ${cfg.tags.includes(t.value) ? 'checked' : ''}>${esc(t.name)}</label>`).join('');
+    }
+
+    function autoSaveSettings() {
+        const select = document.getElementById('qg5-auto-theme');
+        const kinds = autoCfg();
+        const cfg = kinds[autoKind];
+        cfg.text = document.getElementById('qg5-auto-text').value;
+        cfg.link = document.getElementById('qg5-auto-link').value;
+        if (select.dataset.filled) { // пока списки не загружены, прежний выбор не затираем
+            cfg.theme = select.value;
+            cfg.tags = [...document.querySelectorAll('#qg5-auto-tags input:checked')].map((i) => i.value);
+        }
+        autoWrite(AUTO.CFG, { kinds });
+        autoMarkKinds(kinds);
+    }
+
+    function autoPaint() {
+        const button = document.getElementById('qg5-auto-toggle');
+        if (button) {
+            button.setAttribute('aria-pressed', String(auto.on));
+            button.classList.toggle('p', auto.on);
+            button.innerHTML = `${cxIcon(auto.on ? 'check' : 'play')}Автоприём ${auto.on ? 'включён' : 'выключен'}`;
+        }
+        const note = document.getElementById('qg5-auto-note');
+        if (note) note.textContent = auto.on ? auto.note : '';
+        // Плашка поверх страницы: автоприём работает и при закрытом окне очереди
+        let pill = document.getElementById('qg5-auto-pill');
+        if (!auto.on) { pill?.remove(); return; }
+        if (!pill) {
+            pill = document.createElement('button');
+            pill.id = 'qg5-auto-pill';
+            pill.type = 'button';
+            pill.title = 'Нажмите, чтобы выключить';
+            pill.style.cssText = 'position:fixed;left:14px;bottom:14px;z-index:2147483000;padding:8px 14px;border-radius:999px;border:1px solid #6ee7b7;background:#064e3b;color:#d1fae5;font:600 13px system-ui,sans-serif;cursor:pointer';
+            pill.onclick = () => autoStop('Автоприём выключен');
+            document.body.appendChild(pill);
+        }
+        pill.textContent = 'Автоприём включён · выключить';
+    }
+
+    function autoStop(message, type = 'info') {
+        auto.on = false;
+        clearInterval(auto.timer);
+        auto.timer = null;
+        autoPaint();
+        if (message) autoNotify(message, type);
+    }
+
+    async function autoStart() {
+        autoSaveSettings();
+        if (!autoHasText(autoCfg())) {
+            if (document.getElementById('qg5-auto-set').hidden) document.getElementById('qg5-auto-more').click();
+            autoNotify('Сначала впишите текст хотя бы для одной категории', 'warning');
+            return;
+        }
+        await autoFillSettings(); // заодно чистит теги, которые больше не предлагаются
+        const myId = await resolveMyOperatorId();
+        if (!myId) { autoNotify('ID оператора не выбран — автоприём не включён', 'warning'); return; }
+        Object.assign(auto, { on: true, myId, errors: 0, note: 'Жду новые чаты' });
+        clearInterval(auto.timer);
+        auto.idleUntil = 0;
+        auto.timer = setInterval(autoTick, AUTO.TICK);
+        autoPaint();
+        autoTick();
+    }
+
+    const autoBody = (status, groupList) => ({
+        serviceId: '361c681b-340a-4e47-9342-c7309e27e7b5', mode: 'Json', groupList, ...getDates(),
+        conversationStatuses: [status], orderBy: 'ts', orderDirection: 'Desc'
+    });
+
+    const autoConversation = async (cid) => {
+        const resp = await afApiFetch(`https://skyeng.autofaq.ai/api/conversations/${cid}`, { method: 'GET' });
+        if (resp?.ok === false) throw new Error(`HTTP ${resp.status}`);
+        return resp.json();
+    };
+
+    /** Один проход: не больше одного чата. Между вкладками проход идёт по очереди. */
+    async function autoTick() {
+        if (!auto.on || auto.busy) return;
+        auto.busy = true;
+        try {
+            const run = async (lock) => { if (lock !== null) await autoStep(); };
+            if (navigator.locks) await navigator.locks.request('chmaf-auto-take', { ifAvailable: true }, run);
+            else await run(true);
+        } catch (e) {
+            autoFail('', `Очередь не прочитана: ${e.message || e}`);
+        } finally {
+            auto.busy = false;
+            autoPaint();
+        }
+    }
+
+    function autoFail(cid, text) {
+        console.error('[Queue] Автоприём:', text, cid);
+        autoLog(cid, text, false);
+        auto.errors++;
+        if (auto.errors >= AUTO.MAX_ERRORS) autoStop(`Автоприём выключен: ${AUTO.MAX_ERRORS} ошибки подряд. Подробности в журнале`, 'error');
+        else autoNotify(`Автоприём: ${text}`, 'error');
+    }
+
+    async function autoStep() {
+        if (Date.now() < (Number(autoRead(AUTO.NEXT, 0)) || 0) || Date.now() < auto.idleUntil) return;
+        auto.idleUntil = Date.now() + AUTO.IDLE; // взяли чат — ниже снимается, дальше ждём только паузу NEXT
+        const cfg = autoCfg();
+        if (!autoHasText(cfg)) { autoStop('Автоприём выключен: все тексты пустые', 'warning'); return; }
+
+        const url = 'https://skyeng.autofaq.ai/api/conversations/history';
+        const queued = await fetchAllPages(url, autoBody('OnOperator', QUEUE_GROUPS.TP.ids), 1);
+        const done = Object.fromEntries(Object.entries(autoRead(AUTO.DONE, {})).filter(([, at]) => Date.now() - at < 24 * 3600_000));
+        const age = (el) => Date.now() - parseTs(el).getTime();
+        const fresh = queued
+            .filter((el) => el.conversationId && !done[el.conversationId] && !state.takingChats.has(el.conversationId) && age(el) < AFRT_MS && cfg[autoKindOf(el)].text.trim())
+            .sort((a, b) => age(b) - age(a)); // сначала тот, у кого времени меньше всего
+        auto.note = 'Жду новые чаты';
+        if (!fresh.length) { auto.errors = 0; return; }
+
+        const inWork = await fetchAllPages(url, autoBody('AssignedToOperator', Object.values(QUEUE_GROUPS).flatMap((g) => g.ids)), 3);
+        const mine = inWork.filter((el) => operatorIdOf(el) === auto.myId).length;
+        if (mine >= AUTO.LIMIT) { auto.note = `У вас уже ${mine} чатов, новые не беру`; return; }
+
+        for (const el of fresh) {
+            if (!auto.on) return;
+            const cid = el.conversationId;
+            const before = await autoConversation(cid);
+            // Уже кто-то взял или ответил — не наш чат
+            if (before?.status !== 'OnOperator' || operatorIdOf(before) || (before.messages || []).some(chmafIsOperatorAnswer)) continue;
+            done[cid] = Date.now(); // отмечаем до действий: второй раз этот чат не трогаем ни при каком исходе
+            autoWrite(AUTO.DONE, done);
+            auto.idleUntil = 0;
+            autoWrite(AUTO.NEXT, Date.now() + AUTO.GAP_MIN + Math.random() * (AUTO.GAP_MAX - AUTO.GAP_MIN));
+            state.takingChats.add(cid);
+            try { const kind = autoKindOf(el); await autoTake(cid, cfg[kind], AUTO_KINDS.find(([k]) => k === kind)[1]); } finally { state.takingChats.delete(cid); }
+            window.QueueModule.render();
+            return;
+        }
+    }
+
+    async function autoTake(cid, cfg, who) {
+        let stage = 'Не удалось взять чат';
+        try {
+            const resp = await afApiFetch('https://skyeng.autofaq.ai/api/conversation/assign', {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ command: 'DO_ASSIGN_CONVERSATION', conversationId: cid, assignToOperatorId: auto.myId })
+            });
+            if (resp?.ok === false) throw new Error(`HTTP ${resp.status}`);
+            stage = 'Чат взят, но текст не отправлен';
+            const conv = await autoConversation(cid);
+            if (operatorIdOf(conv) !== auto.myId) { autoLog(cid, 'Чат достался другому оператору, ничего не отправлено', false); return; }
+            if ((conv.messages || []).some(chmafIsOperatorAnswer)) { autoLog(cid, 'Взят, но клиенту уже ответили: текст не отправлен', true); return; }
+            await sendAnswersRequest({ sessionId: conv.sessionId, conversationId: cid, text: toParagraphHtml(cfg.text.trim()), ext: null, files: [] });
+
+            const link = cfg.link.trim();
+            if (link) {
+                stage = 'Текст отправлен, но заметка, тематика и теги не добавлены';
+                // Напрямую, а не через sendComment(): тот сбрасывает режим «Доработать» у оператора
+                await sendAnswersRequest({ sessionId: conv.sessionId, conversationId: cid, text: link, isComment: true });
+            }
+
+            stage = 'Текст отправлен, но тематика и теги не поставлены';
+            const elements = [];
+            if (cfg.theme) elements.push({ name: 'topicId', value: String(cfg.theme) });
+            if (cfg.tags.length) elements.push({ name: 'tags', value: [...new Set([...parseChatTags(conv.payload).map((t) => t.trim()).filter(Boolean), ...cfg.tags])] });
+            if (elements.length && !await setChatPayload(cid, elements, 'Тематика и теги не поставлены')) throw new Error('AutoFAQ не принял');
+
+            // Всё сделано — по желанию отдаём чат обратно: дальше AutoFAQ назначит, на кого назначит
+            let returned = false;
+            if (autoRead(AUTO.RETURN, false)) {
+                stage = 'Всё отправлено, но чат не вернулся в очередь';
+                const now = await autoConversation(cid);
+                if (operatorIdOf(now) === auto.myId) { // пока отправляли, чат могли забрать — чужое не трогаем
+                    const back = await afApiFetch('https://skyeng.autofaq.ai/api/conversation/assign', {
+                        method: 'POST', headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ command: 'DO_ASSIGN_CONVERSATION', conversationId: cid, assignToOperatorId: 'null' })
+                    });
+                    if (back?.ok === false) throw new Error(`HTTP ${back.status}`);
+                    returned = true;
+                }
+            }
+
+            auto.errors = 0;
+            autoLog(cid, `${who}: взят, текст отправлен${link ? ', заметка добавлена' : ''}${returned ? ', возвращён в очередь' : ''}`, true);
+        } catch (e) {
+            autoFail(cid, `${stage}: ${e.message || e}`);
+        }
+    }
+
+    function autoAttach() {
+        document.getElementById('qg5-auto-text').oninput = autoSaveSettings;
+        document.getElementById('qg5-auto-link').oninput = autoSaveSettings;
+        const back = document.getElementById('qg5-auto-return');
+        back.checked = autoRead(AUTO.RETURN, false);
+        back.onchange = () => autoWrite(AUTO.RETURN, back.checked);
+        document.getElementById('qg5-auto-clear').onclick = autoClearMarks;
+        // Стирается только журнал: список уже обработанных чатов остаётся, повторно им ничего не уйдёт
+        document.getElementById('qg5-auto-log-clear').onclick = () => { autoWrite(AUTO.LOG, []); autoPaintLog(); };
+        const kinds = document.getElementById('qg5-auto-kind');
+        kinds.onclick = (e) => {
+            const button = e.target.closest('[data-v]');
+            if (!button) return;
+            autoKind = cxSegSet(kinds, button.dataset.v);
+            autoShowKind();
+        };
+        autoShowKind();
+        document.getElementById('qg5-auto-theme').onchange = autoSaveSettings;
+        document.getElementById('qg5-auto-tags').onchange = autoSaveSettings;
+        document.getElementById('qg5-auto-toggle').onclick = () => (auto.on ? autoStop('Автоприём выключен') : autoStart());
+        // Открыта одна из двух панелей или ни одной
+        const panels = [['qg5-auto-more', 'qg5-auto-set', autoFillSettings], ['qg5-auto-journal', 'qg5-auto-journal-box', autoPaintLog]];
+        panels.forEach(([buttonId, boxId, fill]) => {
+            document.getElementById(buttonId).onclick = () => {
+                const open = document.getElementById(boxId).hidden;
+                panels.forEach(([b, x]) => {
+                    const on = open && x === boxId;
+                    document.getElementById(x).hidden = !on;
+                    document.getElementById(b).setAttribute('aria-pressed', String(on));
+                    document.getElementById(b).classList.toggle('p', on);
+                });
+                if (open) fill();
+            };
+        });
+        document.getElementById('qg5-auto-log').onclick = (e) => {
+            const cid = e.target.closest('[data-log]')?.dataset.log;
+            if (cid) cxOpenChat(cid);
+        };
+        autoPaint();
+    }
 
     window.QueueModule = {
         init: () => {
@@ -715,6 +1084,29 @@
                         </select></label>
                         <div class="cx-seg qg5-types" role="group" aria-label="Кто обратился">${types}</div>
                     </div>
+                    <div class="cx-r">
+                        <button type="button" class="cx-b s" id="qg5-auto-toggle" aria-pressed="false" title="Сам берёт новые чаты ТП и отправляет ваш текст"></button>
+                        <button type="button" class="cx-b s" id="qg5-auto-more" aria-pressed="false">${cxIcon('list')}Тексты и теги</button>
+                        <button type="button" class="cx-b s" id="qg5-auto-journal" aria-pressed="false">${cxIcon('clock')}Журнал</button>
+                        <span class="cx-m cx-sm" id="qg5-auto-note"></span>
+                    </div>
+                    <div class="cx-c qg5-auto" id="qg5-auto-set" hidden>
+                        <div class="cx-r">${cxSeg('qg5-auto-kind', AUTO_KINDS, autoKind)}</div>
+                        <textarea class="cx-ta" id="qg5-auto-text" placeholder="Что отправлять этой категории. Пусто — такие чаты не берём"></textarea>
+                        ${cxField('open', 'id="qg5-auto-link" type="text" placeholder="Ссылка в заметку чата (необязательно)"')}
+                        <label class="cx-f"><select id="qg5-auto-theme" aria-label="Тематика"><option value="">Тематику не ставить</option></select></label>
+                        <div class="qg5-auto-tags cx-scroll" id="qg5-auto-tags"><span class="cx-m cx-sm">Загружаю теги…</span></div>
+                        <label class="qg5-tag cx-sm" title="Для всех категорий. Если что-то не отправилось, чат останется у вас"><input type="checkbox" id="qg5-auto-return">После отправки возвращать чат в очередь</label>
+                        <div class="cx-r" id="qg5-auto-clear-kinds">
+                            <button type="button" class="cx-b s" id="qg5-auto-clear" title="Убрать тематику и теги у отмеченных категорий. Тексты и ссылки останутся">${cxIcon('clear')}Очистить тему и теги</button>
+                            ${AUTO_KINDS.map(([k, label]) => `<label class="qg5-tag cx-sm"><input type="checkbox" value="${k}">${label}</label>`).join('')}
+                        </div>
+                    </div>
+                    <div class="cx-c qg5-auto" id="qg5-auto-journal-box" hidden>
+                        <div class="cx-r nw"><span class="cx-m cx-sm cx-g">Последние действия</span>
+                            <button type="button" class="cx-b s" id="qg5-auto-log-clear" title="Стереть записи журнала">${cxIcon('clear')}Очистить журнал</button></div>
+                        <div class="qg5-auto-log cx-scroll" id="qg5-auto-log"></div>
+                    </div>
                     <div class="cx-r qg5-topics" id="qg5-topics" hidden></div>
                     <div id="qg5-data-list" class="cx-li cx-scroll" style="--mh:min(520px, 55vh)"></div>
                     <div class="cx-r nw">
@@ -725,6 +1117,7 @@
             `);
             hideWindowOnDoubleClick('AF_Queue');
             this.QueueModule.attachEvents();
+            autoAttach();
             state.globalTimerInterval = setInterval(this.QueueModule.updateTimers, 1000);
         },
 

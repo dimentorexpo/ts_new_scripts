@@ -5,7 +5,7 @@
 const win_TimetableUI = `
 <style>
     #AF_TimetableUI .tt-scroll { overflow: auto; max-height: min(560px, 60vh); border: 1px solid #2d3b54; border-radius: 13px; background: #0f192a; scrollbar-width: thin; scrollbar-color: #536a8e transparent; }
-    #AF_TimetableUI .tt-grid { display: grid; grid-template-columns: 52px repeat(7, minmax(122px, 1fr)); gap: 4px; min-width: 940px; padding: 0 6px 6px; }
+    #AF_TimetableUI .tt-grid { display: grid; grid-template-columns: 52px repeat(7, minmax(122px, 1fr)); gap: 4px; min-width: 940px; padding: 0 6px 6px; position: relative; }
     #AF_TimetableUI .tt-day { position: sticky; top: 0; z-index: 2; padding: 8px 0 6px; text-align: center; font-weight: 700; background: #0f192a; }
     #AF_TimetableUI .tt-day small { display: block; font-weight: 500; font-size: 12px; color: #a6b4cb; }
     #AF_TimetableUI .tt-day.now { color: #fff; background: #2f4f9e; border-radius: 0 0 10px 10px; } #AF_TimetableUI .tt-day.now small { color: #d5e0ff; }
@@ -13,6 +13,8 @@ const win_TimetableUI = `
     #AF_TimetableUI .tt-cell { display: grid; gap: 4px; align-content: start; min-height: 34px; border-radius: 9px; background: rgba(38, 52, 76, .28); min-width: 0; }
     #AF_TimetableUI .tt-cell:has(> *) { background: none; }
     #AF_TimetableUI .tt-cell.now { background: rgba(92, 130, 235, .2); box-shadow: 0 0 0 2px rgba(92, 130, 235, .2); }
+    #AF_TimetableUI .tt-nowline { position: absolute; left: 62px; right: 6px; z-index: 1; height: 1px; background: #ff5d5d; pointer-events: none; }
+    #AF_TimetableUI .tt-nowline::before { content: ''; position: absolute; left: 0; top: -3px; width: 7px; height: 7px; border-radius: 50%; background: #ff5d5d; }
     #AF_TimetableUI .tt-les { display: grid; gap: 1px; width: 100%; padding: 6px 7px; text-align: left; border: 1px solid transparent; border-radius: 9px; background: var(--b); color: var(--t); cursor: pointer; font-size: 13px; line-height: 1.3; transition: filter .15s, opacity .15s; }
     #AF_TimetableUI .tt-les:hover { filter: brightness(1.2); }
     #AF_TimetableUI .tt-les.sel { border-color: var(--t); }
@@ -338,9 +340,38 @@ function ttDraw() {
         `<div class="tt-hour">${time}</div>${TT_DAYS.map((_, day) => `<div class="tt-cell${now(day)}">${cells.get(`${day} ${time}`) || ''}</div>`).join('')}`).join('')}</div></div>`;
     const scroll = root.querySelector('.tt-scroll');
     if (scrolled) [scroll.scrollTop, scroll.scrollLeft] = scrolled;
+    ttNowLine();
     ttDim();
     ttShowDetails();
 }
+
+/** Линия текущего времени (МСК). Строки разной высоты и идут с пропусками, поэтому место считаем между соседними. */
+function ttNowLine() {
+    const grid = ttEl('tt-result-table').querySelector('.tt-grid');
+    if (!grid) return;
+    grid.querySelector('.tt-nowline')?.remove();
+    if (ttState.tab === 'week' && ttState.week !== 0) return; // чужая неделя — «сейчас» в ней нет
+    const mins = (text) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3, 5));
+    const now = mins(ttTime(Date.now()));
+    const rows = [...grid.querySelectorAll('.tt-hour')];
+    let i = rows.length - 1;
+    while (i >= 0 && mins(rows[i].textContent) > now) i--;
+    if (i < 0 || !rows[i].offsetHeight) return; // раньше первой строки или окно скрыто
+    const row = rows[i], next = rows[i + 1];
+    const from = mins(row.textContent);
+    const to = next ? mins(next.textContent) : from + 30;
+    if (now >= to) return; // позже последней строки
+    // Время строки отмечает середина его подписи, а не верхний край: иначе в 10:32 линия выглядит выше «10:30»
+    const style = getComputedStyle(row);
+    const mark = parseFloat(style.paddingTop) + parseFloat(style.fontSize) * .65;
+    const top = row.offsetTop + mark;
+    const bottom = next ? next.offsetTop + mark : row.offsetTop + row.offsetHeight;
+    const line = document.createElement('div');
+    line.className = 'tt-nowline';
+    line.style.top = `${top + (bottom - top) * (now - from) / (to - from)}px`;
+    grid.appendChild(line);
+}
+setInterval(ttNowLine, 30000);
 
 /** Поиск и выбранный статус не убирают занятия, а приглушают остальные: сетка не прыгает. */
 function ttDim() {
@@ -436,6 +467,7 @@ ttEl('tt-teacher-id').addEventListener('cx-cleared', () => {
 function getbutTimetableButtonPress() {
     if (!cxToggle('AF_TimetableUI')) return;
     updateWeekDisplay();
+    ttNowLine(); // пока окно было скрыто, линия не двигалась
     const changed = cxAutofill(ttEl('tt-teacher-id'), cxChatUser().teacherId);
     const stale = ttState.asked && ttEl('tt-teacher-id').value && Date.now() - ttState.loadedAt > TT_FRESH;
     if (changed || stale) loadTimetable();
