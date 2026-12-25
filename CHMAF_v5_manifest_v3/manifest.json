@@ -55,6 +55,7 @@
 				"/autoFAQscripts/CRMcomments.js",
 				"/autoFAQscripts/CRMSpecial.js",
 				"/autoFAQscripts/Compensation.js",
+				"/autoFAQscripts/Accrual.js",
 				"/autoFAQscripts/StatusButton.js",
 				"content.js"
 			],

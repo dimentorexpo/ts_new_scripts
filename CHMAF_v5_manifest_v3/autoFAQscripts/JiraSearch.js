@@ -23,6 +23,8 @@ const JIRA_ICO_PATHS = {
     refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
     eraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>',
     help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>',
     list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
     bugOff: '<path d="M15 7.13V6a3 3 0 0 0-5.14-2.1L8 2"/><path d="M14.12 3.88 16 2"/><path d="M22 13h-4v-2a4 4 0 0 0-4-4h-1.3"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="m2 2 20 20"/><path d="M7.7 7.7A4 4 0 0 0 6 11v3a6 6 0 0 0 11.13 3.13"/><path d="M12 20v-8"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/>',
     sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
@@ -141,7 +143,7 @@ const glassStylesJiraS = `
     /* === ФИЛЬТРЫ === */
     #AF_Jira .jiras-glass-toolbar {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(3, 1fr);
         gap: 8px;
         margin-bottom: 14px;
     }
@@ -149,7 +151,7 @@ const glassStylesJiraS = `
         --tc: #8fb4ff; --tc-rgb: 143, 180, 255;
         display: flex; flex-direction: column; align-items: center; justify-content: center;
         gap: 6px;
-        min-height: 62px;
+        min-height: 54px;
         padding: 10px 6px;
         color: #c3cee2;
         background: #1a2536;
@@ -181,6 +183,7 @@ const glassStylesJiraS = `
     #AF_Jira #freshQuery     { --tc: #4ade80; --tc-rgb: 74, 222, 128; }
     #AF_Jira #customQuery    { --tc: #c4a8ff; --tc-rgb: 196, 168, 255; }
     #AF_Jira #PSquery        { --tc: #fb923c; --tc-rgb: 251, 146, 60; }
+    #AF_Jira #serverQuery    { --tc: #5eead4; --tc-rgb: 94, 234, 212; }
     #AF_Jira #getiosbugs     { --tc: #e2e8f0; --tc-rgb: 226, 232, 240; }
     #AF_Jira #getandroidbugs { --tc: #a3e635; --tc-rgb: 163, 230, 53; }
     #AF_Jira #favouriteBugs  { --tc: #f472b6; --tc-rgb: 244, 114, 182; }
@@ -262,6 +265,9 @@ const glassStylesJiraS = `
         transition: color .15s;
     }
     #AF_Jira .jiras-glass-issue-row a:hover { color: #a9c0ff; text-decoration: underline; text-underline-offset: 3px; }
+
+    #AF_Jira .jiras-glass-issue-row a[data-created]::after { content: attr(data-created); display: block; margin-top: 3px; color: #8d9cb8; font-size: 11px; font-weight: 500; }
+    #AF_Jira .jiras-glass-issue-row a.is-fresh::after { color: #4ade80; }
 
     #AF_Jira .jiras-priority-img { width: 18px; height: 18px; flex: 0 0 18px; }
     #AF_Jira .jiras-prio-dot { width: 18px; height: 18px; flex: 0 0 18px; display: inline-flex; align-items: center; justify-content: center; }
@@ -367,6 +373,7 @@ ${glassStylesJiraS}
         <button class="mainButton jiras-glass-btn glass-tool-line" id="PSquery" title="Project Support">${jIco('lifebuoy')}Support</button>
         <button class="mainButton jiras-glass-btn glass-tool-line" id="getiosbugs" title="iOS задачи">${jIco('apple')}iOS</button>
         <button class="mainButton jiras-glass-btn glass-tool-line" id="getandroidbugs" title="Android задачи">${jIco('phone')}Android</button>
+        <button class="mainButton jiras-glass-btn glass-tool-line" id="serverQuery" title="Серверные задачи (DSTR)">${jIco('server')}Серверные</button>
         <button class="mainButton jiras-glass-btn glass-tool-line" id="favouriteBugs" title="Избранное">${jIco('heart')}Saved</button>
     </div>
 
@@ -411,7 +418,8 @@ const JQLTemplates = { // шаблоны JQL запросов
     zbpqueryitem: 'issuetype in (Bug, Task) AND status = closed AND resolution in ("Won\'t Fix", "Won\'t Do") AND Reports >= 0 AND created >= 2022-01-01 AND text ~ "${testJira.value}" ORDER BY updated',
     iosbugsqueryitem: 'issuetype in (Bug, Task) AND status != closed AND Reports > 0 AND text ~ "${testJira.value}" ORDER BY updated',
     androidbugsqueryitem: 'issuetype in (Bug, Task) AND status != closed AND Reports > 0 AND text ~ "${testJira.value}" ORDER BY updated',
-    PSqueryitem: 'project = PS AND text ~ "${testJira.value}" ORDER BY Created'
+    PSqueryitem: 'project = PS AND text ~ "${testJira.value}" ORDER BY Created',
+    serverqueryitem: 'project = DSTR AND text ~ "${testJira.value}" ORDER BY key DESC'
 };
 
 // Знаки вроде ( ) [ ] : ! ? для Jira — команды поиска: на «ошибка (403» она отвечала ошибкой. Ищем по словам
@@ -432,7 +440,7 @@ Object.entries(JQLTemplates).forEach(([key, template]) => {
 });
 
 function toggleAndDeactivateQueries(currentId) {
-    const queryIds = ['defaultQuery', 'getiosbugs', 'getandroidbugs', 'customQuery', 'favouriteBugs', 'ZBPQuery', 'freshQuery', 'PSquery'];
+    const queryIds = ['defaultQuery', 'getiosbugs', 'getandroidbugs', 'customQuery', 'favouriteBugs', 'ZBPQuery', 'freshQuery', 'PSquery', 'serverQuery'];
     queryIds.forEach(id => {
         const element = document.getElementById(id);
         if (id === currentId) {
@@ -497,6 +505,50 @@ function drawJiraRows(rows) {
         box.querySelectorAll('[name="issueIds"]')
     );
     addRefreshIssueOnClickEvent(box.querySelectorAll('.refreshissues'), []);
+    box.querySelectorAll('.copyissue').forEach((btn) => btn.addEventListener('click', () => {
+        const key = btn.closest('.jiras-glass-issue-row').dataset.issueKey;
+        cxCopy(`https://jira.skyeng.link/browse/${key}`, `Ссылка на ${key} скопирована`);
+    }));
+    showCreatedDates(box);
+}
+
+/** «25.12, 14:05 · сегодня» по Москве. */
+function jiraCreatedLabel(created) {
+    const date = new Date(String(created).replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
+    if (Number.isNaN(date.getTime())) return null;
+    const msk = { timeZone: 'Europe/Moscow' };
+    const dayNumber = (d) => Math.floor((d.getTime() + 3 * 3600_000) / 86400_000);
+    const age = dayNumber(new Date()) - dayNumber(date);
+    const when = date.toLocaleString('ru-RU', { ...msk, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return { text: `${when} МСК · ${age <= 0 ? 'сегодня' : age === 1 ? 'вчера' : `${age} дн. назад`}`, fresh: age <= 1 };
+}
+
+/** Даты создания одним запросом на страницу: в таблице поиска Jira их нет. */
+function showCreatedDates(box) {
+    const rows = [...box.querySelectorAll('.jiras-glass-issue-row')].filter((row) => /^[A-Z][A-Z0-9_]*-\d+$/.test(row.dataset.issueKey));
+    if (!rows.length) return;
+    const jql = `key in (${rows.map((row) => row.dataset.issueKey).join(',')})`;
+    const fetchURL = `https://jira.skyeng.link/rest/api/2/search?jql=${encodeURIComponent(jql)}&fields=created&maxResults=${rows.length}&validateQuery=false`;
+    const requestOptions = { method: 'GET', credentials: 'include', headers: { accept: 'application/json' } };
+    chrome.runtime.sendMessage({ action: 'getFetchRequest', fetchURL, requestOptions }, (response) => {
+        let issues;
+        try {
+            issues = JSON.parse(response.fetchansver).issues;
+            if (!Array.isArray(issues)) throw new Error('нет списка задач');
+        } catch (e) {
+            console.warn('[ChMAF][Jira] Даты задач не получены:', response?.error || e.message);
+            return; // список остаётся без дат
+        }
+        const created = new Map(issues.map((issue) => [issue.key, issue.fields?.created]));
+        for (const row of rows) {
+            const label = jiraCreatedLabel(created.get(row.dataset.issueKey));
+            const link = row.querySelector('a[name="buglinks"], a[name="favlinks"]');
+            if (!label || !link) continue;
+            // Атрибут, а не текст внутри ссылки: название уходит в «Избранное» без даты
+            link.dataset.created = label.text;
+            link.classList.toggle('is-fresh', label.fresh);
+        }
+    });
 }
 
 const replaceItem = (item) => item ? item.replace('">', ' – ').replace(/<\/a>\s*$/, '') : item;
@@ -601,12 +653,18 @@ function formatIssue(item, currentNumber, issueKey, searchText, currentpic, curr
     const isAlreadyFav = favissues.some(fav => String(fav.id) === String(currentIds));
     const heartTitle = isAlreadyFav ? "Удалить из избранного" : "В избранное";
 
+    // Во вкладке «Серверные» вместо +1 — копирование ссылки на задачу
+    const isServer = document.getElementById('serverQuery')?.classList.contains('active-query');
+    const action = isServer
+        ? `<span class="copyissue jiras-glass-icon-btn" title="Скопировать ссылку на задачу">${jIco('copy')}</span>`
+        : '<span class="refreshissues jiras-glass-icon-btn jiras-btn-plus" title="Увеличить Support Tab">+1</span>';
+
     return `
         <div class="jiras-glass-issue-row" data-id="${jiraEsc(currentIds)}" data-issue-key="${jiraEsc(issueKey)}">
             <span class="newcount" title="Репорты">${jiraEsc(currentNumber || 0)}</span>
             ${currentpic ? `<img class="jiras-priority-img" data-src="${jiraEsc(currentpic)}" title="Приоритет">` : '<span class="jiras-prio-dot" style="--pc:#94a3b8" title="Приоритет не указан"></span>'}
             <span class="jiraissues jiras-glass-icon-btn jiras-btn-chat" title="Отправить в чат">${jIco('chat')}</span>
-            <span class="refreshissues jiras-glass-icon-btn jiras-btn-plus" title="Увеличить Support Tab">+1</span>
+            ${action}
             <span name="addtofavourites" class="jiras-glass-icon-btn jiras-btn-heart${isAlreadyFav ? ' is-fav' : ''}" title="${heartTitle}">${jIco('heart')}</span>
             <a name="buglinks" href="https://jira.skyeng.link/browse/${jiraEsc(issueKey)}" target="_blank">${temporarka}</a>
             <span name="issueIds" style="display:none">${jiraEsc(currentIds)}</span>
@@ -722,9 +780,9 @@ function renderFavorites() {
         } catch { /* битый href — остаётся заглушка */ }
 
         return `
-        <div class="jiras-glass-issue-row" data-id="${jiraEsc(fav.id)}">
+        <div class="jiras-glass-issue-row" data-id="${jiraEsc(fav.id)}" data-issue-key="${jiraEsc(safeHref.split('/browse/')[1] || '')}">
             <span class="newcount" title="Репорты">${jiraEsc(fav.num)}</span>
-            <a href="${jiraEsc(safeHref)}" target="_blank">${sanitizeHTML(fav.html)}</a>
+            <a name="favlinks" href="${jiraEsc(safeHref)}" target="_blank">${sanitizeHTML(fav.html)}</a>
             <div class="jiras-row-actions">
                 <span name="addtonotesbug" class="jiras-glass-icon-btn jiras-btn-chat" title="В чат">${jIco('chat')}</span>
                 <span name="increasecount" class="jiras-glass-icon-btn jiras-btn-plus" title="Увеличить Tab">+1</span>
@@ -733,6 +791,8 @@ function renderFavorites() {
         </div>
         `;
     }).join("");
+
+    showCreatedDates(outputTable);
 
     // Навешиваем события ПОСЛЕ отрисовки
     outputTable.querySelectorAll('.jiras-glass-issue-row').forEach((row, index) => {
@@ -1028,6 +1088,7 @@ function getJiraOpenFormPress() {
         const queryButtons = [
             { id: 'defaultQuery', val: () => defqueryitem, search: false },
             { id: 'PSquery', val: () => PSqueryitem, search: false },
+            { id: 'serverQuery', val: () => serverqueryitem, search: false, run: true }, // список нужен сразу, без слова
             { id: 'freshQuery', val: () => frqueryitem, search: false },
             { id: 'ZBPQuery', val: () => zbpqueryitem, search: false },
             {
@@ -1065,6 +1126,7 @@ function getJiraOpenFormPress() {
                         jqlQueryEl.value = btn.val();
                         jiraManualJql = false;
                     }
+                    if (btn.run) document.getElementById('getJiraTasks')?.click();
                 }
             });
         });
@@ -1111,6 +1173,7 @@ function getJiraOpenFormPress() {
             const queries = {
                 defaultQuery: defqueryitem,
                 PSquery: PSqueryitem,
+                serverQuery: serverqueryitem,
                 freshQuery: frqueryitem,
                 customQuery: localStorage.getItem('customquery') || '',
                 getiosbugs: iosbugsqueryitem,
