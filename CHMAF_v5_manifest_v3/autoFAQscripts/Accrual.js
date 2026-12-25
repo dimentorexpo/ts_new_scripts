@@ -1,8 +1,8 @@
 /* =========================================================
    ChMAF ▸ Начисление (billing-marketing → «Создать операцию начисления»)
-   Вкладка «Новое»: проверка полей и готовый комментарий. Для технических проблем и срочных
-   начислений — ещё и отправка: resolve-operation-params → окно подтверждения → process-manual-operation.
-   Технические проблемы уходят заявкой руководителю, срочные выполняются сразу.
+   Вкладка «Новое»: проверка полей и готовый комментарий. Для технических проблем, срочных начислений
+   и программы лояльности — ещё и отправка: resolve-operation-params → окно подтверждения → process-manual-operation.
+   Технические проблемы и лояльность уходят заявкой руководителю, срочные выполняются сразу.
    Запрос создания никогда не повторяется сам: каждое повторение — новое начисление.
    Вкладка «Уже начислено»: чтение списка операций по ученику (через bg.js, с cookie оператора).
    Пункт меню: buttonAccrual в MODULE_MENU_CONFIG (utils.js).
@@ -17,7 +17,10 @@
     const LIST_PAGE = 'https://billing-marketing.skyeng.ru/accrual-operations/list';
     const LINKS_KEY = 'chmaf_accrual_links';
     const API = 'https://billing-marketing.skyeng.ru/api/frontend/v1/bounty/';
-    const SENDABLE = { tech: 'compensation_technical_problems', urgent: 'other_bonus' };
+    const SENDABLE = { tech: 'compensation_technical_problems', urgent: 'other_bonus', loyalty: 'loyalty' };
+    const BY_MANAGER = ['tech', 'loyalty'];   // не выполняются сразу, а уходят заявкой
+    const WITH_TEMPLATES = ['tech', 'urgent'];
+    const LESSONS_ONLY_SUBTYPE = 'Лояльность (комплектации)';
     const DEFAULT_BUDGET = '2381';
     const OP_STATUS = { 2: ['Начислено', 'ok'], 4: ['Ожидает подтверждения', 'wr'], 5: ['Отклонено', 'bd'], 6: ['В процессе', 'wr'] };
     const OP_UNITS = { product: 'уроки', bonus: 'бонусы', day: 'дни' };
@@ -43,6 +46,7 @@
 
     // Быстрые шаблоны для технических проблем: какая ссылка нужна и как выглядит строка с ней
     const TEMPLATES = {
+        base: { label: 'Стандарт' },   // без ссылки: причину оператор пишет после «Описание:»
         server: { label: 'Серверные', linkLabel: 'Ссылка на инцидент (DSTR)', placeholder: 'https://jira.skyeng.link/browse/DSTR-1726',
             re: /^https:\/\/jira\.skyeng\.link\/browse\/DSTR-\d+$/, line: (url) => `Серверные ${url}`,
             error: 'Нужна ссылка вида https://jira.skyeng.link/browse/DSTR-1726' },
@@ -69,9 +73,12 @@
     #AF_Accrual .acc-err { color: #fca5a5; font-size: 12px; }
     #AF_Accrual .acc-body { display: grid; gap: 10px; max-height: min(720px, 70vh); overflow: auto; }
     #AF_Accrual textarea.cx-ta { min-height: 66px; }
-    #AF_Accrual #acc-copy { flex-basis: 100%; justify-content: center; }
+    #AF_Accrual #acc-copy[hidden], #AF_Accrual #acc-send[hidden] { display: none; }
+    #AF_Accrual #acc-send { justify-content: center; }
     #AF_Accrual .acc-pane { display: grid; gap: 10px; }
     #AF_Accrual .acc-pane[hidden] { display: none; }
+    /* Пока не подтверждена первая оплата, поля начисления и отправка скрыты */
+    #AF_Accrual .acc-locked :is(.acc-chips, #acc-rules, #acc-tpl, [data-row]:not([data-row="student"], [data-row="type"]), #acc-send, #acc-copy, #acc-confirm) { display: none; }
     #AF_Accrual .acc-saved { display: flex; flex-wrap: wrap; gap: 6px; }
     #AF_Accrual .acc-saved:empty { display: none; }
     #AF_Accrual .acc-chip { display: inline-flex; gap: 2px; }
@@ -91,15 +98,16 @@
     </div>
     <div class="acc-pane" data-pane="form">
     <div class="acc-body cx-scroll">
-        <div class="cx-r"><span class="cx-m cx-sm">Быстрый шаблон:</span>
+        <div class="cx-r acc-chips"><span class="cx-m cx-sm">Быстрый шаблон:</span>
             ${Object.entries(TEMPLATES).map(([k, t]) => `<button type="button" class="cx-b s" data-template="${k}" aria-pressed="false">${t.label}</button>`).join('')}</div>
         <div class="acc-two">
             ${field('student', '<span id="acc-id-label">ID ученика</span>', input('acc-student', 'только цифры', 'inputmode="numeric"'))}
             ${field('type', 'Тип операции', select('acc-type', TYPES.map(([k, name]) => opt(k, name)).join(''), 'Выберите тип операции…'))}
         </div>
+        <div id="acc-info" aria-live="polite"></div>
         <div class="cx-c acc-box" id="acc-rules" hidden>
             <span class="cx-sm"><b>Добавьте ссылку на баг</b>, а если он не заведён — на тред, куда передали обращение.</span>
-            <div class="cx-r"><span class="cx-m cx-sm cx-g">Некритичный баг — бонусными рублями, с третьего обращения</span><button type="button" class="cx-b s" id="acc-nohonest" title="Нет честных оплат: отдельная форма">${cxIcon('open')}Нет честных оплат</button></div>
+            <div class="cx-r"><span class="cx-m cx-sm cx-g">Некритичный баг — бонусными рублями, с третьего обращения</span></div>
         </div>
         <div class="cx-c acc-box" id="acc-tpl" hidden>
             <div class="acc-two">
@@ -122,9 +130,9 @@
         ${field('comment', 'Комментарий', '<textarea class="cx-ta" id="acc-comment"></textarea>')}
     </div>
     <div class="cx-r">
-        <button type="button" class="cx-b p cx-g" id="acc-copy">${cxIcon('copy')}Проверить и скопировать</button>
+        <button type="button" class="cx-b p cx-g" id="acc-copy">${cxIcon('copy')}Скопировать комментарий</button>
         <button type="button" class="cx-b" id="acc-open">${cxIcon('open')}Открыть страницу</button>
-        <button type="button" class="cx-b" id="acc-send" disabled>${cxIcon('send')}<span id="acc-send-label">Создать заявку</span></button>
+        <button type="button" class="cx-b p cx-g" id="acc-send" disabled>${cxIcon('send')}<span id="acc-send-label">Создать заявку</span></button>
     </div>
     <div class="cx-c acc-box" id="acc-confirm" hidden role="alertdialog" aria-label="Подтверждение начисления">
         <div class="acc-op cx-sm" id="acc-confirm-text"></div>
@@ -139,9 +147,9 @@
     const root = document.getElementById('AF_Accrual');
     const el = (id) => root.querySelector(`#${id}`);
     const row = (name) => root.querySelector(`[data-row="${name}"]`);
-    const state = { template: '', unit: 'lessons' };
+    const state = { template: null, unit: 'lessons' };   // template: null — ещё не выбран, '' — выключен оператором
     // Бонусные рубли за технические проблемы и срочные начисляются без услуги
-    const needsService = (conf) => Boolean(conf?.service) && !(SENDABLE[el('acc-type').value] && state.unit === 'bonus');
+    const needsService = (conf) => Boolean(conf?.service) && !(WITH_TEMPLATES.includes(el('acc-type').value) && state.unit === 'bonus');
     const current = () => TYPES.find(([k]) => k === el('acc-type').value)?.[2];
 
     const PLACEHOLDERS = {
@@ -154,7 +162,7 @@
     function savedLinks() {
         try {
             const list = JSON.parse(localStorage.getItem(LINKS_KEY) || '[]');
-            return Array.isArray(list) ? list.filter((x) => x && TEMPLATES[x.tpl]?.re.test(x.url)) : [];
+            return Array.isArray(list) ? list.filter((x) => x && TEMPLATES[x.tpl]?.re?.test(x.url)) : [];
         } catch { return []; }
     }
     function storeLinks(list) {
@@ -162,7 +170,7 @@
     }
     function rememberLink() {
         const url = el('acc-link').value.trim();
-        if (!state.template || linkError()) return;
+        if (!TEMPLATES[state.template]?.re || linkError()) return;
         storeLinks([{ tpl: state.template, url }, ...savedLinks().filter((x) => x.url !== url || x.tpl !== state.template)]);
         paintSaved();
     }
@@ -230,17 +238,21 @@
     function paintSend() {
         const type = el('acc-type').value;
         el('acc-send').disabled = sending || !SENDABLE[type];
-        el('acc-send').title = SENDABLE[type] ? '' : 'Отправка есть для технических проблем и срочных начислений';
+        el('acc-send').title = SENDABLE[type] ? '' : 'Отправка есть для технических проблем, срочных начислений и программы лояльности';
+        // Где есть отправка, копировать незачем
+        el('acc-copy').hidden = Boolean(SENDABLE[type]);
+        el('acc-send').hidden = !SENDABLE[type];
         el('acc-send-label').textContent = type === 'urgent' ? 'Начислить' : 'Создать заявку';
     }
 
     /** Шаг 1: проверка на сервере. Начисления ещё нет. */
     async function check() {
         const type = el('acc-type').value;
-        if (sending || !SENDABLE[type]) return;
+        if (sending || !SENDABLE[type] || !info?.paid) return;
         dropPending();
         result('');
         if (!validate()) return;
+        rememberLink();
         const mine = sendGuard.next();
         result('Проверяем на сервере…');
         try {
@@ -257,25 +269,27 @@
                 attributes: {
                     operatorId,
                     userId: Number(el('acc-student').value.trim()),
-                    educationServiceId: bonus ? null : Number(el('acc-service').value.trim()),
+                    educationServiceId: needsService(current()) ? Number(el('acc-service').value.trim()) : null,
                     bonusSize: el('acc-amount').value.trim(),
                     bonusUnit: bonus ? 'bonus' : 'product',
                     bonusCurrency: bonus ? 'RUB' : null,
                     comment: el('acc-comment').value.trim(),
-                    billingSectionId: section ? Number(section.id) : null
+                    billingSectionId: section ? Number(section.id) : null,
+                    ...(type === 'loyalty' ? { subtype: el('acc-subtype').value } : {})
                 }
             };
             const data = answer(await billing(API + 'resolve-operation-params', request));
             if (!mine()) return;
             if (data.errors && errorsText(data.errors)) throw new Error(errorsText(data.errors));
             if (!data.params) throw new Error('Сервер не вернул параметры операции');
-            const manager = type === 'tech' ? data.managerParams : null;
-            if (type === 'tech' && !manager?.managerId) throw new Error('Сервер не назвал руководителя для заявки');
+            const manager = BY_MANAGER.includes(type) ? data.managerParams : null;
+            if (BY_MANAGER.includes(type) && !manager?.managerId) throw new Error('Сервер не назвал руководителя для заявки');
             pending = { body: { ...request, operationParams: data.params, ...(manager ? { managerId: manager.managerId } : {}) }, manager };
             const lines = Object.values(data.params).filter((x) => x?.title && x.displayValue !== '' && x.name !== 'comment')
                 .map((x) => `${x.title}: ${x.displayValue}`);
             el('acc-confirm-text').textContent = [`Ученик: ${request.attributes.userId}`, `Тип: ${TYPES.find(([k]) => k === type)[1]}`,
                 `Начисляем: ${request.attributes.bonusSize} ${UNITS[state.unit]}`, ...lines, `Комментарий: ${request.attributes.comment}`,
+                ...(info?.id === request.attributes.userId && !info.paid ? ['ВНИМАНИЕ: у ученика нет первой оплаты'] : []),
                 manager ? `Заявка уйдёт руководителю: ${manager.managerName || manager.managerId}` : 'Начисление выполнится сразу'].join('\n');
             el('acc-yes').textContent = manager ? 'Да, отправить заявку' : 'Да, начислить';
             el('acc-confirm').hidden = false;
@@ -312,6 +326,48 @@
         } finally {
             sending = false;
             paintSend();
+        }
+    }
+
+    // ───────── Информация об ученике ─────────
+    const infoGuard = cxGuard();
+    let info = null;        // только на экране, нигде не сохраняется
+    let infoFor = '';
+    let infoTimer = 0;
+
+    function paintLock() {
+        root.querySelector('[data-pane="form"]').classList.toggle('acc-locked', !info?.paid);
+        if (!info?.paid) dropPending();
+    }
+    const askId = () => cxEmpty('Впишите ID ученика: поля появятся, если у него есть первая оплата');
+
+    async function loadInfo() {
+        clearTimeout(infoTimer);
+        const id = el('acc-student').value.trim();
+        if (id === infoFor) return;
+        infoFor = id;
+        info = null;
+        paintLock();
+        const mine = infoGuard.next();
+        const box = el('acc-info');
+        if (!/^\d{5,}$/.test(id)) { box.innerHTML = askId(); return; }
+        box.innerHTML = cxEmpty('Проверяем ученика…');
+        try {
+            const data = answer(await billing(API + 'student-info', { studentId: Number(id) }));
+            if (!mine()) return;
+            if (typeof data.hasHonestPayment !== 'boolean') throw new Error(errorsText(data.errors || []) || 'Нет данных об ученике');
+            info = { id: Number(id), paid: data.hasHonestPayment };
+            paintLock();
+            const paid = data.hasHonestPayment;
+            box.innerHTML = `<div class="cx-c acc-op">` +
+                `<div class="cx-r"><b class="cx-g">${chmafEsc(data.name)}</b><span class="cx-t ${paid ? 'ok' : 'bd'}">${paid ? 'Первая оплата есть' : 'Первой оплаты нет'}</span></div>` +
+                `<div class="cx-sm">Тип: ${chmafEsc(data.type || '—')} · Сертификат: ${data.hasCertificateApplied ? `применён${data.certificateType ? ` (${chmafEsc(data.certificateType)})` : ''}` : 'не применён'}</div>` +
+                `<div class="cx-m cx-sm">${chmafEsc(data.productType || '')}</div>` +
+                `${paid ? '' : '<div class="cx-r"><button type="button" class="cx-b s" data-nohonest>Нет честных оплат: отдельная форма</button></div>'}</div>`;
+        } catch (error) {
+            if (!mine()) return;
+            infoFor = '';   // можно повторить тем же ID
+            box.innerHTML = cxEmpty(`Ученик не проверен: ${error.message}`, 'bd') + '<button type="button" class="cx-b s" data-retry>Проверить ещё раз</button>';
         }
     }
 
@@ -389,7 +445,12 @@
     function paint() {
         const type = el('acc-type').value;
         const conf = current();
-        if (!SENDABLE[type]) state.template = '';   // шаблоны есть у технических проблем и срочных
+        // У технических проблем и срочных «Стандарт» включён сразу; у остальных шаблонов нет
+        const fresh = WITH_TEMPLATES.includes(type) && state.template === null;
+        if (!WITH_TEMPLATES.includes(type)) {
+            state.template = null;
+            if (/<(дата и время|статус|ссылка)>/.test(el('acc-comment').value)) el('acc-comment').value = '';
+        } else if (fresh) state.template = 'base';
         clearErrors();
 
         const show = { amount: Boolean(conf?.units), unit: Boolean(conf?.units), service: needsService(conf), comment: Boolean(conf) };
@@ -400,14 +461,18 @@
         el('acc-comment').placeholder = PLACEHOLDERS[type] || 'Почему начисляем';
 
         if (conf?.units) {
-            if (!conf.units.includes(state.unit)) state.unit = conf.units[0];
-            el('acc-unit-box').innerHTML = cxSeg('acc-unit', conf.units.map((u) => [u, UNITS[u]]), state.unit);
+            const units = type === 'loyalty' && el('acc-subtype').value === LESSONS_ONLY_SUBTYPE ? ['lessons'] : conf.units;
+            if (!units.includes(state.unit)) state.unit = units[0];
+            el('acc-unit-box').innerHTML = cxSeg('acc-unit', units.map((u) => [u, UNITS[u]]), state.unit);
+            row('service').hidden = !needsService(conf);
         }
         if (conf?.products) el('acc-product').innerHTML = opt('', 'Выберите продукт…') + conf.products.map((p) => opt(p)).join('');
 
         const tpl = TEMPLATES[state.template];
         el('acc-tpl').hidden = !tpl;
-        if (tpl) {
+        row('link').hidden = !tpl?.re;
+        el('acc-saved').hidden = !tpl?.re;
+        if (tpl?.re) {
             el('acc-link-label').textContent = tpl.linkLabel;
             el('acc-link').placeholder = tpl.placeholder;
         }
@@ -420,6 +485,7 @@
             b.classList.toggle('p', on);
             b.setAttribute('aria-pressed', String(on));
         });
+        if (fresh) buildComment();
     }
 
     /** «пт, 25.12.26, 11:00» — так же пишут в комментарии вручную. */
@@ -436,14 +502,23 @@
         if (!tpl) return;
         const date = lessonDate(el('acc-date').value) || '<дата и время>';
         const status = el('acc-status').value || '<статус>';
-        const link = el('acc-link').value.trim() || '<ссылка>';
-        el('acc-comment').value = `Урок ${date} ${status}\n${tpl.line(link)}`;
+        const head = `Урок ${date} ${status}`;
+        if (!tpl.re) {
+            // набранное описание сохраняем, когда меняют дату или статус
+            const typed = el('acc-comment').value;
+            const at = typed.indexOf('Описание:');
+            // уже написанное без «Описание:» тоже не теряем
+            const kept = at >= 0 ? typed.slice(at + 'Описание:'.length) : ` ${typed.startsWith('Урок ') ? '' : typed}`;
+            el('acc-comment').value = `${head}\nОписание:${kept}`;
+            return;
+        }
+        el('acc-comment').value = `${head}\n${tpl.line(el('acc-link').value.trim() || '<ссылка>')}`;
     }
 
     function linkError() {
         const tpl = TEMPLATES[state.template];
         const link = el('acc-link').value.trim();
-        return tpl && !tpl.re.test(link) ? tpl.error : '';
+        return tpl?.re && !tpl.re.test(link) ? tpl.error : '';
     }
 
     /** Всё ли заполнено. Ошибки подписываются под своими полями. */
@@ -469,10 +544,14 @@
         if (state.template) {
             need('date', lessonDate(value('acc-date')), 'Укажите дату и время урока');
             need('status', value('acc-status'), 'Выберите статус');
-            need('link', !linkError(), linkError());
-            need('comment', !/<(дата и время|статус|ссылка)>/.test(comment) && comment.includes(value('acc-link')), 'В комментарии остался пропуск или пропала ссылка');
+            if (TEMPLATES[state.template].re) {
+                need('link', !linkError(), linkError());
+                need('comment', !/<(дата и время|статус|ссылка)>/.test(comment) && comment.includes(value('acc-link')), 'В комментарии остался пропуск или пропала ссылка');
+            } else {
+                need('comment', !/<(дата и время|статус)>/.test(comment) && /Описание:\s*\S/.test(comment), 'Допишите причину после «Описание:»');
+            }
         } else if (el('acc-type').value === 'tech') {
-            need('comment', comment.split(/\s+/).some((w) => Object.values(TEMPLATES).some((t) => t.re.test(w))), 'Нужна ссылка на баг или тред. Выберите быстрый шаблон выше');
+            need('comment', comment.split(/\s+/).some((w) => Object.values(TEMPLATES).some((t) => t.re?.test(w))), 'Нужна ссылка на баг или тред. Выберите быстрый шаблон выше');
         }
         errors.forEach(([name, message]) => markError(name, message));
         if (errors.length) row(errors[0][0]).scrollIntoView({ block: 'nearest' });
@@ -483,15 +562,25 @@
         dropPending();
         result('');
         root.querySelectorAll('[data-pane="form"] :is(input, textarea, select)').forEach((i) => { i.value = ''; delete i.dataset.auto; });
-        Object.assign(state, { template: '', unit: 'lessons' });
+        Object.assign(state, { template: null, unit: 'lessons' });
+        el('acc-type').value = 'tech';
         paint();
         cxAutofill(el('acc-student'), cxChatUser().studentId);
+        loadInfo();
     }
 
     el('acc-type').addEventListener('change', paint);
+    // Вставка и набор ID: ждём, пока значение перестанет меняться
+    el('acc-student').addEventListener('input', () => {
+        clearTimeout(infoTimer);
+        if (el('acc-student').value.trim() !== infoFor) { infoGuard.cancel(); infoFor = ''; info = null; el('acc-info').innerHTML = ''; paintLock(); }
+        infoTimer = setTimeout(loadInfo, 500);
+    });
+    el('acc-student').addEventListener('paste', () => setTimeout(loadInfo));
+    el('acc-student').addEventListener('change', loadInfo);
+    el('acc-subtype').addEventListener('change', paint);
     el('acc-clear').addEventListener('click', reset);
     el('acc-open').addEventListener('click', () => window.open(FORM_URL, '_blank', 'noopener'));
-    el('acc-nohonest').addEventListener('click', () => window.getCompensationPress?.());
     el('acc-copy').addEventListener('click', () => {
         if (!validate()) return;
         rememberLink();
@@ -510,6 +599,8 @@
     root.addEventListener('click', (event) => {
         const tab = event.target.closest('#acc-tabs [data-v]');
         if (tab) { showTab(tab.dataset.v); return; }
+        if (event.target.closest('[data-retry]')) { loadInfo(); return; }
+        if (event.target.closest('[data-nohonest]')) { window.getCompensationPress?.(); return; }
         const use = event.target.closest('[data-use]');
         if (use) { el('acc-link').value = use.dataset.use; el('acc-link').dispatchEvent(new Event('input')); return; }
         const forget = event.target.closest('[data-forget]');
@@ -521,8 +612,11 @@
         }
         const chip = event.target.closest('[data-template]');
         if (chip) {
-            state.template = state.template === chip.dataset.template ? '' : chip.dataset.template;
-            if (state.template && el('acc-type').value !== 'urgent') el('acc-type').value = 'tech';
+            // повторный клик: с ссылочного шаблона — назад на «Стандарт», со «Стандарта» — свободный комментарий
+            const picked = chip.dataset.template;
+            state.template = state.template !== picked ? picked : picked === 'base' ? '' : 'base';
+            if (!state.template && /<(дата и время|статус|ссылка)>/.test(el('acc-comment').value)) el('acc-comment').value = '';
+            if (el('acc-type').value !== 'urgent') el('acc-type').value = 'tech';
             el('acc-link').value = savedLinks().find((x) => x.tpl === state.template)?.url || '';
             paint();
             buildComment();
@@ -547,10 +641,14 @@
         else rememberLink();
     });
 
+    el('acc-type').value = 'tech';
     paint();
+    paintLock();
+    el('acc-info').innerHTML = askId();
 
     window.getAccrualPress = () => {
         if (!cxToggle('AF_Accrual')) return;
         cxAutofill(el('acc-student'), cxChatUser().studentId);
+        loadInfo();
     };
 })();
