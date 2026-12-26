@@ -38,17 +38,19 @@ const GET_RULES = [
     [/^jira\.skyeng\.link$/, /^\/($|rest\/|images\/icons\/|secure\/AjaxIssueEditAction!default\.jspa$)/],
     [/^mm-time\.skyeng\.tech$/, /^\/api\/v4\//],
     [/^confluence\.skyeng\.(link|tech)$/, /^\/rest\/api\//],
-    [/^script\.google\.com$/, /^\/macros\/s\//]
+    [/^script\.google\.com$/, /^\/macros\/s\//],
+    [/^billing-marketing\.skyeng\.ru$/, /^\/accrual-operations\/create$/]
 ];
 
 const POST_RULES = [
     [/^id\.skyeng\.ru$/, /^\/admin\/auth\/(login-links|one-time-password)$/],
     [/^api-[a-z-]+\.skyeng\.ru$/, /^\/admin\/tech-support-room\/create$/],
-    [/^timetable\.skyeng\.ru$/, /^\/api\/teachers\/search$/],
+    [/^timetable\.skyeng\.ru$/, /^\/api\/(teachers|v3\/teacher)\/search$/],
     [/^learning-groups-storage-api\.skyeng\.ru$/, /^\/api\/v1\/userInfo\/findByIds$/],
     [/^jira\.skyeng\.link$/, /^\/(rest\/issueNav\/1\/issueTable|secure\/AjaxIssueAction\.jspa)$/],
     [/^mm-time\.skyeng\.tech$/, /^\/api\/v4\/(teams\/[a-z0-9]+\/posts\/search|users\/ids)$/],
-    [/^docs\.google\.com$/, /^\/forms\/.+\/formResponse$/]
+    [/^docs\.google\.com$/, /^\/forms\/.+\/formResponse$/],
+    [/^billing-marketing\.skyeng\.ru$/, /^\/api\/frontend\/v1\/bounty\/(list|student-info|resolve-operation-params|process-manual-operation)$/]
 ];
 
 /** Поля requestOptions, которые контент-скрипт вправе задать. */

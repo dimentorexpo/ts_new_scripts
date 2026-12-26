@@ -12,6 +12,7 @@
         <div style="max-width:800px;margin:0 0 14px;padding:12px 16px;border:1px solid #f0d58a;border-radius:10px;background:#fffaeb;color:#3b3420;font-size:14px;line-height:1.5">
             <p style="margin:0 0 8px;color:#b42318;font-weight:700">Добавьте ссылку на баг. Если баг ещё не заведён, ссылку на тред, куда передали обращение.</p>
             <ul style="margin:0 0 8px;padding-left:20px">
+                <li><b>Массовый сбой:</b> при передаче запроса указывайте ссылку не на тред, а на инцидент в Jira, например <a href="https://jira.skyeng.link/browse/DSTR-1728" target="_blank" rel="noopener">https://jira.skyeng.link/browse/DSTR-1728</a>. Если не знаете ссылку, найдите её в канале Time <a href="https://mm-time.skyeng.tech/skyeng/channels/incidents" target="_blank" rel="noopener">incidents</a>.</li>
                 <li>Компенсируем, даже если неполадки были у ученика.</li>
                 <li>Некритичный баг, который не срывает урок: бонусными рублями и не раньше третьего обращения по одному и тому же багу или треду, где вопрос ещё решается, а баг не заведён.</li>
                 <li>У ученика нет честных оплат: передайте через <a href="https://forms.yandex.ru/cloud/6876066349363940156734b8/?page=1" target="_blank" rel="noopener">форму</a>.</li>
