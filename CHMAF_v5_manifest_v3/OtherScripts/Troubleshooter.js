@@ -2021,6 +2021,8 @@ async function runDiagnostics() {
   const USEFUL_INSIDE_RE = /бан серверов|доступ к устройствам|камер|микрофон|audio\s*:|video\s*:|ошибк/i;
   function isRoutine(header) {
     const title = clean(header.textContent).toLowerCase();
+    // Подробности сетевых проблем не нужны: считаем сами записи, а раскрытые блоки тормозят страницу
+    if (title.includes("найденные проблемы")) return true;
     if (!NOISE.some(phrase => title.includes(phrase))) return false;
     return !USEFUL_INSIDE_RE.test(header.closest("mat-expansion-panel")?.textContent || title);
   }
@@ -3891,6 +3893,10 @@ async function runDiagnostics() {
     .session-device svg { flex: none; color: #a9c0ff; }
     .session-gap { display: flex; align-items: center; gap: 6px; }
     .session-gap svg { flex: none; }
+    .session.is-mac { border-left-color: #fbbf24; background: rgba(245, 158, 11, .12); }
+    .session.is-mac .session-os { color: #fde08a; font-weight: 700; }
+    .mac-hint { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 7px 10px; color: #fde08a; background: rgba(245, 158, 11, .14); border: 1px solid rgba(245, 158, 11, .36); border-radius: 8px; font-size: 12.5px; font-weight: 600; }
+    .mac-hint svg { flex: none; }
     .webrtc-line-label { display: inline-flex; align-items: center; gap: 6px; }
     .webrtc-line.has .webrtc-line-label svg { color: #fdba74; }
 
@@ -4201,6 +4207,12 @@ async function runDiagnostics() {
     return /android|ios|iphone|ipad/i.test(`${session.os} ${session.browser}`) ? "smartphone" : "monitor";
   }
 
+  // macOS на компьютере (iPhone и iPad пишут «like Mac OS X» — это не они)
+  const isMac = session => {
+    const text = `${session.os} ${session.browser}`;
+    return /mac\s?os|macintosh/i.test(text) && !/iphone|ipad|\bios\b/i.test(text);
+  };
+
   function addSessionsSection(card, user) {
     const sessions = user.sessions || [];
     if (!sessions.length) return;
@@ -4240,10 +4252,14 @@ async function runDiagnostics() {
       );
       item.append(head);
       if (session.os) item.append(el("div", "session-os", session.os));
+      if (isMac(session)) item.classList.add("is-mac");
       list.append(item);
     });
 
     section.append(list);
+    if (sessions.some(isMac)) {
+      section.append(iconLabel("warn", "Возможен «макобаг»: предложите пользователю перезагрузить устройство", "mac-hint", 15));
+    }
     card.append(section);
   }
 

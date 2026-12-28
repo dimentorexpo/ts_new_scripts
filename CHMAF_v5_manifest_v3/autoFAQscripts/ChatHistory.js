@@ -93,6 +93,7 @@
     moon:    '<path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/>',
     search:  '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
     user:    '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>',
+    chat:    '<path d="M4 6a2 2 0 012-2h12a2 2 0 012 2v9a2 2 0 01-2 2H10l-5 4v-4a2 2 0 01-1-2z"/>',
     book:    '<path d="M12 6c-1.5-1.3-3.5-2-6-2H3v14h3c2.5 0 4.5.7 6 2 1.5-1.3 3.5-2 6-2h3V4h-3c-2.5 0-4.5.7-6 2zM12 6v14"/>',
     eraser:  '<path d="M7 21h10M5.5 13.5l7-7a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L11 20H8l-2.5-2.5a2 2 0 010-4zM9 11l5 5"/>',
     key:     '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>',
@@ -742,9 +743,26 @@
     let current = null;
     let dialogStart = null;
 
+    // Отдел — это группа, в которой лежит чат: он меняется в момент перевода, а не когда чат
+    // наконец возьмёт оператор. По операторам считаем, только если событий о группах нет.
+    const isGroupEvent = (m) => m.tpe === "Event" && m.eventTpe === "ChangeGroup" && m.payload?.group;
+    const byGroups = messages.some(isGroupEvent);
+    let waiting = null;   // перевод, после которого чат ещё никто не взял
+
     messages.forEach((message, index) => {
       const ts = dateMillis(message.ts);
       if (ts === null) return;
+
+      if (
+        waiting &&
+        message.tpe === "Event" &&
+        message.eventTpe === "AssignToOperator" &&
+        message.payload?.oid &&
+        message.payload.oid !== "null"
+      ) {
+        waiting.marker.wait = ts - waiting.since;
+        waiting = null;
+      }
 
       if (message.tpe === "Event" && message.eventTpe === "NewConversation") {
         dialogStart = ts;
@@ -763,14 +781,18 @@
 
       let nextDept = null;
 
-      if (
+      if (byGroups) {
+        if (isGroupEvent(message)) {
+          nextDept = GROUP_NAMES[message.payload.group] || "Другая группа";
+        }
+      } else if (
         message.tpe === "Event" &&
         ["AssignToOperator", "CreatedByOperator"].includes(message.eventTpe)
       ) {
         nextDept = deptByOperator(message.payload?.oid);
       }
 
-      if (["AnswerOperator", "OperatorComment"].includes(message.tpe)) {
+      if (!byGroups && ["AnswerOperator", "OperatorComment"].includes(message.tpe)) {
         nextDept = deptByOperator(message.operatorId) || nextDept;
       }
 
@@ -793,12 +815,14 @@
       current.active = false;
       segments.push(current);
 
-      markers.set(index, {
+      const marker = {
         from: current.dept,
         to: nextDept,
         start: current.start,
         end: ts,
-      });
+      };
+      markers.set(index, marker);
+      waiting = byGroups ? { marker, since: ts } : null;
 
       current = {
         dept: nextDept,
@@ -879,6 +903,16 @@
       `${readableDateTime(info.start)} → ` + readableDateTime(info.end);
 
     row.append(caption, main, period);
+
+    if (!isFinal && info.wait > 0) {
+      const wait = document.createElement("div");
+      wait.className = "afg-dept-queue";
+      const time = document.createElement("strong");
+      time.textContent = duration(info.wait);
+      wait.append(`Ожидание в очереди ${info.to} после перевода`, time);
+      row.append(wait);
+    }
+
     return row;
   }
 
@@ -1466,20 +1500,31 @@
 
         .afg-identifiers {
             display: grid;
-            grid-template-columns:
-                minmax(0, 1fr)
-                minmax(0, 1fr);
-            gap: 10px;
+            grid-template-columns: auto minmax(0, 1fr);
+            gap: 32px;
+        }
+
+        .afg-identifier {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            min-width: 0;
+        }
+
+        .afg-identifier > :not(.afg-identifier-label) {
+            flex: 1;
+            min-width: 0;
         }
 
         .afg-identifier-label {
-            display: block;
-            margin-bottom: 3px;
+            display: flex;
+            flex: none;
             color: var(--subtle);
-            font-size: 11px;
-            font-weight: 750;
-            letter-spacing: .07em;
-            text-transform: uppercase;
+        }
+
+        .afg-identifier-label svg {
+            width: 17px;
+            height: 17px;
         }
 
         .afg-copy {
@@ -1885,6 +1930,26 @@
         .afg-dept-status {
             color: var(--muted);
             font-size: 13px;
+        }
+
+        .afg-dept-queue {
+          display: inline-flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          align-items: center;
+          gap: 4px 8px;
+          margin-top: 8px;
+          padding: 5px 14px;
+          border: 1px solid #f59e0b;
+          border-radius: 999px;
+          background: rgba(245, 158, 11, .16);
+          color: #fbbf24;
+          font-size: 13px;
+          font-weight: 600;
+        }
+
+        .afg-dept-queue strong {
+          font-size: 14px;
         }
 
         .afg-dept-period {
@@ -2994,10 +3059,8 @@
 
           <div class="afg-chat-info" id="somechatinfo">
             <div class="afg-identifiers">
-                <div>
-                    <span class="afg-identifier-label">
-                        Пользователь
-                    </span>
+                <div class="afg-identifier">
+                    <span class="afg-identifier-label" title="Пользователь" role="img" aria-label="Пользователь">${ICON.user}</span>
                     <div class="afg-id-row">
                         <button
                             class="afg-copy"
@@ -3016,10 +3079,8 @@
                     </div>
                 </div>
 
-                <div>
-                    <span class="afg-identifier-label">
-                        Диалог
-                    </span>
+                <div class="afg-identifier">
+                    <span class="afg-identifier-label" title="Диалог" role="img" aria-label="Диалог">${ICON.chat}</span>
                     <button
                         class="afg-copy"
                         id="placechatid"

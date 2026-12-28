@@ -82,6 +82,9 @@ if (window.location.href.includes('video-trouble-shooter.skyeng.ru')) {
   document.body.appendChild(diagBtn);
 }
 
+// Записи журнала, которые раскрыло окно диагностики: после закрытия сворачиваем только их
+const diagOpenedPanels = new Set();
+
 // Функция с длинным кодом диагностики
 async function runDiagnostics() {
   const KEY = "__webrtcPremiumDiagnostics";
@@ -162,6 +165,17 @@ async function runDiagnostics() {
 
     if (window[KEY]?.destroy === destroy) {
       delete window[KEY];
+      collapsePanels();
+    }
+  }
+
+  async function collapsePanels() {
+    await wait(50);
+    for (const header of diagOpenedPanels) {
+      if (window[KEY]) return; // окно открыли снова — свернём, когда закроют его
+      diagOpenedPanels.delete(header);
+      if (header.isConnected && header.getAttribute("aria-expanded") === "true") header.click();
+      await breathe();
     }
   }
 
@@ -184,6 +198,8 @@ async function runDiagnostics() {
   const USEFUL_INSIDE_RE = /бан серверов|доступ к устройствам|камер|микрофон|audio\s*:|video\s*:|ошибк/i;
   function isRoutine(header) {
     const title = clean(header.textContent).toLowerCase();
+    // Подробности сетевых проблем не нужны: считаем сами записи, а раскрытые блоки тормозят страницу
+    if (title.includes("найденные проблемы")) return true;
     if (!NOISE.some(phrase => title.includes(phrase))) return false;
     return !USEFUL_INSIDE_RE.test(header.closest("mat-expansion-panel")?.textContent || title);
   }
@@ -201,6 +217,7 @@ async function runDiagnostics() {
     try {
       for (let i = 0; i < headers.length; i++) {
         if (signal.aborted) return;
+        diagOpenedPanels.add(headers[i]);
         headers[i].click();
         if (i % 10 === 9) onProgress(i + 1, headers.length);
         await breathe();
@@ -297,6 +314,9 @@ async function runDiagnostics() {
 
         // Периоды подключения с полосы «Устройства пользователя»
         sessions: [],
+
+        hasRecords: false, // есть ли в журнале хоть одна запись
+        lastAt: null,      // время последней записи
 
         lastMicState: null,
         lastMicSource: null,
@@ -837,8 +857,8 @@ async function runDiagnostics() {
   }
 
   function minutesOf(time) {
-    const [h, m] = String(time).split(":").map(Number);
-    return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+    const match = /^(\d{1,2}):(\d{2})/.exec(String(time ?? ""));
+    return match ? match[1] * 60 + Number(match[2]) : null;
   }
 
   // Подсказка ds-tooltip создаётся только при наведении (в .cdk-overlay-pane).
@@ -1008,6 +1028,10 @@ async function runDiagnostics() {
         );
 
         if (!cell) continue;
+        if (clean(cell.textContent)) {
+          user.hasRecords = true;
+          if (item.sortTime != null) user.lastAt = Math.max(user.lastAt ?? 0, item.sortTime);
+        }
 
         readBannedServers(user, cell, {
           time: item.time,
@@ -2046,6 +2070,10 @@ async function runDiagnostics() {
     .session-device svg { flex: none; color: #a9c0ff; }
     .session-gap { display: flex; align-items: center; gap: 6px; }
     .session-gap svg { flex: none; }
+    .session.is-mac { border-left-color: #fbbf24; background: rgba(245, 158, 11, .12); }
+    .session.is-mac .session-os { color: #fde08a; font-weight: 700; }
+    .mac-hint { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 7px 10px; color: #fde08a; background: rgba(245, 158, 11, .14); border: 1px solid rgba(245, 158, 11, .36); border-radius: 8px; font-size: 12.5px; font-weight: 600; }
+    .mac-hint svg { flex: none; }
     .webrtc-line-label { display: inline-flex; align-items: center; gap: 6px; }
     .webrtc-line.has .webrtc-line-label svg { color: #fdba74; }
 
@@ -2068,6 +2096,7 @@ async function runDiagnostics() {
     .panel.is-wide { width: min(1560px, calc(100vw - 28px)); max-height: 94vh; }
     .grid.is-network { grid-template-columns: minmax(0, 1fr); }
     .net-source { margin: 0; color: #a6b4cb; font-size: 13px; line-height: 1.5; text-wrap: pretty; } .net-source b { color: #dce5f5; }
+    .net-warn { margin: 0 0 12px; padding: 9px 13px; color: #fdba74; background: rgba(253, 186, 116, .1); border: 1px solid rgba(253, 186, 116, .35); border-radius: 10px; font-size: 13px; line-height: 1.45; }
     .net-wait { padding: 18px; color: #a6b4cb; }
 
     .skeleton { padding: 16px; pointer-events: none; }
@@ -2181,10 +2210,13 @@ async function runDiagnostics() {
   // Вкладка «Связь». Данные не из журнала, а из замеров видеосервера: их считает TS_STATS.
   // undefined — ещё грузим, null — замеров нет
   let network;
-  let networkError = "";
+  let networkError = "", networkEmpty = "";
   async function loadNetwork(force) {
-    networkError = "";
-    try { network = await TS_STATS.summary(force); }
+    networkError = networkEmpty = "";
+    try {
+      network = await TS_STATS.summary(force);
+      if (!network) networkEmpty = await TS_STATS.whyEmpty();
+    }
     catch (error) { network = null; networkError = error.message; }
     if (!signal.aborted && (users.length || activeTab === "network")) render();
   }
@@ -2202,11 +2234,11 @@ async function runDiagnostics() {
     if (!network) {
       grid.replaceChildren(source, el("div", "empty", networkError
         ? `Замеры не загрузились: ${networkError}. Нажмите «Обновить».`
-        : "Замеров по этому уроку нет. Сервер хранит их недолго: у старых уроков они уже удалены."));
+        : networkEmpty || "Замеров по этому уроку нет."));
       return;
     }
 
-    grid.replaceChildren(source, TS_STATS.compare(network));
+    grid.replaceChildren(source, ...network.warnings.map(text => el("p", "net-warn", text)), TS_STATS.compare(network));
   }
 
   function addFact(parent, label, value, tone = "") {
@@ -2304,12 +2336,26 @@ async function runDiagnostics() {
 
   const shortBrowser = (session) => clean(String(session.browser || session.label || "").split(/\s+/)[0]) || "браузер";
 
+  /** Насколько серьёзно, что микрофон отключали: null — нечего сказать.
+   *  Плохо, когда он молчал больше половины времени, а не когда его выключили перед выходом. */
+  function microphoneVerdict(user) {
+    const isOff = user.devices.micStatus === "off";
+    const entries = user.history.microphone.filter(entry => entry.sortTime != null).sort((a, b) => compareByTime(a, b, false));
+    const total = entries.length ? user.lastAt - entries[0].sortTime : 0;
+    if (total < 1000) return isOff ? { tone: "bad", text: "микрофон отключён" } : null; // времени нет — судим по последней записи
+    const off = entries.reduce((sum, entry, i) =>
+      entry.state === "off" ? sum + (entries[i + 1]?.sortTime ?? user.lastAt) - entry.sortTime : sum, 0);
+    if (off > total / 2) return { tone: "bad", text: `микрофон был отключён ${spanText(off)} из ${spanText(total)}` };
+    return isOff ? { tone: "muted", text: "микрофон выключен в конце" } : null;
+  }
+
   function verdictItems(user) {
     const items = [];
     const errors = user.errors.length;
     const webrtc = user.webrtcProblems.length;
     const sessions = user.sessions || [];
-    const { mic, micStatus } = user.devices;
+    const { mic } = user.devices;
+    const micVerdict = microphoneVerdict(user);
 
     if (errors) items.push({ tone: "bad", icon: "alert", text: `${errors} ${plural(errors, "событие", "события", "событий")} подключения` });
     if (webrtc) items.push({ tone: "warn", icon: "warn", text: `${webrtc} ${plural(webrtc, "сбой", "сбоя", "сбоев")} WebRTC` });
@@ -2322,12 +2368,14 @@ async function runDiagnostics() {
     }
 
     if (!unknown(mic) && /стерео|stereo|mixer|микшер/i.test(mic)) items.push({ tone: "bad", icon: "microphone", text: "стереомикшер вместо микрофона" });
-    else if (micStatus === "off") items.push({ tone: "bad", icon: "microphone-off", text: "микрофон отключён" });
+    else if (micVerdict) items.push({ icon: "microphone-off", ...micVerdict });
 
     // Камера и «не определён» видны в строке «Оборудование» — здесь не повторяем
 
     if (!items.some(item => item.tone === "bad" || item.tone === "warn")) {
-      items.unshift({ tone: "ok", icon: "check-circle", text: "В журнале проблем нет" });
+      items.unshift(user.hasRecords
+        ? { tone: "ok", icon: "check-circle", text: "В журнале проблем нет" }
+        : { tone: "muted", icon: "alert", text: "Записей в журнале нет" });
     }
     return items;
   }
@@ -2335,6 +2383,12 @@ async function runDiagnostics() {
   function deviceIcon(session) {
     return /android|ios|iphone|ipad/i.test(`${session.os} ${session.browser}`) ? "smartphone" : "monitor";
   }
+
+  // macOS на компьютере (iPhone и iPad пишут «like Mac OS X» — это не они)
+  const isMac = session => {
+    const text = `${session.os} ${session.browser}`;
+    return /mac\s?os|macintosh/i.test(text) && !/iphone|ipad|\bios\b/i.test(text);
+  };
 
   function addSessionsSection(card, user) {
     const sessions = user.sessions || [];
@@ -2352,8 +2406,8 @@ async function runDiagnostics() {
     sessions.forEach((session, index) => {
       if (index > 0) {
         const prev = sessions[index - 1];
-        const [start, end] = [minutesOf(session.start), minutesOf(prev.end)];
-        let gap = start == null || end == null ? NaN : start - end; // время неизвестно — о перерыве молчим
+        const [ended, started] = [minutesOf(prev.end), minutesOf(session.start)];
+        let gap = ended == null || started == null ? NaN : started - ended; // без времени перерыв не считаем
         if (gap < -720) gap += 1440; // урок через полночь
         const changed = `${prev.browser}|${prev.os}` !== `${session.browser}|${session.os}`;
         if (Number.isFinite(gap) || changed) {
@@ -2375,10 +2429,14 @@ async function runDiagnostics() {
       );
       item.append(head);
       if (session.os) item.append(el("div", "session-os", session.os));
+      if (isMac(session)) item.classList.add("is-mac");
       list.append(item);
     });
 
     section.append(list);
+    if (sessions.some(isMac)) {
+      section.append(iconLabel("warn", "Возможен «макобаг»: предложите пользователю перезагрузить устройство", "mac-hint", 15));
+    }
     card.append(section);
   }
 
@@ -2759,7 +2817,7 @@ async function runDiagnostics() {
   function renderCard(user) {
     const items = verdictItems(user);
     const severity = items.some(item => item.tone === "bad") ? "bad"
-      : items.some(item => item.tone === "warn") ? "warn" : "ok";
+      : items.some(item => item.tone === "warn") ? "warn" : user.hasRecords ? "ok" : "none";
     const card = el("article", `card sev-${severity}`);
 
     // Шапка: роль + ID слева, истории иконками справа (п. 6)
@@ -2789,7 +2847,7 @@ async function runDiagnostics() {
     const cameraStatus = user.devices.cameraStatus === "on" ? "вкл" : user.devices.cameraStatus === "off" ? "выкл" : "";
     const micName = unknown(mic) ? "не определён" : shortDevice(mic);
     const micState = micStatus === "on" ? "вкл" : micStatus === "off" ? "выкл" : "";
-    const micTone = unknown(mic) ? "warn" : micStatus === "off" ? "bad" : micStatus === "on" ? "good" : "";
+    const micTone = unknown(mic) ? "warn" : micStatus === "on" ? "good" : microphoneVerdict(user)?.tone === "bad" ? "bad" : "";
     const audio = unknown(user.codecs.audio) ? "—" : user.codecs.audio;
     const video = unknown(user.codecs.video) ? "—" : user.codecs.video;
 
@@ -2963,7 +3021,13 @@ async function runDiagnostics() {
     const cut = (text, max = 220) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
     const state = { on: "включена", off: "выключена" };
     const lines = [`Диагностика WebRTC · ${new Date().toLocaleString("ru-RU")}`];
+    for (const text of network?.warnings || []) lines.push(text);
     for (const note of network?.notes || []) lines.push(note.text);
+    if (!network) {
+      lines.push(network === undefined ? "Связь: замеры ещё загружались, в отчёт не попали."
+        : networkError ? `Связь: замеры не загрузились, ${networkError}.`
+          : `Связь: ${networkEmpty || "замеров по этому уроку нет."}`);
+    }
 
     for (const user of users) {
       const { mic, micStatus, camera, cameraStatus } = user.devices;
@@ -3047,7 +3111,7 @@ async function runDiagnostics() {
     if (!users.length) grid.replaceChildren(...skeletonCards());
     try {
       network = undefined;
-      const networkReady = loadNetwork(opened); // первый раз хватит кэша, «Обновить» перечитывает
+      loadNetwork(opened); // первый раз хватит кэша, «Обновить» перечитывает
       opened = true;
       // Загружается своим ходом, журнал его не ждёт
       const found = await collect(setProgress);
@@ -3068,7 +3132,6 @@ async function runDiagnostics() {
       render();
       setProgress("Готово", 1);
       progress.classList.add("is-done");
-      await Promise.race([networkReady, wait(5000)]); // отчёт — вместе со связью, если она успела
       copyButton.disabled = !users.length;
     } catch (error) {
       if (!signal.aborted) {
@@ -3135,7 +3198,7 @@ async function runDiagnostics() {
   document.addEventListener("keydown", event => {
     if (event.key !== "Tab") return;
     const scope = activeHistory || panel;
-    const focusable = [...scope.querySelectorAll("button, input")]
+    const focusable = [...scope.querySelectorAll("button, input, summary")]
       .filter(node => !node.disabled && !node.hidden && node.getClientRects().length);
     if (!focusable.length) return;
 

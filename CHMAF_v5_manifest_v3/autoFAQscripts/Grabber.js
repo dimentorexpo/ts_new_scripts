@@ -731,6 +731,20 @@
     width: 100%;
 }
 
+#AF_Grabber .ag-textmode {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin-top: 8px;
+}
+
+#AF_Grabber .ag-textmode label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+
 #AF_Grabber .ag-filter-section {
     padding: 10px;
     border: 1px solid #344258;
@@ -1850,9 +1864,15 @@
                 </div>
                 <div class="ag-search-columns">
                     <input type="search" data-id="comment"
-                           placeholder="Поиск в комментариях">
+                           placeholder="Поиск в комментариях: закреплен; перенос" title="Несколько вариантов — через запятую или «;»">
                     <input type="search" data-id="message"
-                           placeholder="Поиск в сообщениях">
+                           placeholder="Поиск в сообщениях: закреплен; перенос" title="Несколько вариантов — через запятую или «;»">
+                </div>
+                <div class="ag-textmode" role="radiogroup" aria-label="Как искать по тексту">
+                    <label><input type="radio" name="ag-textmode" data-id="textmode-both" checked>
+                        Строго: каждое заполненное поле — в своём месте</label>
+                    <label><input type="radio" name="ag-textmode" data-id="textmode-any">
+                        Либо в комментарии, либо в сообщении (можно заполнить одно поле)</label>
                 </div>
             </div>
         </details>
@@ -1980,9 +2000,13 @@
         ['afrt', 'AFRT'],
         ['queue', 'Очередь'],
         ['autoClose', 'Автозакрытие'],
+        ['userType', 'Тип пользователя'],
         ['department', 'Отдел'],
         ['text', 'Комментарий / сообщение']
     ];
+
+    // Всё, что не ученик, преподаватель или родитель (в том числе пустой тип), — «Остальные»
+    const USER_TYPE_NAMES = { student: 'Ученик', teacher: 'Преподаватель', parent: 'Родитель' };
 
     const CHART_COLORS = [
         '#829fff',
@@ -2237,7 +2261,7 @@
             ['student', 'Ученик'],
             ['parent', 'Родитель'],
             ['teacher', 'Преподаватель'],
-            ['null', 'Не указан']
+            ['null', 'Остальные']
         ]);
 
         const today = formatMoscowDate();
@@ -2412,7 +2436,14 @@
     }
 
     const searchText = value => plainText(value).toLocaleLowerCase('ru');
-    const searchQuery = value => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru');
+    // Несколько вариантов через запятую или «;»: чат подходит, если найден любой из них
+    const searchQueries = value => value.split(/[,;]/)
+        .map(part => part.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru'))
+        .filter(Boolean);
+    const hasAnyText = (message, queries) => {
+        const text = searchText(message.txt);
+        return queries.some(query => text.includes(query));
+    };
 
     function readFilters() {
         return {
@@ -2422,8 +2453,9 @@
             priorities: selectedOrAny($('priorities')),
             departments: selectedOrAny($('departments')),
             userTypes: selectedOrAny($('user-types')),
-            comment: searchQuery($('comment').value),
-            message: searchQuery($('message').value),
+            comment: searchQueries($('comment').value),
+            message: searchQueries($('message').value),
+            textAnywhere: $('textmode-any').checked,
             // Сняты ли какие-то оценки (по умолчанию выбраны все 6 вариантов)
             marksNarrowed: selected($('marks')).length < $('marks').querySelectorAll('input').length
         };
@@ -2437,8 +2469,8 @@
      */
     function hasNarrowingFilters(filters) {
         return filters.marksNarrowed ||
-            Boolean(filters.comment) ||
-            Boolean(filters.message) ||
+            filters.comment.length > 0 ||
+            filters.message.length > 0 ||
             filters.tags.size > 0 ||
             !filters.priorities.includes('Any') ||
             !filters.departments.includes('Any') ||
@@ -2797,31 +2829,34 @@
                 : String(rawUserType);
 
         if (!filters.userTypes.includes('Any') &&
-            !filters.userTypes.includes(userType)) {
+            !filters.userTypes.includes(userType) &&
+            // «Остальные» — и пустой тип, и любой незнакомый
+            !(filters.userTypes.includes('null') && !USER_TYPE_NAMES[userType])) {
             return null;
         }
 
-        const matchedComment = filters.comment
-            ? comments.find(message =>
-                searchText(message.txt).includes(filters.comment)
-            )
+        // «Либо — либо»: заполненное одно поле ищется и в комментариях, и в сообщениях
+        const anywhere = filters.textAnywhere;
+        const commentQueries = anywhere && !filters.comment.length ? filters.message : filters.comment;
+        const messageQueries = anywhere && !filters.message.length ? filters.comment : filters.message;
+
+        const matchedComment = commentQueries.length
+            ? comments.find(message => hasAnyText(message, commentQueries))
             : null;
-
-        if (filters.comment && !matchedComment) {
-            return null;
-        }
 
         const userMessages = messages.filter(message =>
             message.tpe === 'Question' || chmafIsOperatorAnswer(message)
         );
 
-        const matchedMessage = filters.message
-            ? userMessages.find(message =>
-                searchText(message.txt).includes(filters.message)
-            )
+        const matchedMessage = messageQueries.length
+            ? userMessages.find(message => hasAnyText(message, messageQueries))
             : null;
 
-        if (filters.message && !matchedMessage) {
+        const textMissed = anywhere
+            ? (commentQueries.length || messageQueries.length) && !matchedComment && !matchedMessage
+            : (commentQueries.length && !matchedComment) || (messageQueries.length && !matchedMessage);
+
+        if (textMissed) {
             return null;
         }
 
@@ -2967,6 +3002,10 @@
                 : record.sla
                     ? 'Да'
                     : 'Нет';
+        }
+
+        if (field === 'userType') {
+            return USER_TYPE_NAMES[record.userType] ?? 'Остальные';
         }
 
         return record[field] ?? '—';
@@ -4584,7 +4623,6 @@
                 ...COLUMNS.map(
                     ([, title]) => title
                 ),
-                'Тип пользователя',
                 'Теги'
             ],
 
@@ -4596,7 +4634,6 @@
                             field
                         )
                 ),
-                record.userType,
                 record.tags.join('; ')
             ])
         );

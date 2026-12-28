@@ -46,7 +46,7 @@
 
     // Быстрые шаблоны для технических проблем: какая ссылка нужна и как выглядит строка с ней
     const TEMPLATES = {
-        base: { label: 'Стандарт' },   // без ссылки: причину оператор пишет после «Описание:»
+        base: { label: 'Стандарт' },   // без ссылки: «Описание:» — только подсказка, писать под ней необязательно
         server: { label: 'Серверные', linkLabel: 'Ссылка на инцидент (DSTR)', placeholder: 'https://jira.skyeng.link/browse/DSTR-1726',
             re: /^https:\/\/jira\.skyeng\.link\/browse\/DSTR-\d+$/, line: (url) => `Серверные ${url}`,
             error: 'Нужна ссылка вида https://jira.skyeng.link/browse/DSTR-1726' },
@@ -77,7 +77,7 @@
     #AF_Accrual #acc-send { justify-content: center; }
     #AF_Accrual .acc-pane { display: grid; gap: 10px; }
     #AF_Accrual .acc-pane[hidden] { display: none; }
-    /* Пока не подтверждена первая оплата, поля начисления и отправка скрыты */
+    /* Пока не подтверждена первая оплата, поля и отправка скрыты (кроме срочных начислений) */
     #AF_Accrual .acc-locked :is(.acc-chips, #acc-rules, #acc-tpl, [data-row]:not([data-row="student"], [data-row="type"]), #acc-send, #acc-copy, #acc-confirm) { display: none; }
     #AF_Accrual .acc-saved { display: flex; flex-wrap: wrap; gap: 6px; }
     #AF_Accrual .acc-saved:empty { display: none; }
@@ -248,7 +248,7 @@
     /** Шаг 1: проверка на сервере. Начисления ещё нет. */
     async function check() {
         const type = el('acc-type').value;
-        if (sending || !SENDABLE[type] || !info?.paid) return;
+        if (sending || !SENDABLE[type] || isLocked()) return;
         dropPending();
         result('');
         if (!validate()) return;
@@ -273,7 +273,7 @@
                     bonusSize: el('acc-amount').value.trim(),
                     bonusUnit: bonus ? 'bonus' : 'product',
                     bonusCurrency: bonus ? 'RUB' : null,
-                    comment: el('acc-comment').value.trim(),
+                    comment: finalComment(),
                     billingSectionId: section ? Number(section.id) : null,
                     ...(type === 'loyalty' ? { subtype: el('acc-subtype').value } : {})
                 }
@@ -335,11 +335,13 @@
     let infoFor = '';
     let infoTimer = 0;
 
+    // Срочные начисления доступны и без первой оплаты: о ней только предупреждаем
+    const isLocked = () => el('acc-type').value !== 'urgent' && !info?.paid;
     function paintLock() {
-        root.querySelector('[data-pane="form"]').classList.toggle('acc-locked', !info?.paid);
-        if (!info?.paid) dropPending();
+        root.querySelector('[data-pane="form"]').classList.toggle('acc-locked', isLocked());
+        if (isLocked()) dropPending();
     }
-    const askId = () => cxEmpty('Впишите ID ученика: поля появятся, если у него есть первая оплата');
+    const askId = () => cxEmpty('Впишите ID ученика, чтобы проверить первую оплату');
 
     async function loadInfo() {
         clearTimeout(infoTimer);
@@ -486,6 +488,7 @@
             b.setAttribute('aria-pressed', String(on));
         });
         if (fresh) buildComment();
+        paintLock();
     }
 
     /** «пт, 25.12.26, 11:00» — так же пишут в комментарии вручную. */
@@ -502,18 +505,18 @@
         if (!tpl) return;
         const date = lessonDate(el('acc-date').value) || '<дата и время>';
         const status = el('acc-status').value || '<статус>';
-        const head = `Урок ${date} ${status}`;
-        if (!tpl.re) {
-            // набранное описание сохраняем, когда меняют дату или статус
-            const typed = el('acc-comment').value;
-            const at = typed.indexOf('Описание:');
-            // уже написанное без «Описание:» тоже не теряем
-            const kept = at >= 0 ? typed.slice(at + 'Описание:'.length) : ` ${typed.startsWith('Урок ') ? '' : typed}`;
-            el('acc-comment').value = `${head}\nОписание:${kept}`;
-            return;
-        }
-        el('acc-comment').value = `${head}\n${tpl.line(el('acc-link').value.trim() || '<ссылка>')}`;
+        // Своё, что оператор дописал под первой строкой, переживает смену даты, статуса и шаблона.
+        // Убираем только то, что подставили сами: первую строку и прошлую строку со ссылкой.
+        const own = el('acc-comment').value.split('\n')
+            .filter((l, i) => !(i === 0 && l.startsWith('Урок ')) && l !== state.line && l.trim() !== 'Описание:')
+            .join('\n').trim();
+        state.line = tpl.re ? tpl.line(el('acc-link').value.trim() || '<ссылка>') : '';
+        const rest = tpl.re ? [state.line, own] : [own || 'Описание: '];
+        el('acc-comment').value = [`Урок ${date} ${status}`, ...rest].filter(Boolean).join('\n');
     }
+
+    /** Комментарий без пустой подсказки «Описание:». */
+    const finalComment = () => el('acc-comment').value.replace(/\n?Описание:\s*$/, '').trim();
 
     function linkError() {
         const tpl = TEMPLATES[state.template];
@@ -548,7 +551,7 @@
                 need('link', !linkError(), linkError());
                 need('comment', !/<(дата и время|статус|ссылка)>/.test(comment) && comment.includes(value('acc-link')), 'В комментарии остался пропуск или пропала ссылка');
             } else {
-                need('comment', !/<(дата и время|статус)>/.test(comment) && /Описание:\s*\S/.test(comment), 'Допишите причину после «Описание:»');
+                need('comment', !/<(дата и время|статус)>/.test(comment), 'В комментарии остался пропуск даты или статуса');
             }
         } else if (el('acc-type').value === 'tech') {
             need('comment', comment.split(/\s+/).some((w) => Object.values(TEMPLATES).some((t) => t.re?.test(w))), 'Нужна ссылка на баг или тред. Выберите быстрый шаблон выше');
@@ -562,7 +565,7 @@
         dropPending();
         result('');
         root.querySelectorAll('[data-pane="form"] :is(input, textarea, select)').forEach((i) => { i.value = ''; delete i.dataset.auto; });
-        Object.assign(state, { template: null, unit: 'lessons' });
+        Object.assign(state, { template: null, unit: 'lessons', line: '' });
         el('acc-type').value = 'tech';
         paint();
         cxAutofill(el('acc-student'), cxChatUser().studentId);
@@ -584,7 +587,7 @@
     el('acc-copy').addEventListener('click', () => {
         if (!validate()) return;
         rememberLink();
-        cxCopy(el('acc-comment').value.trim(), 'Всё заполнено, комментарий скопирован');
+        cxCopy(finalComment(), 'Всё заполнено, комментарий скопирован');
     });
     el('acc-send').addEventListener('click', check);
     el('acc-yes').addEventListener('click', create);

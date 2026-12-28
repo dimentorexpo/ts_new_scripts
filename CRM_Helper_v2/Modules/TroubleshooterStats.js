@@ -34,21 +34,27 @@ const TS_STATS = (() => {
   // Backoff: следующая попытка не раньше чем через 30 с (частоту нормального
   // режима не меняем — успешные данные по-прежнему кэшируются по ключу).
   let failedAt = 0;
-  let failedKey = ''; // пауза действует только для той комнаты, где была ошибка
+  let failedKey = ''; // к какому уроку относится ошибка: другому её не показываем
+  let good = null;    // последние удачные замеры { key, data, at }: сбой обновления их не стирает
   const ERROR_RETRY_MS = 30000;
+  const ES_TIMEOUT_MS = 30000;
 
   const token = () => {
     try { return localStorage.getItem('token_global') || ''; } catch (e) { return ''; }
   };
 
   async function es(options) {
+    // Ограничение общее на ответ и на чтение его тела
+    const readable = (error) => new Error(error?.name === 'TimeoutError' ? 'сервер не ответил за 30 секунд'
+      : error?.name === 'SyntaxError' ? 'сервер прислал непонятный ответ' : 'нет связи с сервером');
     const response = await fetch(API + encodeURIComponent(JSON.stringify(options)), {
       credentials: 'include',
-      headers: { Authorization: 'Bearer ' + token() }
-    });
+      headers: { Authorization: 'Bearer ' + token() },
+      signal: AbortSignal.timeout(ES_TIMEOUT_MS)
+    }).catch(error => { throw readable(error); });
     if (response.status === 401) throw new Error('нет доступа к API (обновите страницу TroubleShooter и войдите заново)');
     if (!response.ok) throw new Error(`API ответил ${response.status}`);
-    return response.json();
+    return response.json().catch(error => { throw readable(error); });
   }
 
   function pageParams() {
@@ -148,7 +154,7 @@ const TS_STATS = (() => {
 
       let added = 0;
       for (const { _source: item } of hits) {
-        if (!item) continue;
+        if (!item || !(timeOf(item) > 0)) continue; // замер без времени на график не поставить
         const key = `${item.session_id}|${item.handle_id}|${item.event?.media}|${item.event?.mid ?? ''}|${item.timestamp ?? item['@timestamp']}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -157,7 +163,7 @@ const TS_STATS = (() => {
       }
       if (hits.length < PAGE) return { samples, truncated: false };
       if (!added) return { samples, truncated: true };
-      since = timeOf(hits[hits.length - 1]._source) - 5000; // нахлёст: записи могли прийти не по порядку
+      since = timeOf(samples[samples.length - 1]) - 5000; // нахлёст: записи могли прийти не по порядку
     }
     return { samples, truncated: true };
   }
@@ -172,23 +178,28 @@ const TS_STATS = (() => {
   };
   const isStale = () => loadedAt && isLive() && Date.now() - loadedAt > LIVE_REFRESH_MS && !document.hidden;
 
+  const lessonKey = ({ hash, from, to }) => `${hash}|${from}|${to}`;
+
   function loadAll(force = false) {
     const params = pageParams();
-    const key = `${params.hash}|${params.from}|${params.to}`;
+    const key = lessonKey(params);
     if (key === cacheKey && cachePromise && !force && !isStale()) return cachePromise;
 
     // Пауза после ошибки: запросы в ES не отправляем, пока не прошло 30 с.
     // Показываем саму ошибку: по ней понятно, что делать.
-    if (!force && key === failedKey && Date.now() - failedAt < ERROR_RETRY_MS) return Promise.reject(lastError);
+    if (!force && failedKey === key && Date.now() - failedAt < ERROR_RETRY_MS) return Promise.reject(lastError);
 
     cacheKey = key;
     loadedAt = Date.now();
     const promise = cachePromise = (async () => {
+      if (!params.hash) return { users: new Map(), samples: [], start: null, truncated: false }; // урок не выбран — спрашивать не о чем
       const { map: users, start } = await loadUserSessions(params);
       const all = [...new Set([...users.values()].flatMap(set => [...set]))];
       const { samples, truncated } = await loadStats(all);
-      failedKey = '';
-      return { users, samples, start, truncated };
+      if (failedKey === key) failedKey = '';
+      const data = { users, samples, start, truncated };
+      if (samples.length) good = { key, data, at: Date.now() };
+      return data;
     })();
     promise.catch((error) => {
       if (cachePromise !== promise) return;
@@ -465,7 +476,7 @@ const TS_STATS = (() => {
   }
 
   /** Все участники урока: задержка и потери в обе стороны. null — замеров нет. */
-  function summarise({ users, samples, truncated }) {
+  function summarise({ users, samples }) {
     if (!samples.length) return null;
     const bySession = new Map();
     let from = Infinity, to = -Infinity;
@@ -476,10 +487,13 @@ const TS_STATS = (() => {
       const t = timeOf(item);
       from = Math.min(from, t); to = Math.max(to, t);
     }
-    const people = [...users].map(([id, sessions]) => {
+    const everyone = [...users].map(([id, sessions]) => {
       const own = [...sessions].flatMap(session => bySession.get(session) || []);
       return { id, role: roleOf(id), cells: Object.fromEntries(OVERVIEW.map(col => [col.field, own.length ? cellOf(own, col, from, to) : null])) };
-    }).filter(person => OVERVIEW.some(({ field }) => person.cells[field]))
+    });
+    const measured = (person) => OVERVIEW.some(({ field }) => person.cells[field]);
+    const missing = everyone.filter(person => !measured(person)).map(person => person.id);
+    const people = everyone.filter(measured)
       .sort((a, b) => 'teacher student'.indexOf(a.role || 'zz') - 'teacher student'.indexOf(b.role || 'zz'));
     const letters = {};
     for (const person of people) letters[person.role] = (letters[person.role] || 0) + 1;
@@ -488,7 +502,7 @@ const TS_STATS = (() => {
       seen[person.role] = (seen[person.role] || 0) + 1;
       person.letter = ROLE_LETTER[person.role] + (letters[person.role] > 1 ? seen[person.role] : ''); // У1, У2… в группе
     }
-    return people.length ? { people, from, to, truncated, ...conclusion(people, truncated) } : null;
+    return people.length ? { people, from, to, ...conclusion(people, missing) } : null;
   }
 
   // Роли приходят из CRM с задержкой: узнали — сводку пересобираем
@@ -497,10 +511,8 @@ const TS_STATS = (() => {
     return data.summary;
   }
 
-  const TRUNCATED_TEXT = 'Загружены не все замеры: часть урока, скорее всего конец, в расчёт не попала.';
-
   // Вывод словами: у кого слабая связь, в какую сторону и что из-за этого было
-  function conclusion(people, truncated) {
+  function conclusion(people, missing = []) {
     const notes = people.flatMap(person => {
       const { id, role, cells } = person;
       const who = `У ${ROLE_OF[role]}${people.filter(p => p.role === role).length > 1 ? ` ${id}` : ''}`;
@@ -516,9 +528,10 @@ const TS_STATS = (() => {
       person.note = short.length ? short.join('; ').replace(/^./, ch => ch.toUpperCase()) : 'Связь в норме';
       return facts.length ? [{ tone: person.tone, text: `${who} ${facts.map(([, text]) => text).join('; ')}.` }] : [];
     });
-    if (truncated) {
-      if (!notes.length) notes.push({ tone: 'warn', text: 'В загруженных замерах задержка и потери в норме.' });
-      notes.unshift({ tone: 'warn', text: TRUNCATED_TEXT });
+    // Замеров нет — о связи этого человека ничего не известно, «в норме» про него не говорим
+    if (missing.length) {
+      if (!notes.length) notes.push({ tone: 'good', text: 'У тех, по кому есть замеры, задержка и потери в норме.' });
+      notes.push({ tone: 'warn', text: `Нет замеров связи по ${missing.join(', ')}: о сети этого участника судить нельзя.`.replace('этого участника', missing.length > 1 ? 'этих участников' : 'этого участника') });
     }
     if (!notes.length) return { tone: 'good', notes: [{ tone: 'good', text: 'Задержка и потери у всех в норме: сеть до сервера на качество не влияла.' }] };
     return { tone: notes.some(note => note.tone === 'bad') ? 'bad' : 'warn', notes };
@@ -660,7 +673,6 @@ const TS_STATS = (() => {
       ['Вертикальная черта с флажком', 'человек переподключился. ×2 — два раза почти подряд, точное время видно при наведении.']
     ]) { const li = node('li'); li.append(node('b', '', `${term}: `), document.createTextNode(text)); list.append(li); }
     help.append(list);
-    if (summary.truncated) root.append(node('p', 'ts-cmp-note warn', `${TRUNCATED_TEXT} Нажмите «Обновить».`));
     root.append(table, media, plot, dips, help);
 
     // ---- график: по дорожке на метрику, время общее
@@ -995,9 +1007,34 @@ const TS_STATS = (() => {
   }
 
   return {
-    /** Для окна диагностики: сводка по участникам или null, если замеров нет. */
+    /** Для окна диагностики: сводка по участникам или null, если замеров нет.
+     *  warnings — что с данными не так: не всё дошло или не обновилось. */
     async summary(force = false) {
-      return summaryOf(await loadAll(force));
+      const key = lessonKey(pageParams());
+      const warnings = [];
+      let data;
+      try {
+        data = await loadAll(force);
+      } catch (error) {
+        if (good?.key !== key) throw error;
+        data = good.data;
+        warnings.push(`Замеры не обновились: ${error.message}. Показаны данные за ${fmtHm(good.at)}.`);
+      }
+      const summary = summaryOf(data);
+      if (summary && data.truncated) warnings.push(`Замеры показаны до ${fmtHm(summary.to)}, остальные не загрузились.`);
+      return summary && { ...summary, warnings };
+    },
+    /** Почему замеров нет — словами. */
+    async whyEmpty() {
+      if (!pageParams().hash) return 'Урок не выбран: откройте журнал урока, и замеры появятся здесь.';
+      const { users, start } = await loadAll();
+      if (!users.size) return 'К видеосвязи этого урока за выбранное время никто не подключался.';
+      const age = Date.now() - start;
+      if (age < 10 * 60 * 1000) return 'Урок только начался, замеры ещё не пришли. Нажмите «Обновить» через пару минут.';
+      const when = `${new Date(start).toLocaleDateString('ru-RU')} в ${fmtHm(start)}`;
+      return age < 24 * 60 * 60 * 1000
+        ? `Участники подключались ${when}, но замеров сервер не записал.`
+        : `Участники подключались ${when}, но замеров уже нет: сервер хранит их недолго.`;
     },
     compare,
     compareCss: COMPARE_CSS,

@@ -18,8 +18,11 @@ const pendingUserRequests = new Map();
 
 // Неудачные запросы не повторяем чаще раза в 30 с (иначе при разлогине
 // в CRM каждое изменение страницы отправляло бы новую пачку запросов)
+// id → { at, message, count }: причину храним, чтобы показывать её до следующей попытки.
 const failedUserRequests = new Map();
 const FAILED_RETRY_MS = 30000;
+const AUTO_RETRY_MAX = 10; // сами повторяем около 5 минут, дальше — только вместе с изменениями страницы
+let failedRetryTimer = 0;
 
 const ID_RE = /^\d+$/;
 
@@ -66,7 +69,8 @@ const USER_FIELD_SOURCES = [
 
 const USER_TYPE_STYLES = {
   student: { text: '(У)', label: 'Ученик', color: '#DC143C' },
-  teacher: { text: '(П)', label: 'Преподаватель', color: '#1E90FF' }
+  teacher: { text: '(П)', label: 'Преподаватель', color: '#1E90FF' },
+  parent: { text: '(Р)', label: 'Родитель', color: '#E67E00' }
 };
 
 // Бейдж роли у поля ввода: value поля НЕ трогаем (иначе «11030045(У)»
@@ -185,6 +189,12 @@ function processUserElement(element, type) {
       removeInputBadge(element);
       delete element.dataset.chmafUid;
     }
+    // Вместо ID в ячейке теперь обычный текст — подпись прежнего человека не нужна
+    if (type !== 'input' && element.hasAttribute('info-added')) {
+      for (const old of element.querySelectorAll(`:scope > .${BADGE_CLASS}`)) old.remove();
+      delete element.dataset.chmafUid;
+      element.removeAttribute('info-added');
+    }
     return;
   }
 
@@ -206,8 +216,27 @@ function processUserElement(element, type) {
       if (element.dataset.chmafUid !== userid) return;
       // Сбрасываем отметку, чтобы после паузы попробовать ещё раз
       delete element.dataset.chmafUid;
-      if (type !== 'input') addErrorBadge(element, error);
+      if (type !== 'input') addErrorBadge(element, error, userid);
+      scheduleFailedRetry(userid);
     });
+}
+
+const canAutoRetry = (userid) => (failedUserRequests.get(userid)?.count || 0) < AUTO_RETRY_MAX;
+
+/** Один таймер на все неудачные ID: повторяем, даже если страница больше не меняется. */
+function scheduleFailedRetry(userid) {
+  if (failedRetryTimer || !canAutoRetry(userid)) return;
+  const left = (failedUserRequests.get(userid)?.at || 0) + FAILED_RETRY_MS - Date.now();
+  const run = () => {
+    // Вкладка в фоне — CRM не тревожим, дождёмся возвращения
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', run, { once: true });
+      return;
+    }
+    failedRetryTimer = 0;
+    addusersinfo();
+  };
+  failedRetryTimer = setTimeout(run, Math.max(left, 0) + 50);
 }
 
 /** Данные пользователя из CRM: кэш → запрос в полёте → новый запрос. */
@@ -218,9 +247,9 @@ function getUserInfo(userid) {
   const pending = pendingUserRequests.get(userid);
   if (pending) return pending;
 
-  const failedAt = failedUserRequests.get(userid);
-  if (failedAt && Date.now() - failedAt < FAILED_RETRY_MS) {
-    return Promise.reject(new Error('недавний запрос не удался, повтор позже'));
+  const failed = failedUserRequests.get(userid);
+  if (failed && Date.now() - failed.at < FAILED_RETRY_MS) {
+    return Promise.reject(new Error(failed.message));
   }
 
   const request = crmRequest(`https://backend.skyeng.ru/api/persons/${userid}?crm2=true&debugParam=person-page`, { method: 'GET' })
@@ -246,7 +275,11 @@ function getUserInfo(userid) {
       return info;
     })
     .catch((error) => {
-      failedUserRequests.set(userid, Date.now());
+      failedUserRequests.set(userid, {
+        at: Date.now(),
+        message: error.message,
+        count: (failedUserRequests.get(userid)?.count || 0) + 1
+      });
       console.warn(`[CRMHelper:TS] Не удалось получить данные пользователя ${userid}:`, error.message);
       throw error;
     })
@@ -276,10 +309,52 @@ function makeBadge(text, color, title) {
 }
 
 /** Вместо alert() на каждую ячейку — тихий серый «(?)» с причиной в подсказке. */
-function addErrorBadge(element, error) {
+function addErrorBadge(element, error, userid) {
   if (element.querySelector(`:scope > .${BADGE_CLASS}`)) return;
   element.appendChild(makeBadge('(?)', '#8a94a6',
-    `Не удалось получить данные из CRM: ${error?.message || error}. Повтор через 30 с.`));
+    `Не удалось получить данные из CRM: ${error?.message || error}. ${canAutoRetry(userid) ? 'Повтор через 30 с.' : 'Обновите страницу.'}`));
+}
+
+const COPY_ICONS = {
+  ok: ['Скопировано', '#2e9e5b', 'M3 8.5l3.2 3.2L13 4.8'],
+  fail: ['Не удалось скопировать', '#DC143C', 'M4 4l8 8M12 4l-8 8']
+};
+const copyIconTimers = new WeakMap();
+
+/** На секунду меняем подпись роли на галочку или крестик. */
+function showCopyResult(element, result) {
+  const badge = element.querySelector(`:scope > .${BADGE_CLASS}`);
+  if (!badge) return;
+  const [label, color, path] = COPY_ICONS[result];
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [name, value] of Object.entries({
+    viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: color, 'stroke-width': 2.2,
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round', role: 'img', 'aria-label': label
+  })) svg.setAttribute(name, value);
+  svg.style.cssText = 'vertical-align:-2px;margin-left:3px';
+  const line = document.createElementNS(NS, 'path');
+  line.setAttribute('d', path);
+  svg.appendChild(line);
+
+  // Повторный клик, пока видна иконка: исходную подпись помним с первого раза
+  const running = copyIconTimers.get(badge);
+  const text = running ? running.text : badge.textContent;
+  clearTimeout(running?.timer);
+  badge.replaceChildren(svg);
+  copyIconTimers.set(badge, {
+    text,
+    timer: setTimeout(() => { badge.textContent = text; copyIconTimers.delete(badge); }, 1200)
+  });
+}
+
+async function copyUserId(element, id) {
+  try {
+    await navigator.clipboard.writeText(id);
+    showCopyResult(element, 'ok');
+  } catch (e) {
+    showCopyResult(element, 'fail');
+  }
 }
 
 function addinginfo(pageelement, userid, elemtype, info = processedUserIds.get(userid)) {
@@ -296,7 +371,8 @@ function addinginfo(pageelement, userid, elemtype, info = processedUserIds.get(u
 
   if (!text) return;
 
-  const span = makeBadge(text, color, elemtype === 'topline' ? info.nameofuser : '');
+  const title = [info.flagusertype === 'parent' && USER_TYPE_STYLES.parent.label, elemtype === 'topline' && info.nameofuser];
+  const span = makeBadge(text, color, title.filter(Boolean).join(': '));
 
   if (elemtype === 'topline') {
     pageelement.style.width = '110px';
@@ -318,14 +394,7 @@ function addinginfo(pageelement, userid, elemtype, info = processedUserIds.get(u
         const id = pageelement.dataset.chmafUid;
         if (!id) return;
         event.preventDefault();
-        // Скрипт живёт изолированно — буфер обмена только через navigator.clipboard
-        navigator.clipboard?.writeText(id).then(() => {
-          const badge = pageelement.querySelector(`:scope > .${BADGE_CLASS}`);
-          if (!badge || badge.textContent === '📋') return; // второй клик подряд: значок роли уже запомнен
-          const prev = badge.textContent;
-          badge.textContent = '📋';
-          setTimeout(() => { badge.textContent = prev; }, 1200);
-        }).catch(() => { });
+        copyUserId(pageelement, id);
       });
     }
   }
@@ -345,7 +414,8 @@ let userScanTimer = 0;
 const userBadgeObserver = new MutationObserver((mutations) => {
   if (userScanTimer) return;
 
-  const hasForeignNodes = mutations.some((mutation) =>
+  // Angular меняет ID прямо в тексте ячейки, без новых узлов
+  const hasForeignNodes = mutations.some((mutation) => mutation.type === 'characterData' ||
     Array.prototype.some.call(mutation.addedNodes, (node) =>
       !(node.nodeType === Node.ELEMENT_NODE && node.classList.contains(BADGE_CLASS))
     )
@@ -358,4 +428,4 @@ const userBadgeObserver = new MutationObserver((mutations) => {
   }, 150);
 });
 
-userBadgeObserver.observe(document.body, { childList: true, subtree: true });
+userBadgeObserver.observe(document.body, { childList: true, characterData: true, subtree: true });
